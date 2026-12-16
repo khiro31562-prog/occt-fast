@@ -708,7 +708,10 @@
       stepBlob: null,
       bodyCount: 0,
       overallBoundsMm: null,
-      builtAssumedCount: 0
+      builtAssumedCount: 0,
+      revision: 0,            // レシピ・設定が変わるたびに +1（markCadDirty）
+      buildRevision: -1,      // 実行中ビルドが開始した時点の revision
+      rebuildRequested: false // ビルド中に再生成が要求された
     };
 
     let view = { tx: 40, ty: 40, zoom: 1 };
@@ -816,18 +819,125 @@
       return origLp?.bbox ? { x: origLp.bbox.minX, y: origLp.bbox.minY } : { x: 0, y: 0 };
     }
 
-    function resolveNozzleXYMm(nozzleId, fallbackX = 0, fallbackY = 0) {
+    /**
+     * 部品（円筒ボディ / フランジ）のXY取付位置 [mm] を解決する。
+     * 優先順: ① nozzleId (N#) の検出済み中心  ② レシピに明記された xMm / yMm
+     * どちらも無い場合は ok:false を返す（黙って原点(0,0)へ置かない）。
+     */
+    function resolvePartXYMm(part) {
       const r = userState.v8Recipe;
-      const nz = nozzleId && v6Struct ? v6Struct.nozzles.find((x) => x.id === nozzleId) : null;
+      const nid = part.nozzleId || "";
+      const nz = nid && v6Struct ? v6Struct.nozzles.find((x) => x.id === nid) : null;
       if (nz && r.scale > 0) {
         const orig = getRecipeOriginRaw();
         const kMm = r.scale * mmFactorOf(r.unit);
         return {
+          ok: true, via: "NOZZLE",
           x: Number(((nz.center.x - orig.x) * kMm).toFixed(2)),
           y: Number(((nz.center.y - orig.y) * kMm).toFixed(2))
         };
       }
-      return { x: Number(fallbackX || 0), y: Number(fallbackY || 0) };
+      if (nz) return { ok: false, pendingScale: true, error: "縮尺が未設定です" };
+      const hasXY = part.xMm !== null && part.xMm !== undefined && part.yMm !== null && part.yMm !== undefined &&
+        Number.isFinite(Number(part.xMm)) && Number.isFinite(Number(part.yMm));
+      if (hasXY) {
+        return { ok: true, via: nid ? "XY_FALLBACK" : "XY", x: Number(part.xMm), y: Number(part.yMm) };
+      }
+      return {
+        ok: false,
+        error: nid ? `${nid} がDXF検出結果に存在せず、xMm/yMm の指定もありません` : "nozzleId も xMm/yMm も指定されていません"
+      };
+    }
+
+    // --- 参照ID (L# / N#) の「指紋」: 再抽出で番号が振り直された場合に検知する ---
+    function refSigOf(item) {
+      if (!item?.bbox) return null;
+      const b = item.bbox;
+      return {
+        kind: item.kind,
+        cx: (b.minX + b.maxX) / 2, cy: (b.minY + b.maxY) / 2,
+        w: b.maxX - b.minX, h: b.maxY - b.minY
+      };
+    }
+    function refSigMatches(sig, item) {
+      const cur = refSigOf(item);
+      if (!sig || !cur) return false;
+      const tol = Math.max(1e-6, 0.001 * Math.max(sig.w, sig.h, 1));
+      return sig.kind === cur.kind &&
+        Math.abs(sig.cx - cur.cx) <= tol && Math.abs(sig.cy - cur.cy) <= tol &&
+        Math.abs(sig.w - cur.w) <= tol && Math.abs(sig.h - cur.h) <= tol;
+    }
+    function partRefId(part) {
+      return part.kind === "EXTRUDE_LOOP" ? (part.sourceId || "") : (part.kind === "BOX" ? "" : (part.nozzleId || ""));
+    }
+    /** 現在の抽出結果に対して、レシピ各部品の参照IDの指紋を記録する（レシピ受信時・手動追加時） */
+    function stampRecipeRefSigs(onlyMissing = false) {
+      const r = userState.v8Recipe;
+      if (!v6Struct || !r) return;
+      for (const part of [...r.bodies, ...r.flanges]) {
+        if (onlyMissing && part.refSig) continue;
+        const id = partRefId(part);
+        part.refSig = id ? refSigOf(findV6Item(id)) : null;
+        part.refStale = false;
+      }
+      if (!(onlyMissing && r.originSig)) {
+        r.originSig = r.originLoopId ? refSigOf(findV6Item(r.originLoopId)) : null;
+        r.originStale = false;
+      }
+    }
+    /** 再抽出・プロジェクト読込後: 記録済みの指紋と現在の L#/N# が同じ図形かを照合する。ずれた件数を返す */
+    function checkRecipeRefSigs() {
+      const r = userState.v8Recipe;
+      if (!v6Struct || !r) return 0;
+      let stale = 0;
+      for (const part of [...r.bodies, ...r.flanges]) {
+        const id = partRefId(part);
+        part.refStale = Boolean(id && part.refSig && !refSigMatches(part.refSig, findV6Item(id)));
+        if (part.refStale) stale++;
+      }
+      r.originStale = Boolean(r.originLoopId && r.originSig && !refSigMatches(r.originSig, findV6Item(r.originLoopId)));
+      if (r.originStale) stale++;
+      return stale;
+    }
+
+    /**
+     * 有効(ON)なのに3D化できない部品を列挙する。1件でもあれば3D生成を止める
+     * （黙って部品を抜いたSTEPや、原点に置いたSTEPを作らないため）。
+     */
+    function collectRecipeProblems() {
+      const r = userState.v8Recipe;
+      const out = [];
+      if (r.originStale) out.push(`原点ループ ${r.originLoopId}: 再抽出で別の図形になりました`);
+      if (r.originLoopId && v6Struct && !findV6Item(r.originLoopId)) out.push(`原点ループ ${r.originLoopId} がDXF検出結果に存在しません`);
+      for (const b of r.bodies) {
+        if (!b.enabled) continue;
+        const errs = [];
+        if (b.refStale) errs.push(`${partRefId(b)} が再抽出で別の図形になりました`);
+        if (b.kind === "EXTRUDE_LOOP") {
+          const lp = findV6Item(b.sourceId);
+          if (!lp || lp.kind !== "LOOP") errs.push(`輪郭 ${b.sourceId || "(未指定)"} がDXF検出結果に存在しません`);
+          if (!(Number(b.heightMm) > 0)) errs.push("高さが未入力です");
+        } else if (b.kind === "BOX") {
+          if (!(Number(b.widthMm) > 0) || !(Number(b.depthMm) > 0)) errs.push("幅・奥行が未指定です");
+          if (!(Number(b.heightMm) > 0)) errs.push("高さが未入力です");
+        } else if (b.kind === "CYLINDER") {
+          const pos = resolvePartXYMm(b);
+          if (!pos.ok) errs.push(`位置未解決（${pos.error}）`);
+          const nzGeom = b.nozzleId ? findV6Item(b.nozzleId) : null;
+          if (!(Number(b.diameterMm) > 0) && !(nzGeom?.diameterRaw > 0)) errs.push("直径が未指定です");
+          if (!(Number(b.heightMm) > 0)) errs.push("高さが未入力です");
+        }
+        if (errs.length > 0) out.push(`${b.name}: ${errs.join(" / ")}`);
+      }
+      for (const f of r.flanges) {
+        if (!f.enabled) continue;
+        const errs = [];
+        if (f.refStale) errs.push(`${f.nozzleId} が再抽出で別の図形になりました`);
+        const pos = resolvePartXYMm(f);
+        if (!pos.ok) errs.push(`位置未解決（${pos.error}）`);
+        if (errs.length > 0) out.push(`No.${f.tagNo} ${f.name}: ${errs.join(" / ")}`);
+      }
+      return out;
     }
 
     // --- Local Python Server Clipboard Bridge ---
@@ -988,7 +1098,9 @@
     }
 
     function markCadDirty() {
+      cadBuildState.revision++;
       cadBuildState.dirty = true;
+      if (!cadBuildState.busy) cadBuildState.lastError = null; // 内容が変わったので前回のエラー表示は消す
       cadBuildState.stepBlob = null;
       evaluateV8Gates();
     }
@@ -1221,7 +1333,20 @@
 
       renderAutoOverlays();
     }
-    document.getElementById("btnApplyFilterRedetect").addEventListener("click", () => { extractDxfStructure(); adminDrawer.classList.remove("open"); });
+    document.getElementById("btnApplyFilterRedetect").addEventListener("click", () => {
+      extractDxfStructure();
+      adminDrawer.classList.remove("open");
+      // 再抽出で L#/N# の番号が振り直されることがある。レシピが指す図形が変わっていないか照合する。
+      const staleCnt = checkRecipeRefSigs();
+      renderRecipeUI();
+      markCadDirty();
+      if (staleCnt > 0) {
+        const msg = `再抽出により、レシピが参照する図形ID（L#/N#）のうち ${staleCnt} 件が別の図形を指すようになりました。該当パーツは赤表示で停止します。新しいID付PNGとプロンプトでAI回答を取り直してください。`;
+        addCadLog(`[STOP] ${msg}`);
+        setStatus(msg);
+        alert(msg);
+      }
+    });
 
     // --- Step 1: Copy V8 Prompt & Save/Copy PNG ---
     document.getElementById("btnCopyV8Prompt").addEventListener("click", async () => {
@@ -1331,7 +1456,31 @@
       }
 
       const rec = res.recipe;
+      const cur = userState.v8Recipe;
+      const curCount = (cur?.bodies?.length || 0) + (cur?.flanges?.length || 0);
+
+      // 【安全】自動受信で採用するのは「部品を1件以上含むJSONレシピ」だけ。
+      // JSONの無い文章（日本語簡易抽出）は誤検出しやすいため、手動の「読込」操作でのみ採用する。
+      if (fromAutoClipboard && (rec.parseMode !== "JSON" || rec.bodies.length + rec.flanges.length === 0)) {
+        stEl.innerHTML = `<span class="badge-warn">自動受信を保留</span> コピーされた文章にJSONレシピがありません。この文章から読み込む場合は「読込」ボタンを押してください。`;
+        return;
+      }
+      // 【安全】確認・編集済みのレシピを黙って上書きしない。
+      if (curCount > 0) {
+        if (fromAutoClipboard) {
+          clipBadge.textContent = "新しい回答あり";
+          clipBadge.className = "badge-warn";
+          stEl.innerHTML = `<span class="badge-warn">自動受信を保留</span> 新しいAI回答を検出しました（ボディ:${rec.bodies.length} / フランジ:${rec.flanges.length}）。現在のレシピ（${curCount}件・手修正を含む）を置き換える場合は「読込」ボタンを押してください。`;
+          setStatus("新しいAI回答を検出しました。現在のレシピは変更していません（置き換えるには「読込」ボタン）。");
+          return;
+        }
+        if (!confirm(`現在のレシピ（${curCount}件・手修正を含む）を、貼り付けた回答（ボディ:${rec.bodies.length} / フランジ:${rec.flanges.length}）で置き換えます。よろしいですか？`)) {
+          stEl.innerHTML = `<span class="badge-warn">読込を取り消しました</span> 現在のレシピは変更していません。`;
+          return;
+        }
+      }
       userState.v8Recipe = rec;
+      stampRecipeRefSigs();
       const srcTag = fromAutoClipboard ? "クリップボード自動受信" : "手動読込";
       const modeTag = rec.parseMode === "JSON" ? "JSONレシピ" : "日本語テキスト抽出";
 
@@ -1345,7 +1494,7 @@
       markCadDirty();
 
       if (chkAutoBuildOnReceive.checked && rec.scale > 0 && (rec.bodies.length > 0 || rec.flanges.length > 0)) {
-        runBuild3D();
+        runBuild3D(true);
       } else {
         setStatus(`AIレシピを受信しました（ボディ:${rec.bodies.length} / フランジ:${rec.flanges.length}）。内容を確認して3D生成してください。`);
       }
@@ -1424,8 +1573,15 @@
       } else {
         bEl.innerHTML = r.bodies.map((b, idx) => {
           const refId = b.kind === "EXTRUDE_LOOP" ? b.sourceId : (b.kind === "CYLINDER" ? b.nozzleId : "");
-          const hasRef = b.kind === "BOX" ? true : (refId ? Boolean(findV6Item(refId)) : (b.kind === "CYLINDER"));
-          const cls = !hasRef ? "error" : (b.isAssumed ? "assumed" : "confirmed");
+          const bPos = b.kind === "CYLINDER" ? resolvePartXYMm(b) : { ok: true };
+          const posOk = bPos.ok || Boolean(bPos.pendingScale);
+          const refFound = refId ? Boolean(findV6Item(refId)) : false;
+          const hasRef = b.kind === "BOX" ? true : (b.kind === "CYLINDER" ? posOk : refFound);
+          const bad = !hasRef || b.refStale;
+          const cls = bad ? "error" : (b.isAssumed ? "assumed" : "confirmed");
+          const errBadge = b.refStale
+            ? `<span class="badge-err">${escapeHtml(refId)} が再抽出で変化 (停止)</span>`
+            : (!hasRef ? `<span class="badge-err">${b.kind === "CYLINDER" ? "位置未解決" : "輪郭なし"} (停止)</span>` : "");
           const kindLbl = b.kind === "EXTRUDE_LOOP" ? `輪郭 ${b.sourceId}` : (b.kind === "BOX" ? `直方体 ${b.widthMm}×${b.depthMm}` : `円筒 Φ${b.diameterMm || "?"}${b.nozzleId ? ` (${b.nozzleId})` : ""}`);
           return `
             <div class="item-row ${cls}">
@@ -1434,8 +1590,9 @@
                 <span class="swatch" style="background:${escapeHtml(b.color)}"></span>
                 <strong class="ellipsis">${escapeHtml(b.name)}</strong>
                 <span class="badge-info">${escapeHtml(kindLbl)}</span>
+                ${errBadge}
                 <button class="mini-btn ${b.isAssumed ? "warn-btn" : "success"}" data-b-ass="${idx}" title="クリックで仮定/確定を切替">${b.isAssumed ? "仮定モデル" : "確定"}</button>
-                ${refId && hasRef ? `<button class="mini-btn" data-b-hi="${escapeHtml(refId)}">2D</button>` : ""}
+                ${refId && refFound ? `<button class="mini-btn" data-b-hi="${escapeHtml(refId)}">2D</button>` : ""}
                 <button class="mini-btn danger" data-b-del="${idx}">×</button>
               </div>
               <div class="grid2" style="margin-bottom:2px;">
@@ -1468,10 +1625,15 @@
         fEl.innerHTML = r.flanges.map((f, idx) => {
           const sp = findFlangeSpec(userState.flangeMaster, f);
           const masterOk = Boolean(sp && sp.verifiedStatus === "VERIFIED");
-          const cls = !masterOk ? "error" : (f.isAssumed ? "assumed" : "confirmed");
-          const spBadge = masterOk
-            ? `<span class="badge-ok">規格一致 (OD${sp.od}/${sp.boltCount}穴)</span>`
-            : `<span class="badge-err">規格未登録 (停止)</span>`;
+          const fPosRaw = resolvePartXYMm(f);
+          const fPos = fPosRaw.pendingScale ? { ok: true } : fPosRaw;
+          const cls = (!masterOk || !fPos.ok || f.refStale) ? "error" : (f.isAssumed ? "assumed" : "confirmed");
+          const spBadge = (masterOk
+            ? `<span class="badge-ok">規格一致 (OD${escapeHtml(String(sp.od))}/${escapeHtml(String(sp.boltCount))}穴)</span>`
+            : `<span class="badge-err">規格未登録 (停止)</span>`) +
+            (f.refStale ? ` <span class="badge-err">${escapeHtml(f.nozzleId)} が再抽出で変化 (停止)</span>`
+              : (!fPos.ok ? ` <span class="badge-err">位置未解決 (停止)</span>`
+                : (fPos.via === "XY_FALLBACK" ? ` <span class="badge-warn">${escapeHtml(f.nozzleId)} 不明→xMm/yMm使用</span>` : "")));
           return `
             <div class="item-row ${cls}">
               <div class="row" style="margin-bottom:4px;">
@@ -1544,13 +1706,33 @@
           ? { id: `BODY_M_${Date.now()}`, enabled: true, name: `本体_${item.id}`, kind: "EXTRUDE_LOOP", sourceId: item.id, zStartMm: 0, heightMm: 925, color: "#e8dcb5", isAssumed: true, reason: "2D画面から手動追加（仮定モデル）" }
           : { id: `BODY_M_${Date.now()}`, enabled: true, name: `円筒_${item.id}`, kind: "CYLINDER", nozzleId: item.id, zStartMm: 0, diameterMm: userState.v8Recipe.scale ? Number((item.diameterRaw * userState.v8Recipe.scale).toFixed(1)) : 100, heightMm: 300, wallThicknessMm: 0, axisDir: "+Z", color: "#93c5fd", isAssumed: true, reason: "2D画面から手動追加（仮定モデル）" }
       );
+      stampRecipeRefSigs(true);
       renderRecipeUI(); markCadDirty();
     });
 
     // --- 3D Build Execution (WASM) ---
-    function runBuild3D() {
+    function runBuild3D(silent = false) {
       const r = userState.v8Recipe;
-      if (!r.unit || !(r.scale > 0)) { alert("単位と縮尺倍率 k が未設定です。"); return; }
+      // 生成中の二重起動はしない。完了後に最新レシピで再生成する。
+      if (cadBuildState.busy) {
+        cadBuildState.rebuildRequested = true;
+        addCadLog("3D生成中のため、完了後に最新のレシピで再生成します。");
+        return;
+      }
+      if (!r.unit || !(r.scale > 0)) { if (!silent) alert("単位と縮尺倍率 k が未設定です。"); return; }
+
+      // 【安全】有効(ON)なのに3D化できない部品が1件でもあれば止める（黙って抜かない・原点に置かない）
+      const problems = collectRecipeProblems();
+      if (problems.length > 0) {
+        const msg = `3D化できない有効パーツが ${problems.length} 件あります。修正するか、該当パーツをOFFにしてください。`;
+        cadBuildState.lastError = `${msg} ／ ${problems.join(" ／ ")}`;
+        addCadLog(`[STOP] ${msg}`);
+        problems.forEach((p) => addCadLog(`  - ${p}`));
+        renderRecipeUI();
+        setStatus(msg);
+        if (!silent) alert(`${msg}\n\n・${problems.join("\n・")}`);
+        return;
+      }
 
       const orig = getRecipeOriginRaw();
       const mmFactor = mmFactorOf(r.unit);
@@ -1584,7 +1766,8 @@
           });
           if (b.isAssumed) assumedCount++;
         } else if (b.kind === "CYLINDER") {
-          const pos = resolveNozzleXYMm(b.nozzleId, b.xMm, b.yMm);
+          const pos = resolvePartXYMm(b);
+          if (pos.via === "XY_FALLBACK") addCadLog(`[WARN] ${b.name}: ${b.nozzleId} がDXF検出結果に無いため、レシピ記載の xMm/yMm (${pos.x}, ${pos.y}) を使用します。`);
           const nzGeom = b.nozzleId ? findV6Item(b.nozzleId) : null;
           const dia = Number(b.diameterMm) > 0
             ? Number(b.diameterMm)
@@ -1609,7 +1792,8 @@
           addCadLog(`[SKIP] No.${f.tagNo} ${f.name}: 規格マスター未登録 (${f.standard} ${f.rating} ${f.nominalSize} ${f.facing})`);
           continue;
         }
-        const pos = resolveNozzleXYMm(f.nozzleId, f.xMm, f.yMm);
+        const pos = resolvePartXYMm(f);
+        if (pos.via === "XY_FALLBACK") addCadLog(`[WARN] No.${f.tagNo} ${f.name}: ${f.nozzleId} がDXF検出結果に無いため、レシピ記載の xMm/yMm (${pos.x}, ${pos.y}) を使用します。`);
         builtFeatures.push({
           id: f.id, name: `No.${f.tagNo}_${f.name} (${sp.standard} ${sp.rating} ${sp.nominalSize})`,
           enabled: true, color: "#cbd5e1", isAssumed: Boolean(f.isAssumed),
@@ -1635,6 +1819,8 @@
       userState.features = builtFeatures;
       userState.interfacePoints = r.flanges;
       cadBuildState.busy = true;
+      cadBuildState.buildRevision = cadBuildState.revision;
+      cadBuildState.rebuildRequested = false;
       cadBuildState.lastError = null;
       cadBuildState.stepBlob = null;
       cadBuildState.overallBoundsMm = null;
@@ -1648,7 +1834,22 @@
           const msg = e.data;
           if (msg.type === "log") addCadLog(msg.message);
           else if (msg.type === "done") {
-            cadBuildState.busy = false; cadBuildState.dirty = false; cadBuildState.lastError = null;
+            cadBuildState.busy = false; cadBuildState.lastError = null;
+            // 【安全】生成中にレシピ・設定が変わっていたら、この結果は古い。STEPを保持せず「要再生成」のままにする。
+            if (cadBuildState.buildRevision !== cadBuildState.revision) {
+              cadBuildState.dirty = true;
+              cadBuildState.stepBlob = null;
+              cadBuildState.overallBoundsMm = null;
+              addCadLog("[STALE] 生成中にレシピが変更されたため、この生成結果は破棄しました（STEP保存不可）。");
+              evaluateV8Gates();
+              if (cadBuildState.rebuildRequested) {
+                runBuild3D(true);
+              } else {
+                setStatus("生成中にレシピが変更されました。もう一度「3Dモデルを生成」を押してください。");
+              }
+              return;
+            }
+            cadBuildState.dirty = false;
             cadBuildState.stepBlob = new Blob([msg.stepBuffer], { type: "application/step" });
             cadBuildState.bodyCount = msg.meshBodies.length;
             cadBuildState.overallBoundsMm = msg.overallBoundsMm || null;
@@ -1659,7 +1860,11 @@
             cadBuildState.busy = false; cadBuildState.lastError = msg.message;
             addCadLog(`[ERROR] ${msg.message}`);
             evaluateV8Gates();
-            alert(`3D生成エラー:\n${msg.message}`);
+            if (cadBuildState.rebuildRequested && cadBuildState.buildRevision !== cadBuildState.revision) {
+              runBuild3D(true);
+            } else {
+              alert(`3D生成エラー:\n${msg.message}`);
+            }
           }
         };
         cadWorker.onerror = (err) => {
@@ -1670,7 +1875,7 @@
       cadWorker.postMessage({ cmd: "build_3d", features: builtFeatures, autoOriginMode: selAutoOrigin.value });
     }
 
-    btnBuild3D.addEventListener("click", runBuild3D);
+    btnBuild3D.addEventListener("click", () => runBuild3D(false));
     btnAbortCad.addEventListener("click", () => {
       if (cadWorker) { cadWorker.terminate(); cadWorker = null; }
       cadBuildState.busy = false; cadBuildState.lastError = "ユーザー中断";
@@ -2008,9 +2213,19 @@
       try {
         const obj = JSON.parse(await f.text());
         if (obj.v8Recipe) {
-          userState.v8Recipe = obj.v8Recipe;
+          const pr = obj.v8Recipe;
+          if (typeof pr !== "object" || !Array.isArray(pr.bodies) || !Array.isArray(pr.flanges)) {
+            throw new Error("v8Recipe の形式が不正です（bodies / flanges 配列がありません）。");
+          }
+          userState.v8Recipe = pr;
+          const staleCnt = checkRecipeRefSigs();
           renderRecipeUI(); markCadDirty();
-          setStatus(`プロジェクト '${f.name}' を復元しました。`);
+          if (staleCnt > 0) {
+            const msg = `プロジェクト '${f.name}' を復元しましたが、参照ID（L#/N#）のうち ${staleCnt} 件が現在のDXF抽出結果と一致しません（別のDXF、またはフィルタ条件が異なります）。該当パーツは赤表示で停止します。`;
+            addCadLog(`[STOP] ${msg}`); setStatus(msg); alert(msg);
+          } else {
+            setStatus(`プロジェクト '${f.name}' を復元しました。`);
+          }
         }
       } catch (err) { alert(`PJ読込エラー: ${err?.message || err}`); }
     });

@@ -458,7 +458,10 @@ function buildFlangeNozzleSolid(feat) {
 
   // 5. 等配ボルト穴の貫通くり抜き
   // 計算式: u_i = (PCD/2)*cos(theta0 + 2*pi*i/N), v_i = (PCD/2)*sin(theta0 + 2*pi*i/N)
-  const theta0Deg = Number.isFinite(Number(p.boltStartAngleDeg))
+  // 注意: Number(null) は 0 になるため、null / undefined / 空文字は「未指定」として明示的に除外する
+  const hasStartAngle = p.boltStartAngleDeg !== null && p.boltStartAngleDeg !== undefined &&
+    p.boltStartAngleDeg !== "" && Number.isFinite(Number(p.boltStartAngleDeg));
+  const theta0Deg = hasStartAngle
     ? Number(p.boltStartAngleDeg)
     : (180 / boltCount); // 既定: 中心線振り分け
   const holeZStart = flangeBaseZ - 2;
@@ -654,10 +657,11 @@ self.onmessage = async (e) => {
           newSolid.delete();
           bodies[targetIdx].shape = fused;
           bodies[targetIdx].name = `${bodies[targetIdx].name} + ${feat.name}`;
+          bodies[targetIdx].isAssumed = Boolean(bodies[targetIdx].isAssumed) || Boolean(feat.isAssumed);
         }
       } else {
         // ADD_SEPARATE (独立ボディとして保持：パーツ別色・透過・干渉回避に有効)
-        bodies.push({ id: feat.id, name: feat.name, color: feat.color || "#93c5fd", shape: newSolid });
+        bodies.push({ id: feat.id, name: feat.name, color: feat.color || "#93c5fd", isAssumed: Boolean(feat.isAssumed), shape: newSolid });
       }
     }
 

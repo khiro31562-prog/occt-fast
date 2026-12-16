@@ -198,7 +198,9 @@ function parseJapaneseFallback(rawText) {
 
   const scaleVal = scaleM ? parseFloat(scaleM[1]) : null;
   const refLoopId = loopM ? loopM[1].toUpperCase() : "";
-  const bodyHeight = heightM ? parseFloat(heightM[1].replace(/,/g, "")) : null;
+  const heightUnit = heightM && heightM[2] ? heightM[2].toLowerCase() : "mm";
+  const heightFactor = heightUnit === "m" ? 1000 : (heightUnit === "cm" ? 10 : (heightUnit === "inch" ? 25.4 : 1));
+  const bodyHeight = heightM ? parseFloat(heightM[1].replace(/,/g, "")) * heightFactor : null;
   if (!scaleVal && !bodyHeight) return null;
 
   const bodies = [];
@@ -219,7 +221,7 @@ function parseJapaneseFallback(rawText) {
 
   return {
     parseMode: "JAPANESE_TEXT",
-    unit: /(?<![A-Za-z])mm(?![A-Za-z])/i.test(rawText) ? "mm" : "mm",
+    unit: "mm",
     scale: scaleVal,
     scaleBasis: basisM ? basisM[1].trim() : "日本語回答より抽出",
     originLoopId: refLoopId,
@@ -230,8 +232,22 @@ function parseJapaneseFallback(rawText) {
   };
 }
 
+/** null / undefined / 空文字 / 非数 を null として扱う数値化（Number(null)===0 の罠を避ける） */
+function numOrNull(v) {
+  if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function pickEnum(v, allowed, defVal) {
+  const up = String(v ?? "").trim().toUpperCase();
+  return allowed.includes(up) ? up : defVal;
+}
+
 /**
  * AI（Copilot / Claude）の回答テキストから V8 3Dレシピを安全に抽出・正規化する
+ * 【安全原則】AIが省略した値をツール側で補った場合は、その部品を必ず isAssumed=true（仮定モデル）にし、
+ *            補った内容を reason / assumptions に明記する（黙って「確定」扱いにしない）。
  */
 export function parseV8RecipeText(rawText) {
   if (!rawText || !rawText.trim()) {
@@ -279,57 +295,80 @@ export function parseV8RecipeText(rawText) {
 
   // Support both V8 `bodies` and legacy V6 `parts`
   const rawBodies = Array.isArray(parsed.bodies) ? parsed.bodies : (Array.isArray(parsed.parts) ? parsed.parts : []);
+  const autoAssumptions = [];
   const bodies = rawBodies.map((b, idx) => {
     const rawKind = String(b.kind || b.featureType || "EXTRUDE_LOOP").toUpperCase();
     let kind = "EXTRUDE_LOOP";
     if (rawKind === "BOX") kind = "BOX";
     else if (rawKind === "CYLINDER" || rawKind === "SIMPLE_NOZZLE") kind = "CYLINDER";
 
+    const name = String(b.name || `Body_${idx + 1}`);
+    const filled = []; // ツール側で補った項目
+    let zStartMm = numOrNull(b.zStartMm ?? b.zMm ?? b.startPos);
+    if (zStartMm === null) { zStartMm = 0; filled.push("Z開始=0"); }
+    const xMm = numOrNull(b.xMm);
+    const yMm = numOrNull(b.yMm);
+    if (kind === "BOX" && (xMm === null || yMm === null)) filled.push("X/Y位置=0");
+    if (filled.length > 0) autoAssumptions.push(`${name}: AI回答に無い値をツールが補完（${filled.join("、")}）→ 仮定モデル`);
+
     return {
       id: `BODY_${idx + 1}`,
       enabled: true,
-      name: String(b.name || `Body_${idx + 1}`),
+      name,
       kind,
       sourceId: String(b.sourceId || "").trim().toUpperCase(),
       nozzleId: String(b.nozzleId || b.circleId || "").trim().toUpperCase(),
-      workPlane: ["XY", "XZ", "YZ"].includes(String(b.workPlane || "XY").toUpperCase()) ? String(b.workPlane).toUpperCase() : "XY",
-      booleanOp: ["ADD_SEPARATE", "ADD_FUSE", "CUT"].includes(String(b.booleanOp || "ADD_SEPARATE").toUpperCase()) ? String(b.booleanOp).toUpperCase() : "ADD_SEPARATE",
-      xMm: Number.isFinite(Number(b.xMm)) ? Number(b.xMm) : 0,
-      yMm: Number.isFinite(Number(b.yMm)) ? Number(b.yMm) : 0,
-      zStartMm: Number.isFinite(Number(b.zStartMm ?? b.zMm ?? b.startPos)) ? Number(b.zStartMm ?? b.zMm ?? b.startPos) : 0,
-      widthMm: Number.isFinite(Number(b.widthMm)) ? Number(b.widthMm) : null,
-      depthMm: Number.isFinite(Number(b.depthMm)) ? Number(b.depthMm) : null,
-      diameterMm: Number.isFinite(Number(b.diameterMm)) ? Number(b.diameterMm) : null,
-      wallThicknessMm: Number.isFinite(Number(b.wallThicknessMm)) ? Number(b.wallThicknessMm) : 0,
-      heightMm: Number.isFinite(Number(b.heightMm ?? b.lengthMm ?? b.length)) ? Number(b.heightMm ?? b.lengthMm ?? b.length) : null,
+      workPlane: pickEnum(b.workPlane, ["XY", "XZ", "YZ"], "XY"),
+      booleanOp: pickEnum(b.booleanOp, ["ADD_SEPARATE", "ADD_FUSE", "CUT"], "ADD_SEPARATE"),
+      xMm,
+      yMm,
+      zStartMm,
+      widthMm: numOrNull(b.widthMm),
+      depthMm: numOrNull(b.depthMm),
+      diameterMm: numOrNull(b.diameterMm),
+      wallThicknessMm: numOrNull(b.wallThicknessMm) ?? 0,
+      heightMm: numOrNull(b.heightMm ?? b.lengthMm ?? b.length),
       axisDir: ["+Z", "-Z", "+X", "-X", "+Y", "-Y"].includes(String(b.axisDir || "+Z")) ? String(b.axisDir || "+Z") : "+Z",
       color: typeof b.color === "string" && /^#[0-9a-fA-F]{6}$/.test(b.color) ? b.color : (kind === "BOX" ? "#a8a29e" : (kind === "CYLINDER" ? "#93c5fd" : "#e8dcb5")),
-      isAssumed: Boolean(b.isAssumed),
-      reason: String(b.reason || "")
+      isAssumed: Boolean(b.isAssumed) || filled.length > 0,
+      reason: String(b.reason || "") + (filled.length > 0 ? ` 【ツール補完: ${filled.join("、")}】` : "")
     };
   });
 
   // Support both V8 `flanges` and legacy V6 `interfaceProposals`
   const rawFlanges = Array.isArray(parsed.flanges) ? parsed.flanges : (Array.isArray(parsed.interfaceProposals) ? parsed.interfaceProposals : []);
-  const flanges = rawFlanges.map((f, idx) => ({
-    id: `FLG_${idx + 1}`,
-    enabled: true,
-    tagNo: String(f.tagNo ?? idx + 1),
-    name: String(f.name || `Nozzle_${idx + 1}`),
-    nozzleId: String(f.nozzleId || f.circleId || "").trim().toUpperCase(),
-    xMm: Number.isFinite(Number(f.xMm)) ? Number(f.xMm) : null,
-    yMm: Number.isFinite(Number(f.yMm)) ? Number(f.yMm) : null,
-    standard: String(f.standard || "").trim().toUpperCase(),
-    rating: String(f.rating || "").trim().toUpperCase(),
-    nominalSize: String(f.nominalSize || "").trim().toUpperCase(),
-    facing: String(f.facing || "FF").trim().toUpperCase(),
-    hasBlindFlange: Boolean(f.hasBlindFlange),
-    axisDir: ["+Z", "-Z", "+X", "-X", "+Y", "-Y"].includes(String(f.axisDir || "+Z")) ? String(f.axisDir || "+Z") : "+Z",
-    zBaseMm: Number.isFinite(Number(f.zBaseMm)) ? Number(f.zBaseMm) : 0,
-    projectionLengthMm: Number.isFinite(Number(f.projectionLengthMm)) && Number(f.projectionLengthMm) > 0 ? Number(f.projectionLengthMm) : 150,
-    isAssumed: f.isAssumed !== undefined ? Boolean(f.isAssumed) : false,
-    reason: String(f.reason || "")
-  }));
+  const flanges = rawFlanges.map((f, idx) => {
+    const tagNo = String(f.tagNo ?? idx + 1);
+    const name = String(f.name || `Nozzle_${idx + 1}`);
+    const filled = [];
+    let facing = String(f.facing || "").trim().toUpperCase();
+    if (!facing) { facing = "FF"; filled.push("座面=FF"); }
+    let zBaseMm = numOrNull(f.zBaseMm);
+    if (zBaseMm === null) { zBaseMm = 0; filled.push("取付Z=0"); }
+    let projectionLengthMm = numOrNull(f.projectionLengthMm);
+    if (!(projectionLengthMm > 0)) { projectionLengthMm = 150; filled.push("突出長=150mm"); }
+    if (filled.length > 0) autoAssumptions.push(`No.${tagNo} ${name}: AI回答に無い値をツールが補完（${filled.join("、")}）→ 仮定モデル`);
+
+    return {
+      id: `FLG_${idx + 1}`,
+      enabled: true,
+      tagNo,
+      name,
+      nozzleId: String(f.nozzleId || f.circleId || "").trim().toUpperCase(),
+      xMm: numOrNull(f.xMm),
+      yMm: numOrNull(f.yMm),
+      standard: String(f.standard || "").trim().toUpperCase(),
+      rating: String(f.rating || "").trim().toUpperCase(),
+      nominalSize: String(f.nominalSize || "").trim().toUpperCase(),
+      facing,
+      hasBlindFlange: Boolean(f.hasBlindFlange),
+      axisDir: ["+Z", "-Z", "+X", "-X", "+Y", "-Y"].includes(String(f.axisDir || "+Z")) ? String(f.axisDir || "+Z") : "+Z",
+      zBaseMm,
+      projectionLengthMm,
+      isAssumed: Boolean(f.isAssumed) || filled.length > 0,
+      reason: String(f.reason || "") + (filled.length > 0 ? ` 【ツール補完: ${filled.join("、")}】` : "")
+    };
+  });
 
   return {
     ok: true,
@@ -341,7 +380,7 @@ export function parseV8RecipeText(rawText) {
       originLoopId,
       bodies,
       flanges,
-      assumptions: Array.isArray(parsed.assumptions) ? parsed.assumptions.map(String) : [],
+      assumptions: (Array.isArray(parsed.assumptions) ? parsed.assumptions.map(String) : []).concat(autoAssumptions),
       unknowns: Array.isArray(parsed.unknowns) ? parsed.unknowns.map(String) : []
     }
   };
