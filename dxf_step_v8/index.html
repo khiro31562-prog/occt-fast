@@ -252,8 +252,8 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        "three": "./vendor/three/three.module.js",
+        "three/addons/": "./vendor/three/addons/"
       }
     }
   </script>
@@ -1896,7 +1896,7 @@
           try { err.preventDefault?.(); } catch (_) {}
           if (cadWorker) { cadWorker.terminate(); cadWorker = null; }
           const detail = err?.message || "3D生成エンジン（CAD Worker）を読み込めませんでした";
-          const msg = `${detail}。インターネット接続（cdn.jsdelivr.net / esm.sh からの3Dエンジン取得）を確認して、もう一度「3Dモデルを生成」を押してください。`;
+          const msg = `${detail}。vendor フォルダ（replicad.js / replicad_single.js / replicad_single.wasm）が zip から正しく展開されているか確認し、start_v8.bat から起動し直してください。`;
           cadBuildState.busy = false; cadBuildState.rebuildRequested = false; cadBuildState.lastError = msg;
           addCadLog(`[ERROR] ${msg}`);
           evaluateV8Gates();

@@ -3,8 +3,8 @@
 
 import { normalizeDxfText } from "./geometry_utils.js";
 
-const APP_VERSION = "V8.3.0";
-const DXF_PARSER_CDN = "https://esm.sh/dxf-parser@1.1.2";
+const APP_VERSION = "V8.4.0";
+const DXF_PARSER_CDN = "./vendor/dxf-parser.js"; // 同梱（外部通信なし）
 const DXF_PARSER_VERSION = "dxf-parser@1.1.2";
 
 const INSUNITS_MAP = {
@@ -1172,7 +1172,7 @@ self.onmessage = async (e) => {
       : null;
 
     // 一次パーサー (dxf-parser@1.1.2) のCDNロードと照合
-    postProgress(65, `${DXF_PARSER_VERSION} をCDNから読み込み・照合解析中...`);
+    postProgress(65, `${DXF_PARSER_VERSION}（同梱）で照合解析中...`);
     let dxfParserStatus = "ok";
     let dxfParserError = null;
     const parserTypeCounts = {};

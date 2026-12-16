@@ -156,6 +156,27 @@ def looks_like_ai_recipe(text):
     return False
 
 
+def build_csp(script_src):
+    return "; ".join([
+        "default-src 'self'",
+        script_src,
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "connect-src 'self'",
+        "worker-src 'self' blob:",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+    ])
+
+
+# 通常のページ・スクリプト: 読み込み元も通信先も自分自身 (127.0.0.1) だけ。
+CSP_POLICY = build_csp("script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'")
+# 3D生成ワーカー (cad_worker.js) のみ: 同梱の OpenCASCADE(WASM) の接続コードが内部で new Function を使うため
+# 'unsafe-eval' を許可する。読み込み元・通信先の制限（自分自身のみ）は同じ。
+CSP_POLICY_CAD_WORKER = build_csp("script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'")
+
 ALLOWED_HOSTS = set()  # filled in main(): "127.0.0.1:<port>", "localhost:<port>"
 
 
@@ -182,6 +203,11 @@ class V8RequestHandler(SimpleHTTPRequestHandler):
         return True
 
     def end_headers(self):
+        # このツールは外部と一切通信しない。ブラウザ側でも強制する（スクリプト・通信先を自分自身に限定）。
+        is_cad_worker = self.path.split("?", 1)[0] == "/cad_worker.js"
+        self.send_header("Content-Security-Policy", CSP_POLICY_CAD_WORKER if is_cad_worker else CSP_POLICY)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
         self.send_header("Pragma", "no-cache")
         super().end_headers()

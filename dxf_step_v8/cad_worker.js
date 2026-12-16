@@ -1,13 +1,12 @@
 // cad_worker.js — Phase 2: 2D DXF検証済みフィーチャ群 → OpenCASCADE (WASM) 3Dソリッド構築 & STEP出力
-// 採用ライブラリ（オンラインCDN・バージョン固定）:
-//   replicad@1.2.2 + replicad-opencascadejs@1.1.0
+// 採用ライブラリ（vendor フォルダに同梱・バージョン固定・外部通信なし）:
+//   replicad@1.2.2 + replicad-opencascadejs@1.1.0 （ライセンスは vendor/THIRD_PARTY_NOTICES.txt）
 // STEP出力単位: mm（図面単位が cm/m/inch の場合は mm へ換算係数適用・ログ明示）
 
-import * as replicad from "https://esm.sh/replicad@1.2.2";
-import initOpenCascade from "https://cdn.jsdelivr.net/npm/replicad-opencascadejs@1.1.0/dist/replicad_single.js";
+import * as replicad from "./vendor/replicad.js";
+import initOpenCascade from "./vendor/replicad_single.js";
 
-const WASM_URL =
-  "https://cdn.jsdelivr.net/npm/replicad-opencascadejs@1.1.0/dist/replicad_single.wasm";
+const WASM_URL = new URL("./vendor/replicad_single.wasm", import.meta.url).href;
 
 const UNIT_TO_MM = {
   mm: 1.0,
@@ -24,7 +23,7 @@ function postLog(message, level = "info") {
 
 async function ensureOC() {
   if (ocInitialized) return;
-  postLog("OpenCASCADE (WASM) をCDNから読込中...");
+  postLog("OpenCASCADE (WASM) を同梱ファイルから読込中...");
   const t0 = performance.now();
   const OC = await initOpenCascade({
     locateFile: () => WASM_URL
