@@ -24,10 +24,11 @@ dxf_step_v8_dev/
 | テスト | 内容 |
 |---|---|
 | `tests/unit_logic.mjs` | 文字の正規化、円弧を含む輪郭の検出・面積、件数上限の通知、AI 回答の読み取り |
-| `tests/unit_flange_master.mjs` | 同梱マスター 304 件を `master/extracted.json` と全項目照合。表記ゆれ、未登録の扱い、CSV 往復 |
+| `tests/unit_flange_master.mjs` | 同梱マスター 304 件を `master/extracted.json` と全項目照合（閉止フランジ厚さを含む）。表記ゆれ、未登録の扱い、CSV 往復 |
 | `tests/e2e_recipe_gate.js` | レシピの検証と停止条件（V8.2 の修正 #1〜#9）、外部通信が無いこと |
 | `tests/e2e_dxf_reading.js` | DXF 読み取り（V8.3 の修正 #10〜#23）、マスター取込、HTML 注入が無いこと |
 | `tests/e2e_flange_master.js` | 拡充したマスターで 3D 生成し、STEP 上のフランジ寸法を出典の値と照合 |
+| `tests/e2e_blind_flange.js` | 閉止フランジの厚さ（登録済み・未登録・利用者入力・CSV 登録）と、確定 STEP の停止条件、STEP 上の形状 |
 
 画面テストは合成 DXF（`fixtures/`）を使う。実際の DXF、Windows、Edge、クリップボード、社内 Copilot は対象外
 （`docs/実機確認チェックリスト.md` で人が確認する）。
@@ -43,6 +44,7 @@ dxf_step_v8_dev/
    | `p02.txt` | https://nichias.co.jp/cms/nichias/pdf/catalog/P02.pdf を `pdftotext -layout` で変換 |
    | `e04.txt` | https://nichias.co.jp/cms/nichias/pdf/catalog/E04.pdf を `pdftotext -layout` で変換 |
    | `wermac_5k.html` | https://www.wermac.org/societies/jis_flg_dim_5k.html |
+   | `wermac_10k.html` / `wermac_16k.html` / `wermac_20k.html` | 同じ場所の `jis_flg_dim_10k.html` / `…16k.html` / `…20k.html`（取得できたものだけ置く。20K は未取得） |
    | `wm_dimensions_weldneck_in_asme-b16-5.html` | https://www.wermac.org/flanges/dimensions_weldneck_in_asme-b16-5.html |
    | `tx150.html` / `tx300.html` | https://texasflange.com/products/flange-dims-weights/ansi-b16-5-forged-flanges/class-150/ と class-300/ |
 
@@ -51,10 +53,15 @@ dxf_step_v8_dev/
 4. `python3 -I master/gen.py` … `out/rows.js`（`flange_standards.js` に貼る表）を作る
 5. `node tests/unit_flange_master.mjs` … 貼った結果を `extracted.json` と全件照合する
 
+閉止フランジの厚さ（`JIS_*_BLIND_T`）は wermac.org の JIS 表の T1 列から作る。`gen.py` は、そのページの
+外径・厚さ・中心円径・穴数・穴径が 600A 以下の全サイズでニチアスの表と一致する場合だけ T1 列を採用する
+（一致しないページ・取得できなかったページの呼び圧力は、閉止厚さ未登録のままにする）。
+wermac.org は自動取得を待機ページで止めることがある。その場合は回避せず、取得できた資料だけで進める。
+
 `extracted.json` はリポジトリに入れてあるので、資料が無くても 3〜5 は実行できる。
 資料の版が変わると表の位置や体裁が変わり、`extract.py` の読み取りが失敗することがある（その場合は止まる）。
 
-突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_5.txt` に書いてある。
+突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_6.txt` に書いてある。
 
 ## 照合シートの作り直し（docs/）
 

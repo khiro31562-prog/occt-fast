@@ -3,7 +3,7 @@
 #   node dump_master.mjs > ../out/master.json
 #   python3 -I make_check_sheet.py
 # 出力: 規格マスター照合シート.xlsx（このフォルダ）
-import json, os
+import json, os, math
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.worksheet.datavalidation import DataValidation
@@ -41,7 +41,7 @@ guide = wb.active
 guide.title = '使い方'
 SHEETS = []   # (シート名, 確認列の範囲, 優先度, 突き合わせ状況)
 
-def make_sheet(name, title, source, status, note, headers, widths, rows, formats, group_row=None):
+def make_sheet(name, title, source, status, note, headers, widths, rows, formats, group_row=None, input_cols=()):
     ws = wb.create_sheet(name)
     ncol = len(headers)
     last = get_column_letter(ncol)
@@ -50,12 +50,13 @@ def make_sheet(name, title, source, status, note, headers, widths, rows, formats
         ws.cell(r, 1).alignment = left
         ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=ncol)
         c = ws.cell(r, 2, text); c.font = f_base; c.alignment = left
-        ws.row_dimensions[r].height = height
+        per_line = sum(widths[1:]) / 2.2          # 1行に入るおよその文字数（全角換算）
+        ws.row_dimensions[r].height = max(height, 15 * math.ceil(len(text) / per_line) + 4)
     ws.merge_cells(f'A1:{last}1')
     ws['A1'] = title; ws['A1'].font = f_title; ws.row_dimensions[1].height = 24
     info(2, '出典', source, 44)
     info(3, '突き合わせ状況', status, 30)
-    info(4, '注記', note, 44)
+    info(4, '注記', note, 58)
     # 記入欄
     ws.cell(5, 1, '照合した規格票').font = f_bold
     ws.merge_cells(start_row=5, start_column=2, end_row=5, end_column=4)
@@ -86,7 +87,7 @@ def make_sheet(name, title, source, status, note, headers, widths, rows, formats
     for i, h in enumerate(headers, 1):
         c = ws.cell(hr, i, h); c.font = f_head; c.fill = fill_head; c.alignment = center; c.border = border
         ws.column_dimensions[get_column_letter(i)].width = widths[i - 1]
-    ws.row_dimensions[hr].height = 32
+    ws.row_dimensions[hr].height = 44
     for r, row in enumerate(rows, first):
         for i, v in enumerate(row, 1):
             c = ws.cell(r, i, v); c.font = f_base; c.border = border
@@ -94,6 +95,7 @@ def make_sheet(name, title, source, status, note, headers, widths, rows, formats
             if formats[i - 1]: c.number_format = formats[i - 1]
         ws.cell(r, ncol - 1).fill = fill_in
         ws.cell(r, ncol).fill = fill_in
+        for ic in input_cols: ws.cell(r, ic).fill = fill_in   # 規格票の値を記入する欄
     dv = DataValidation(type='list', formula1='"' + ','.join(CHOICES) + '"', allow_blank=False)
     dv.error = 'OK / 相違 / 未確認 のいずれかを選んでください'; dv.errorTitle = '入力値'
     ws.add_data_validation(dv); dv.add(rng)
@@ -112,26 +114,37 @@ NOTE_COMMON = '規格票と見比べ、合っていれば「確認」を OK に�
 # ---- JIS
 JIS_STATUS = {
     '5K': ('低', '別資料（wermac.org の JIS 5K 表・座寸法表）と全サイズ一致。V8.4 までの同梱値とも一致。'),
-    '10K': ('高', '座径 g・座高さ f だけ別資料（wermac.org）と一致。外径・厚さ・中心円径・穴数・穴径は出典1社（日本語版と英語版の一致）のみ。'),
-    '16K': ('高', '座径 g・座高さ f だけ別資料（wermac.org）と一致。外径・厚さ・中心円径・穴数・穴径は出典1社（日本語版と英語版の一致）のみ。'),
-    '20K': ('高', '座径 g・座高さ f だけ別資料（wermac.org）と一致。外径・厚さ・中心円径・穴数・穴径は出典1社（日本語版と英語版の一致）のみ。'),
+    '10K': ('高', '座径 g・座高さ f だけ別資料（wermac.org）と一致。wermac.org の JIS 10K 表とは 17 か所で不一致（同表の誤記とみられる。注記の箇所を先に確認）。閉止フランジ厚さは未登録。'),
+    '16K': ('低', '別資料（wermac.org の JIS 16K 表・座寸法表）と全サイズ一致（V8.6 で確認）。'),
+    '20K': ('高', '座径 g・座高さ f だけ別資料（wermac.org）と一致。外径・厚さ・中心円径・穴数・穴径は出典1社（日本語版と英語版の一致）のみ。閉止フランジ厚さは未登録。'),
+}
+JIS_BLIND_NOTE = {
+    '5K': '閉止フランジ厚さは wermac.org の JIS 5K 表の T1 列（Thickness min of blind flange）。',
+    '16K': '閉止フランジ厚さは wermac.org の JIS 16K 表の T1 列（Thickness min of blind flange）。',
+    '10K': '閉止フランジ厚さは未登録（黄色の欄に規格票の値を記入）。参考: 不採用とした wermac.org の表では 10A〜500A が t と同じ、550A=34、600A=36。'
+           ' wermac.org の表との不一致（本表/wermac）: 25A 外径 125/110、40A・50A 厚さ 16/18、125A 外径 250/230、175A 外径 305/300・中心円径 265/270・穴数 12/8、225A 穴径 23/25、'
+           '300A 中心円径 400/410・穴数 16/12、400A 外径 560/520・中心円径 510/515、450A 外径 620/570、500A 外径 675/575、550A 中心円径 680/675・穴数 20/24、600A 外径 795/735。',
+    '20K': '閉止フランジ厚さは未登録（黄色の欄に規格票の値を記入）。資料を取得できなかった。',
 }
 for K in ['5K', '10K', '16K', '20K']:
     sizes = [m['nominalSize'] for m in M if m['standard'] == 'JIS' and m['rating'] == K and m['facing'] == 'RF']
     rows = []
     for s in sizes:
         rf = find('JIS', K, s, 'RF'); ff = find('JIS', K, s, 'FF')
-        for k in ('pipeOD', 'od', 'pcd', 'boltCount', 'boltHoleDia', 'boltSize', 'thickness'):
+        for k in ('pipeOD', 'od', 'pcd', 'boltCount', 'boltHoleDia', 'boltSize', 'thickness', 'blindThickness'):
             assert rf[k] == ff[k], (K, s, k)
-        rows.append([s, rf['pipeOD'], rf['od'], rf['thickness'], rf['rfHeight'], rf['rfDia'], rf['pcd'], rf['boltCount'], rf['boltHoleDia'], rf['boltSize'], '未確認', None])
+        rows.append([s, rf['pipeOD'], rf['od'], rf['thickness'], rf['rfHeight'], rf['rfDia'], rf['pcd'], rf['boltCount'], rf['boltHoleDia'], rf['boltSize'], rf['blindThickness'], '未確認', None])
+    registered = all(r[10] is not None for r in rows)
+    assert registered or all(r[10] is None for r in rows), K
     prio, status = JIS_STATUS[K]
     name = f'JIS {K}'
     ws, rng = make_sheet(name, f'JIS B 2220:2012 鋼製管フランジ  呼び圧力 {K}  基準寸法（単位 mm）',
         find('JIS', K, sizes[0], 'RF')['sourceRef'].split('／照合')[0], status,
-        '全面座 (FF) と大平面座 (RF) で共通の行。FF では f・g を使わない。厚さ t は座高さ f を含む（3D では RF の円盤部を t−f で作る）。' + NOTE_COMMON,
-        ['呼び径', '鋼管の外径', '外径 D', '厚さ t', '座高さ f', '座径 g', '中心円径 C', 'ボルト穴 数', 'ボルト穴 径 h', 'ボルトのねじ', '確認', '相違の内容・メモ'],
-        [9, 10, 9, 9, 9, 9, 11, 9, 9, 12, 10, 34], rows,
-        [None, '0.0', None, None, None, None, None, None, None, None, None, None])
+        '全面座 (FF) と大平面座 (RF) で共通の行。FF では f・g を使わない。厚さ t は座高さ f を含む（3D では RF の円盤部を t−f で作る）。' + JIS_BLIND_NOTE[K] + NOTE_COMMON,
+        ['呼び径', '鋼管の外径', '外径 D', '厚さ t', '座高さ f', '座径 g', '中心円径 C', 'ボルト穴 数', 'ボルト穴 径 h', 'ボルトのねじ', '閉止フランジ 厚さ' if registered else '閉止フランジ 厚さ（記入）', '確認', '相違の内容・メモ'],
+        [9, 10, 9, 9, 9, 9, 11, 9, 9, 12, 12, 10, 34], rows,
+        [None, '0.0', None, None, None, None, None, None, None, None, None, None, None],
+        input_cols=() if registered else (11,))
     SHEETS.append((name, rng, prio, status))
 
 # ---- JPI
@@ -141,16 +154,16 @@ for cl in ['150', '300']:
     rows = []
     for a, b in zip(recs[0::2], recs[1::2]):
         assert a['nominalSize'].endswith('A') and b['nominalSize'].endswith('B')
-        for k in ('pipeOD', 'od', 'pcd', 'boltCount', 'boltHoleDia', 'boltSize', 'thickness', 'rfDia', 'rfHeight'):
+        for k in ('pipeOD', 'od', 'pcd', 'boltCount', 'boltHoleDia', 'boltSize', 'thickness', 'rfDia', 'rfHeight', 'blindThickness'):
             assert a[k] == b[k], (cl, a['nominalSize'], k)
-        rows.append([a['nominalSize'], b['nominalSize'], a['pipeOD'], a['od'], a['thickness'], a['rfDia'], a['pcd'], a['boltCount'], a['boltHoleDia'], a['boltSize'], '未確認', None])
+        rows.append([a['nominalSize'], b['nominalSize'], a['pipeOD'], a['od'], a['thickness'], a['rfDia'], a['pcd'], a['boltCount'], a['boltHoleDia'], a['boltSize'], a['blindThickness'], '未確認', None])
     name = f'JPI {cl}'
     ws, rng = make_sheet(name, f'JPI-7S-15-2011 石油工業用フランジ  クラス{cl}（平面座 RF）（単位 mm）',
         recs[0]['sourceRef'].split('／照合')[0], JPI_STATUS[1],
-        '厚さ Q は「遊合形以外」の列で、平面座の高さを含まない（3D では Q の上に座 2mm を足す）。座の高さは出典の図に 2mm と 1.6mm の両方があり、座寸法の図に合わせて 2mm とした。A 呼称・B 呼称のどちらでも同じ寸法で登録。' + NOTE_COMMON,
-        ['呼び径 A', '呼び径 B', 'ハブ先の径 H', '外径 O', '厚さ Q', '平面座の径 R', '中心円径 C', 'ボルト穴 数 N', 'ボルト穴 径 d', 'ボルト（メートルねじ）', '確認', '相違の内容・メモ'],
-        [9, 9, 10, 9, 9, 11, 11, 9, 9, 13, 10, 34], rows,
-        [None, None, '0.0', None, '0.0', '0.0', '0.0', None, None, None, None, None])
+        '厚さ Q は「遊合形以外」の列で、平面座の高さを含まない（3D では Q の上に座 2mm を足す）。座の高さは出典の図に 2mm と 1.6mm の両方があり、座寸法の図に合わせて 2mm とした。A 呼称・B 呼称のどちらでも同じ寸法で登録。閉止フランジ（ブラインド形）の厚さは Q と同じ値で登録（表の見出しが「遊合形以外」で、図のブラインド形の厚さも Q）。' + NOTE_COMMON,
+        ['呼び径 A', '呼び径 B', 'ハブ先の径 H', '外径 O', '厚さ Q', '平面座の径 R', '中心円径 C', 'ボルト穴 数 N', 'ボルト穴 径 d', 'ボルト（メートルねじ）', '閉止フランジ 厚さ', '確認', '相違の内容・メモ'],
+        [9, 9, 10, 9, 9, 11, 11, 9, 9, 13, 12, 10, 34], rows,
+        [None, None, '0.0', None, '0.0', '0.0', '0.0', None, None, None, '0.0', None, None])
     SHEETS.append((name, rng, JPI_STATUS[0], JPI_STATUS[1]))
 
 # ---- ASME（inch の出典値と、mm 換算の式）
@@ -168,16 +181,17 @@ for cl in ['150', '300']:
         nps = m['nominalSize'][:-1]
         s = src[nps.replace('-', ' ')]
         rows.append([m['nominalSize'], s['pipeOD'], s['od'], s['t'], s['R'], s['pcd'], s['n'], s['h'], m['boltSize'],
-                     f'=ROUND(B{r}*25.4,1)', f'=ROUND(C{r}*25.4,1)', f'=ROUND(D{r}*25.4,1)', f'=ROUND(E{r}*25.4,1)', f'=ROUND(F{r}*25.4,1)', f'=ROUND(H{r}*25.4,1)',
+                     f'=ROUND(B{r}*25.4,1)', f'=ROUND(C{r}*25.4,1)', f'=ROUND(D{r}*25.4,1)', f'=ROUND(E{r}*25.4,1)', f'=ROUND(F{r}*25.4,1)', f'=ROUND(H{r}*25.4,1)', f'=ROUND(D{r}*25.4,1)',
                      '未確認', None])
+        assert m['blindThickness'] == m['thickness'], m['id']
     name = f'ASME {cl}'
     ws, rng = make_sheet(name, f'ASME B16.5 Class {cl}（平面座 RF）  出典の inch 値と、ツールに登録した mm 値',
         recs[0]['sourceRef'].split('／照合')[0], ASME_STATUS[cl][1],
-        'mm の列は inch の列×25.4 を 0.1mm に丸めた式（ツールの登録値と同じ計算）。ASME の mm 表は外径などを別の丸め方にしているため、外径で最大 2.5mm、穴径で最大 0.6mm 違う。厚さ T は平面座の高さを含まない（3D では T の上に座 1.6mm を足す）。出典に版の記載なし。ボルト径は「穴径 − 1/8 in」（出典の注記）。' + NOTE_COMMON,
-        ['NPS', 'ハブ先の径 H', '外径 O', '厚さ T', 'RF 径 R', '中心円径', 'ボルト穴 数', 'ボルト穴 径', 'ボルト径', '管外径', '外径', '厚さ', 'RF 径', '中心円径', 'ボルト穴 径', '確認', '相違の内容・メモ'],
-        [9, 9, 8, 8, 8, 9, 8, 8, 9, 9, 8, 8, 8, 9, 8, 10, 30], rows,
-        [None, '0.00', '0.00', '0.00', '0.00', '0.00', None, '0.00', None, '0.0', '0.0', '0.0', '0.0', '0.0', '0.0', None, None],
-        group_row=[(2, 8, '出典の値（inch）'), (10, 15, 'ツールの登録値（mm）＝ inch × 25.4')])
+        'mm の列は inch の列×25.4 を 0.1mm に丸めた式（ツールの登録値と同じ計算）。ASME の mm 表は外径などを別の丸め方にしているため、外径で最大 2.5mm、穴径で最大 0.6mm 違う。厚さ T は平面座の高さを含まない（3D では T の上に座 1.6mm を足す）。出典に版の記載なし。ボルト径は「穴径 − 1/8 in」（出典の注記）。閉止フランジの厚さは T と同じ値で登録（出典ページの定義で、閉止フランジに当たる厚さの列は T）。' + NOTE_COMMON,
+        ['NPS', 'ハブ先の径 H', '外径 O', '厚さ T', 'RF 径 R', '中心円径', 'ボルト穴 数', 'ボルト穴 径', 'ボルト径', '管外径', '外径', '厚さ', 'RF 径', '中心円径', 'ボルト穴 径', '閉止フランジ 厚さ', '確認', '相違の内容・メモ'],
+        [9, 9, 8, 8, 8, 9, 8, 8, 9, 9, 8, 8, 8, 9, 8, 10, 10, 30], rows,
+        [None, '0.00', '0.00', '0.00', '0.00', '0.00', None, '0.00', None, '0.0', '0.0', '0.0', '0.0', '0.0', '0.0', '0.0', None, None],
+        group_row=[(2, 8, '出典の値（inch）'), (10, 16, 'ツールの登録値（mm）＝ inch × 25.4')])
     SHEETS.append((name, rng, ASME_STATUS[cl][0], ASME_STATUS[cl][1]))
 
 # ---- 使い方シート
@@ -185,7 +199,7 @@ g = guide
 g.column_dimensions['A'].width = 14; g.column_dimensions['B'].width = 10
 for col in 'CDE': g.column_dimensions[col].width = 10
 g.column_dimensions['F'].width = 90
-g['A1'] = 'フランジ規格マスター 照合シート（dxf_step_v8 V8.5 同梱 304 件）'; g['A1'].font = f_title
+g['A1'] = 'フランジ規格マスター 照合シート（dxf_step_v8 V8.6 同梱 304 件）'; g['A1'].font = f_title
 lines = [
     'このブックは、ツールに同梱した規格マスターの値を、規格票（JIS B 2220 / JPI-7S-15 / ASME B16.5）と見比べて確認するためのものです。',
     '値はすべて公開資料の寸法表から機械的に転記したもので、規格票そのものとの照合はまだ行っていません。',
@@ -193,11 +207,12 @@ lines = [
     '「確認」はリストから OK / 相違 / 未確認 を選びます。相違のときは、規格票の値を「相違の内容・メモ」に書いてください（下の記入例）。',
     '相違が見つかった値は、ツールの「規格マスター」で CSV を書き出し、該当行を直して取り込めば差し替えられます（出典欄に規格票の名称と版を書くこと）。',
     '優先度「高」は、別の資料との突き合わせができていない規格です。先に確認することをおすすめします。',
+    '「閉止フランジ 厚さ」の列は、閉止板（ブラインドフランジ）を付けるときに使う厚さです。JIS 10K・20K は未登録なので、規格票の値を黄色の欄に記入し、CSV の blindThickness 列に登録してください。',
 ]
 for i, t in enumerate(lines, 3):
     g.merge_cells(start_row=i, start_column=1, end_row=i, end_column=6)
-    c = g.cell(i, 1, t); c.font = f_base; c.alignment = left; g.row_dimensions[i].height = 18
-r0 = 10
+    c = g.cell(i, 1, t); c.font = f_base; c.alignment = left; g.row_dimensions[i].height = 18 * math.ceil(len(t) / 85)
+r0 = 11
 g.cell(r0, 1, '記入例').font = f_bold
 for i, h in enumerate(['呼び径', '確認', '相違の内容・メモ'], 1):
     c = g.cell(r0 + 1, [1, 2, 3][i - 1], h); c.font = f_head; c.fill = fill_head; c.alignment = center; c.border = border
@@ -233,7 +248,7 @@ for i in (3, 4, 5):
     c = g.cell(rt, i, f'=SUM({L}{r1 + 2}:{L}{rt - 1})'); c.font = f_bold; c.border = border; c.alignment = center
 g.cell(rt, 6, 'JIS は FF・RF 共通で1行、JPI は A・B 呼称共通で1行のため、行数は登録 304 件より少ない').font = f_base
 g.cell(rt, 6).border = border; g.cell(rt, 6).alignment = left
-g.page_setup.orientation = 'landscape'; g.page_setup.fitToWidth = 1; g.page_setup.fitToHeight = 0
+g.page_setup.orientation = 'landscape'; g.page_setup.fitToWidth = 1; g.page_setup.fitToHeight = 1
 g.sheet_properties.pageSetUpPr.fitToPage = True
 
 out = os.path.join(HERE, '規格マスター照合シート.xlsx')

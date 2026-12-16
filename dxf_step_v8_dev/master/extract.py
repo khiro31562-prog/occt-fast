@@ -88,11 +88,23 @@ out['nichias_en']={
  'JPI150': jpi_table(en,r'b\. Class 150 Flange dimension.*Unit'),
  'JPI300': jpi_table(en,r'c\. Class 300 Flange dimension.*Unit'),
 }
-# wermac JIS 5K + 座寸法
+# wermac JIS 5K / 10K / 16K / 20K（主要寸法と、閉止フランジの厚さ T1）+ 座寸法
+#   表の注記: T = Thickness min of all flanges / T1 = Thickness min of blind flange
+#   取得できたページだけ読む（無いページの値は作らない）
+def wermac_jis(f):
+    t=tables(SRC+f)[1]
+    assert t[0][:4]==['NPS MM IN','OD','T','T1'] and t[0][-3:]==['PCD','BH#','BHØ'], t[0]
+    res={}
+    for r in t[1:]:
+        if len(r)>=11 and r[0].isdigit():
+            res[r[0]]=dict(od=num(r[2]),t=num(r[3]),t1=(num(r[4]) if re.fullmatch(r'[\d.]+',r[4]) else None),pcd=num(r[8]),n=num(r[9]),h=num(r[10]))
+    return res
 w=tables(SRC+'wermac_5k.html')
-w5={}
-for r in w[1][1:]:
-    if len(r)>=11 and r[0].isdigit(): w5[r[0]]=dict(od=num(r[2]),t=num(r[3]),pcd=num(r[8]),n=num(r[9]),h=num(r[10]))
+wj={}
+for K in ['5K','10K','16K','20K']:
+    f='wermac_%s.html'%K.lower()
+    if os.path.exists(SRC+f): wj['JIS'+K]=wermac_jis(f)
+    else: print('（資料なし: %s は読み飛ばす）'%f)
 wf={}
 for r in w[2]:
     if len(r)>=9 and r[0].isdigit():
@@ -101,7 +113,7 @@ for r in w[2]:
             g,f=r[1+2*k],r[2+2*k]
             if g and f: d[name]=dict(g=num(g),f=num(f))
         wf[r[0]]=d
-out['wermac']={'JIS5K':w5,'facing':wf}
+out['wermac']=dict(wj,facing=wf)
 # texasflange ASME (inch)
 FR={'½':'1/2','¾':'3/4','1¼':'1 1/4','1½':'1 1/2','2½':'2 1/2','3½':'3 1/2'}
 def tx(f):
@@ -113,6 +125,13 @@ def tx(f):
         res[nps]=dict(od=float(r[ix['O']]),t=float(r[ix['T']]),tj=float(r[ix['T J']]),R=float(r[ix['R']]),n=int(n),h=float(hd_),pcd=float(r[ix['Bolt Circle Dia']]),pipeOD=float(r[ix['H']]))
     return res
 out['texasflange_in']={'150':tx('tx150.html'),'300':tx('tx300.html')}
+# texasflange: 表のどの列がどの形式（weld-neck / blind / lap-joint …）に当たるか（ページ内の定義をそのまま読む）
+def tx_types(f):
+    s=open(SRC+f,encoding='utf-8',errors='replace').read().replace('\\"','"')
+    cols=json.loads(re.search(r'"cols":(\[[^\]]*\])',s).group(1))
+    types=json.loads(re.search(r'"types":(\{[^}]*\})',s).group(1))
+    return {k:[cols[i] for i in v] for k,v in types.items()}
+out['texasflange_types']={'150':tx_types('tx150.html'),'300':tx_types('tx300.html')}
 # wermac ASME 150 (inch)
 wt=tables(SRC+'wm_dimensions_weldneck_in_asme-b16-5.html')
 def frac(s):

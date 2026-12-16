@@ -1,4 +1,4 @@
-// 画面テスト: 同梱の規格マスターで 3D 生成し、STEP の寸法を出典の値と照合（V8.5）。使い方: node e2e_flange_master.js <port>
+// 画面テスト: 同梱の規格マスターで 3D 生成し、STEP の寸法を出典の値と照合（V8.5〜）。使い方: node e2e_flange_master.js <port>
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');

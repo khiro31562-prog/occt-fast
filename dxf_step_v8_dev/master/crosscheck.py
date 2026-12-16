@@ -60,3 +60,27 @@ for std,rt,ns,fc,pod,od,pcd,n,h,bolt,t,g,f in old:
     if std!='ASME': continue
     x=T['150'][ns[:-1]]
     print('  ',ns,'旧: od',od,'pcd',pcd,'h',h,'t',t,'R',g,'| 現: od',round(x['od']*25.4,1),'pcd',round(x['pcd']*25.4,1),'h',round(x['h']*25.4,1),'T',round(x['t']*25.4,1),'TJ',round(x['tj']*25.4,1),'R',round(x['R']*25.4,1))
+print('== 7. JIS 10K / 16K / 20K: ニチアス vs wermac（外径・厚さ・PCD・穴数・穴径、600A 以下）')
+for K in ['10K','16K','20K']:
+    if 'JIS'+K not in W: print('  ',K,'wermac の資料なし'); continue
+    c=0;bad=[]
+    for A,w in W['JIS'+K].items():
+        n=N['JIS'+K].get(A)
+        if not n or int(A)>600: continue
+        c+=1
+        for a in ['od','t','pcd','n','h']:
+            if n[a]!=w[a]: bad.append((A,a,n[a],w[a]))
+    print('  ',K,'照合サイズ数',c,'不一致',len(bad),bad)
+print('== 8. 閉止フランジの厚さ: wermac T1 vs ニチアス t（600A 以下）')
+for K in ['5K','10K','16K','20K']:
+    if 'JIS'+K not in W: print('  ',K,'wermac の資料なし'); continue
+    c=0;diff=[];none=[]
+    for A,w in W['JIS'+K].items():
+        n=N['JIS'+K].get(A)
+        if not n or int(A)>600: continue
+        c+=1
+        if w['t1'] is None: none.append(A)
+        elif w['t1']!=n['t']: diff.append((A,'t',n['t'],'T1',w['t1']))
+    print('  ',K,'サイズ数',c,'T1 の記載なし',none,'t と異なる',diff)
+print('== 9. texasflange: 閉止フランジ(blind)に当たる列')
+for cl,v in d['texasflange_types'].items(): print('  Class',cl,'blind =',v['blind'],'/ lap-joint の厚さ列 =',v['lap-joint'][0])

@@ -94,10 +94,53 @@ const csv = fsx.exportFlangeMasterCsvString(M);
 const back = fsx.parseFlangeMasterCsvDetailed(csv);
 if (back.errors.length || back.records.length !== M.length) fail("CSV 往復 " + back.errors.length + " / " + back.records.length);
 for (let i = 0; i < M.length; i++) for (const k of Object.keys(M[i])) if (JSON.stringify(back.records[i][k]) !== JSON.stringify(M[i][k])) { fail(`CSV 往復で変化 ${M[i].id} ${k}`); break; }
-// 旧形式 CSV（thicknessIncludesRf 列なし）は false 扱い
+// 旧形式 CSV（thicknessIncludesRf 列・blindThickness 列なし）は false / 未登録 扱い
 const oldCsv = "standard,rating,nominalSize,facing,od,pcd,boltCount,boltHoleDia,thickness,rfDia,rfHeight,sourceRef,verifiedStatus\nJIS,10K,100A,RF,210,175,8,19,18,151,2,src,VERIFIED\n";
-const o = fsx.parseFlangeMasterCsvDetailed(oldCsv); if (o.records[0].thicknessIncludesRf !== false) fail("旧CSV tir");
+const o = fsx.parseFlangeMasterCsvDetailed(oldCsv); if (o.records[0].thicknessIncludesRf !== false) fail("旧CSV tir"); if (o.records[0].blindThickness !== null) fail("旧CSV 閉止厚さ");
 pass(`CSV 書き出し→取り込みで値が変わらない（${back.records.length} 件）・旧形式 CSV の扱い`, mark);
+// 7) 閉止フランジの厚さ（V8.6）: 出典で確認できた規格だけ登録され、それ以外は未登録（null）
+mark = ng;
+{
+  let n = 0;
+  for (const K of ["5K", "10K", "16K", "20K"]) {
+    const w = ex.wermac["JIS" + K]; const nich = ex.nichias_jp["JIS" + K];
+    // 採用条件: wermac の表が 600A 以下の全サイズでニチアスの表と一致すること
+    const pairs = w ? Object.entries(w).filter(([A]) => nich[A] && Number(A) <= 600) : [];
+    const clean = pairs.length > 0 && pairs.every(([A, r]) => ["od", "t", "pcd", "n", "h"].every((k) => r[k] === nich[A][k]) && r.t1 !== null);
+    for (const m of M.filter((x) => x.standard === "JIS" && x.rating === K)) {
+      const A = m.nominalSize.replace("A", "");
+      if (clean) {
+        n++;
+        if (!w[A]) fail(`${m.id} wermac に行なし`);
+        else eq(m.blindThickness, w[A].t1, m.id + " 閉止厚さ T1");
+        if (!m.blindSourceRef) fail(m.id + " 閉止厚さの出典なし");
+      } else if (m.blindThickness !== null || m.blindSourceRef !== "") fail(`${m.id} 出典が無い（または不一致のある）のに閉止厚さが登録されている: ${m.blindThickness}`);
+    }
+    console.log(`  JIS ${K}: wermac 表 ${w ? `あり（ニチアスと${clean ? "全一致" : "不一致あり"}）` : "なし"} → 閉止厚さ ${clean ? "登録" : "未登録"}`);
+  }
+  for (const cl of ["150", "300"]) {
+    if (JSON.stringify(ex.texasflange_types[cl].blind) !== '["T"]') fail(`texasflange Class ${cl}: blind の列が T でない`);
+    for (const m of M.filter((x) => (x.standard === "JPI" || x.standard === "ASME") && x.rating === cl + "#")) {
+      n++; eq(m.blindThickness, m.thickness, m.id + " 閉止厚さ（= Q / T）"); if (!m.blindSourceRef) fail(m.id + " 閉止厚さの出典なし");
+    }
+  }
+  const j10 = fsx.findFlangeSpec(M, { standard: "JIS", rating: "10K", nominalSize: "100A", facing: "RF" });
+  const j20 = fsx.findFlangeSpec(M, { standard: "JIS", rating: "20K", nominalSize: "100A", facing: "FF" });
+  if (j10.blindThickness !== null || j20.blindThickness !== null) fail("JIS 10K / 20K の閉止厚さは未登録のはず");
+  pass(`閉止フランジの厚さ: 出典どおり（${n} 件登録）・JIS 10K / 20K は未登録`, mark);
+}
+mark = ng;
+{
+  const base = { standard: "TEST", rating: "1K", nominalSize: "100A", facing: "RF", od: 210, pcd: 175, boltCount: 8, boltHoleDia: 19, thickness: 18, rfDia: 151, rfHeight: 2, thicknessIncludesRf: "TRUE", sourceRef: "src", verifiedStatus: "VERIFIED" };
+  const N = (o) => fsx.normalizeFlangeMasterRecord({ ...base, ...o });
+  let r = N({}); if (!r.ok || r.record.blindThickness !== null || r.record.blindSourceRef !== "") fail("閉止厚さ 列なし → 未登録(null)");
+  r = N({ blindThickness: "" }); if (!r.ok || r.record.blindThickness !== null) fail("閉止厚さ 空欄 → 未登録(null)");
+  r = N({ blindThickness: "20" }); if (!r.ok || r.record.blindThickness !== 20 || r.record.blindSourceRef !== "src") fail("閉止厚さ 20 → 登録・出典は sourceRef を引き継ぐ");
+  r = N({ blindThickness: "20", blindSourceRef: "JIS B 2220 表X" }); if (!r.ok || r.record.blindSourceRef !== "JIS B 2220 表X") fail("閉止厚さの出典");
+  for (const badv of ["0", "-3", "abc"]) { r = N({ blindThickness: badv }); if (r.ok) fail(`閉止厚さ '${badv}' は拒否されるべき`); }
+  r = N({ blindThickness: "2" }); if (r.ok) fail("閉止厚さ ≦ 座の高さ（厚さが座を含む規格）は拒否されるべき");
+  pass("閉止フランジの厚さ: CSV 取込の検証（空欄は未登録・不正値は拒否）", mark);
+}
 if (cb.summarizeFlangeMasterKeys) { const ks = cb.summarizeFlangeMasterKeys(M); console.log(ks.join("\n")); console.log("キー一覧 文字数", ks.join("\n").length); }
 else console.log("copilot_bridge import 不可（ブラウザ専用 API のため）:", String(cb.err).slice(0, 120));
 console.log(ng === 0 ? "ALL OK" : `NG ${ng} 件`);
