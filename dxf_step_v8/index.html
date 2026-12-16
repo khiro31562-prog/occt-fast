@@ -2021,6 +2021,9 @@
       return `M ${x1.toFixed(4)} ${y1.toFixed(4)} A ${r.toFixed(4)} ${r.toFixed(4)} 0 ${delta > 180 ? 1 : 0} ${cw ? 1 : 0} ${x2.toFixed(4)} ${y2.toFixed(4)}`;
     }
 
+    // MTEXT の基準点（左・中央・右 / 上・中央・下）を SVG の文字揃えへ対応させる。指定の無い文字（TEXT）は左・ベースライン。
+    const TEXT_ANCHOR_ATTR = { middle: ' text-anchor="middle"', end: ' text-anchor="end"' };
+    const TEXT_BASELINE_ATTR = { top: ' dominant-baseline="text-before-edge"', middle: ' dominant-baseline="central"', bottom: ' dominant-baseline="text-after-edge"' };
     function renderDxfToSvg() {
       if (!parsedData) return;
       const items = [];
@@ -2061,7 +2064,7 @@
             const fh = Math.max(0.5, ent.text.height || 3);
             const rot = -(ent.text.rotationDeg || 0);
             const clean = ent.text.value.replace(/\\P/g, " ").replace(/\{|\}/g, "");
-            m = `<text class="dxf-text" ${common} x="${tx.toFixed(4)}" y="${ty.toFixed(4)}" font-size="${fh.toFixed(3)}" fill="${stroke}" transform="rotate(${rot.toFixed(2)} ${tx.toFixed(4)} ${ty.toFixed(4)})">${escapeHtml(clean)}</text>`;
+            m = `<text class="dxf-text" ${common} x="${tx.toFixed(4)}" y="${ty.toFixed(4)}" font-size="${fh.toFixed(3)}" fill="${stroke}"${TEXT_ANCHOR_ATTR[ent.text.hAlign] || ""}${TEXT_BASELINE_ATTR[ent.text.vAlign] || ""} transform="rotate(${rot.toFixed(2)} ${tx.toFixed(4)} ${ty.toFixed(4)})">${escapeHtml(clean)}</text>`;
           } else { ent.renderStatus = "skipped"; skipped++; continue; }
           ent.renderStatus = "rendered"; rendered++; items.push(m);
         } catch (_) { ent.renderStatus = "failed"; failed++; }

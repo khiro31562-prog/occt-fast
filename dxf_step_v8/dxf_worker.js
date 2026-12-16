@@ -1,9 +1,9 @@
 // dxf_worker.js — V4準拠 DXF解析・独立グループコード走査・欠落照合 Web Worker
 // DXFデータはブラウザ内ローカルメモリのみで処理し、外部サーバーへ送信しない。
 
-import { normalizeDxfText } from "./geometry_utils.js";
+import { normalizeDxfText, decodeDxfNameEscapes } from "./geometry_utils.js";
 
-const APP_VERSION = "V8.8.0";
+const APP_VERSION = "V8.9.0";
 const DXF_PARSER_CDN = "./vendor/dxf-parser.js"; // 同梱（外部通信なし）
 const DXF_PARSER_VERSION = "dxf-parser@1.1.2";
 
@@ -75,6 +75,24 @@ function detectBinaryDxf(uint8) {
   return { isBinary: false, reason: "ASCIIテキスト形式候補" };
 }
 
+// DXFヘッダの $DWGCODEPAGE（R2004以前の文字コード宣言）→ TextDecoder の名前
+const DWG_CODEPAGE_MAP = {
+  ANSI_932: "shift_jis", DOS932: "shift_jis",
+  ANSI_936: "gbk", ANSI_949: "euc-kr", ANSI_950: "big5", ANSI_874: "windows-874",
+  ANSI_1250: "windows-1250", ANSI_1251: "windows-1251", ANSI_1252: "windows-1252", ANSI_1253: "windows-1253",
+  ANSI_1254: "windows-1254", ANSI_1255: "windows-1255", ANSI_1256: "windows-1256", ANSI_1257: "windows-1257", ANSI_1258: "windows-1258"
+};
+function findDeclaredCodePage(uint8) {
+  // HEADER は先頭付近にある。先頭 256KB を 1バイト=1文字として走査する（ASCII部分だけを見るため文字化けは無関係）
+  let head = "";
+  const n = Math.min(uint8.length, 262144);
+  for (let i = 0; i < n; i += 8192) head += String.fromCharCode.apply(null, uint8.subarray(i, Math.min(n, i + 8192)));
+  const m = /\$DWGCODEPAGE\s*\r?\n\s*3\s*\r?\n\s*([^\r\n]+)/i.exec(head);
+  return m ? m[1].trim().toUpperCase() : null;
+}
+// Shift_JIS として読んだ文字列に、かな・漢字が2文字以上続く箇所があるか（日本語の文字列である強い手掛かり）
+const JP_RUN_RE = /[\u3040-\u30ff\u4e00-\u9fff]{2,}/;
+
 function decodeTextWithAudit(uint8, requestedEncoding) {
   const issues = [];
   let hasNonAscii = false;
@@ -119,9 +137,42 @@ function decodeTextWithAudit(uint8, requestedEncoding) {
         detectedNote = "自動判定: UTF-8（厳格デコード成功）";
       } catch (_) {
         try {
-          text = new TextDecoder("shift_jis", { fatal: false }).decode(uint8);
-          usedEncoding = "shift_jis";
-          detectedNote = "自動判定: Shift_JIS (CP932)（UTF-8厳格デコード失敗のため切替）";
+          // UTF-8 ではない（R2004 以前の形式）。$DWGCODEPAGE の宣言を見る。
+          //   宣言なし・ANSI_932            → Shift_JIS（従来どおり）
+          //   それ以外（ANSI_1252 など）     → Shift_JIS として読めない、または読めても日本語らしい並びが無ければ宣言どおりに読む
+          //                                   （例: 欧文図面の Ø ° ± が半角カナに化けるのを防ぐ）。
+          //                                   日本語らしい並びがあれば、宣言の誤りとみなして Shift_JIS で読む。
+          const declared = findDeclaredCodePage(uint8);
+          const declEnc = declared ? DWG_CODEPAGE_MAP[declared] : null;
+          let useDeclared = false;
+          if (declEnc && declEnc !== "shift_jis") {
+            let sjisStrict = null;
+            try { sjisStrict = new TextDecoder("shift_jis", { fatal: true }).decode(uint8); } catch (_e) { sjisStrict = null; }
+            useDeclared = sjisStrict === null || !JP_RUN_RE.test(sjisStrict);
+            if (!useDeclared) {
+              issues.push({
+                code: "ENC_CODEPAGE_OVERRIDDEN",
+                severity: "warn",
+                message: `DXFヘッダの文字コード宣言は ${declared} ですが、日本語（Shift_JIS）の文字列が含まれるため Shift_JIS で読みました。文字化けしている場合は文字コードの設定を確認してください。`,
+                entityId: null
+              });
+            }
+          }
+          if (useDeclared) {
+            text = new TextDecoder(declEnc, { fatal: false }).decode(uint8);
+            usedEncoding = declEnc;
+            detectedNote = `自動判定: ${declEnc}（DXFヘッダの $DWGCODEPAGE=${declared} に従う）`;
+            issues.push({
+              code: "ENC_DECLARED_CODEPAGE",
+              severity: "info",
+              message: `DXFヘッダの文字コード宣言 ${declared} に従って ${declEnc} で読みました。日本語が文字化けしている場合は、文字コードを「Shift_JIS」にして再解析してください。`,
+              entityId: null
+            });
+          } else {
+            text = new TextDecoder("shift_jis", { fatal: false }).decode(uint8);
+            usedEncoding = "shift_jis";
+            detectedNote = "自動判定: Shift_JIS (CP932)（UTF-8厳格デコード失敗のため切替）";
+          }
         } catch (err) {
           text = new TextDecoder("utf-8", { fatal: false }).decode(uint8);
           usedEncoding = "unknown";
@@ -247,6 +298,7 @@ function scanRawDxf(text) {
   // 属性は INSERT とは別レイヤー（多くは "0"）に置かれるため、結び付けないと
   // 「非表示レイヤー上の表題欄ブロックの属性（客先名など）」が表示・AI用データへ出てしまう。
   let activeInsert = null;
+  let extrusionUnsupportedCount = 0;
   let activePolylineGroups = null;
   let activeBlockPolyline = null; // BLOCKS内の POLYLINE 集約用
 
@@ -291,15 +343,18 @@ function scanRawDxf(text) {
     const exLen = Math.hypot(exN.x, exN.y, exN.z) || 1;
     const exFlat = Math.abs(exN.x / exLen) < 1e-6 && Math.abs(exN.y / exLen) < 1e-6;
     const flipX = exFlat && exN.z < 0;
-    const OCS_TYPES = ["CIRCLE", "ARC", "LWPOLYLINE", "POLYLINE", "TEXT", "ATTRIB", "ATTDEF", "INSERT"];
+    const OCS_TYPES = ["CIRCLE", "ARC", "LWPOLYLINE", "POLYLINE", "TEXT", "ATTRIB", "ATTDEF", "INSERT", "SOLID", "TRACE"];
     if (!exFlat && OCS_TYPES.includes(t)) {
       ent.extrusionUnsupported = true;
-      issues.push({
-        code: "EXTRUSION_UNSUPPORTED",
-        severity: "warn",
-        message: `${t} (${ent.entityId}) は押し出し方向 (${exN.x}, ${exN.y}, ${exN.z}) が XY平面に垂直ではありません。2D位置が実際と異なる可能性があります。`,
-        entityId: ent.entityId
-      });
+      extrusionUnsupportedCount++;
+      if (extrusionUnsupportedCount <= 5) { // 3Dモデル由来の図面では数百件になるため、個別表示は先頭5件まで
+        issues.push({
+          code: "EXTRUSION_UNSUPPORTED",
+          severity: "warn",
+          message: `${t} (${ent.entityId}) は押し出し方向 (${exN.x}, ${exN.y}, ${exN.z}) が XY平面に垂直ではありません。2D位置が実際と異なる可能性があります。`,
+          entityId: ent.entityId
+        });
+      }
     }
     if (flipX && OCS_TYPES.includes(t)) ent.mirroredByExtrusion = true;
     const fx = (x) => (flipX && x !== null ? -x : x);
@@ -402,6 +457,12 @@ function scanRawDxf(text) {
         if (g.code === 3 || g.code === 1) str += g.value;
       }
       ent.text = { value: normalizeDxfText(str, true), rawValue: str, height: h, rotationDeg: rot, semanticMapping: "未確定" };
+      // 基準点の位置（71: 1=左上 … 5=中央 … 9=右下）。表のセルや寸法値は中央基準が多く、無視すると文字が右上へずれて表示される。
+      const att = Math.round(firstNum(71) ?? 1);
+      if (att >= 1 && att <= 9) {
+        ent.text.hAlign = ["start", "middle", "end"][(att - 1) % 3];
+        ent.text.vAlign = ["top", "middle", "bottom"][Math.floor((att - 1) / 3)];
+      }
       if (x !== null && y !== null) {
         ent.geometry = { position: { x, y } };
         ent.parseStatus = "parsed";
@@ -409,7 +470,7 @@ function scanRawDxf(text) {
         ent.parseStatus = "partial";
       }
     } else if (t === "DIMENSION") {
-      const blockName = firstStr(2);
+      const blockName = (firstStr(2) ?? "").trim() || null; // 名前の前後の空白は BLOCKS 側（trim 済み）と揃える
       const overrideText = firstStr(1);
       const meas = firstNum(42);
       const dimType = firstNum(70);
@@ -432,7 +493,7 @@ function scanRawDxf(text) {
       };
       ent.parseStatus = "partial";
     } else if (t === "INSERT") {
-      const blockName = firstStr(2) || "";
+      const blockName = (firstStr(2) || "").trim();
       let x = firstNum(10) ?? 0;
       const y = firstNum(20) ?? 0, z = firstNum(30) ?? 0;
       let sx = firstNum(41) ?? 1;
@@ -448,6 +509,36 @@ function scanRawDxf(text) {
       };
       ent.geometry = { position: { x, y, z } };
       ent.parseStatus = "partial";
+    } else if (t === "ACAD_TABLE") {
+      // 表オブジェクト。見た目（罫線・セルの文字）は無名ブロック (*T#) に入っているので、ブロック参照として展開する。
+      const blockName = (firstStr(2) || "").trim();
+      const x = firstNum(10), y = firstNum(20);
+      const dirX = firstNum(11) ?? 1, dirY = firstNum(21) ?? 0;
+      if (blockName && x !== null && y !== null) {
+        ent.insertInfo = { blockName, position: { x, y, z: 0 }, scale: { x: 1, y: 1, z: 1 }, rotationDeg: 0, array: null };
+        ent.geometry = { position: { x, y, z: 0 } };
+        ent.parseStatus = "partial";
+        if (Math.abs(dirY) > 1e-9 || dirX < 0) {
+          issues.push({
+            code: "TABLE_ROTATED",
+            severity: "warn",
+            message: `表 ACAD_TABLE (${ent.entityId}) は回転して配置されています。表の位置・向きが実際と異なる可能性があります。`,
+            entityId: ent.entityId
+          });
+        }
+      } else {
+        ent.parseStatus = "unsupported";
+      }
+    } else if (t === "SOLID" || t === "TRACE") {
+      // 塗りつぶしの三角形・四角形（古い図面の矢印など）。表示のみで輪郭検出には使わない。頂点の並びは 1,2,4,3。
+      const P = [[10, 20], [11, 21], [13, 23], [12, 22]].map(([cx, cy]) => ({ x: fx(firstNum(cx)), y: firstNum(cy) })).filter((q) => q.x !== null && q.y !== null);
+      if (P.length >= 3) {
+        ent.geometry = { previewPath: [...P, P[0]] };
+        ent.annotationOnly = true;
+        ent.parseStatus = "parsed";
+      } else {
+        ent.parseStatus = "failed";
+      }
     } else if (t === "ELLIPSE") {
       const cx = firstNum(10), cy = firstNum(20);
       const mx = firstNum(11), my = firstNum(21);
@@ -604,6 +695,7 @@ function scanRawDxf(text) {
     att.ownerLayers = [ins.layer];
     if (att.layer === "0") att.layer = ins.layer;
     if (ins.inPaperSpace) att.inPaperSpace = true;
+    if (ins.invisible) att.invisible = true;
   }
   let activeBlockInsert = null;
 
@@ -814,7 +906,7 @@ function scanRawDxf(text) {
           commitLayerRec();
           currentLayerRec = { name: "", colorIndex: 7, linetype: "CONTINUOUS", flags: 0 };
         } else if (currentLayerRec) {
-          if (code === 2) currentLayerRec.name = valTrim;
+          if (code === 2) currentLayerRec.name = decodeDxfNameEscapes(valTrim);
           else if (code === 62) currentLayerRec.colorIndex = parseInt(valTrim, 10);
           else if (code === 6) currentLayerRec.linetype = valTrim;
           else if (code === 70) currentLayerRec.flags = parseInt(valTrim, 10);
@@ -862,12 +954,15 @@ function scanRawDxf(text) {
           else if (code === 10) currentBlock.basePoint.x = parseFloat(valTrim) || 0;
           else if (code === 20) currentBlock.basePoint.y = parseFloat(valTrim) || 0;
           else if (code === 30) currentBlock.basePoint.z = parseFloat(valTrim) || 0;
+          else if (code === 70) currentBlock.flags = parseInt(valTrim, 10) || 0; // 4=外部参照(XREF), 8=外部参照(オーバーレイ)
           else if (code === 330 && !currentBlock.recordHandle) currentBlock.recordHandle = valTrim.toUpperCase(); // BLOCK_RECORD のハンドル（マルチ引出線の記号ブロック参照用）
         } else {
           if (code === 5) {
             currentBlockEnt.entityId = valTrim;
             currentBlockEnt.handleMissing = false;
-          } else if (code === 8) currentBlockEnt.layer = valTrim;
+          } else if (code === 8) currentBlockEnt.layer = decodeDxfNameEscapes(valTrim);
+          else if (code === 100) currentBlockEnt.subclassCount = (currentBlockEnt.subclassCount || 0) + 1;
+          else if (code === 60 && parseInt(valTrim, 10) === 1 && (currentBlockEnt.subclassCount || 0) <= 1) currentBlockEnt.invisible = true;
           else if (code === 62) currentBlockEnt.colorIndex = parseInt(valTrim, 10);
           else if (code === 6) currentBlockEnt.linetype = valTrim;
           currentBlockEnt.rawGroups.push({ code, value: valStr });
@@ -901,10 +996,13 @@ function scanRawDxf(text) {
         if (code === 5) {
           currentEnt.entityId = valTrim;
           currentEnt.handleMissing = false;
-        } else if (code === 8) currentEnt.layer = valTrim;
+        } else if (code === 8) currentEnt.layer = decodeDxfNameEscapes(valTrim);
         else if (code === 62) currentEnt.colorIndex = parseInt(valTrim, 10);
         else if (code === 6) currentEnt.linetype = valTrim;
         else if (code === 67 && parseInt(valTrim, 10) === 1) currentEnt.inPaperSpace = true;
+        else if (code === 100) currentEnt.subclassCount = (currentEnt.subclassCount || 0) + 1;
+        // 要素の非表示フラグ（60=1。共通グループなので、要素固有のサブクラス(2つ目の100)より前にあるものだけを見る）
+        else if (code === 60 && parseInt(valTrim, 10) === 1 && (currentEnt.subclassCount || 0) <= 1) currentEnt.invisible = true;
         currentEnt.rawGroups.push({ code, value: valStr });
       }
     }
@@ -914,6 +1012,14 @@ function scanRawDxf(text) {
   commitLayerRec();
   commitBlockEnt();
 
+  if (extrusionUnsupportedCount > 5) {
+    issues.push({
+      code: "EXTRUSION_UNSUPPORTED_SUMMARY",
+      severity: "warn",
+      message: `押し出し方向が XY平面に垂直でない要素が合計 ${extrusionUnsupportedCount} 件あります（先頭5件のみ個別表示）。3Dモデルから作った図面の可能性があります。2D位置が実際と異なる可能性があります。`,
+      entityId: null
+    });
+  }
   if (malformedPairCount > 10) {
     issues.push({
       code: "MALFORMED_GROUP_CODE_SUMMARY",
@@ -957,7 +1063,9 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
   const expanded = [];
   const MAX_DEPTH = 8;
   const unsupportedAgg = new Map(); // `${block}|${type}` -> count（1件ずつ課題を出すと台帳が埋まるため集計）
+  const xrefWarned = new Set();
   let hiddenAttribCount = 0;
+  let hiddenEntityCount = 0;
   let mleaderBlockCount = 0;
   const blockByRecordHandle = new Map();
   for (const b of Object.values(blocks)) {
@@ -982,6 +1090,7 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
     let childIdx = 0;
     for (const child of blk.entities) {
       childIdx++;
+      if (child.invisible) { hiddenEntityCount++; continue; } // 非表示フラグ付きの要素は出さない
       const cid = `${owner.entityId}::${child.entityId}_${childIdx}${info.arrayTag || ""}`;
       const base = {
         ...child,
@@ -1116,10 +1225,10 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
         }
       } else if (child.rawType === "ATTDEF") {
         // 属性定義（実際の値は INSERT に続く ATTRIB 側にある）は展開しない
-      } else if (child.rawType === "LEADER" && Array.isArray(child.geometry?.previewPath)) {
+      } else if ((child.rawType === "LEADER" || child.rawType === "SOLID" || child.rawType === "TRACE") && Array.isArray(child.geometry?.previewPath)) {
         expanded.push({ ...base, geometry: { previewPath: child.geometry.previewPath.map(tp) }, parseStatus: "parsed" });
       } else if ((child.rawType === "MULTILEADER" || child.rawType === "MLEADER") && child.mleader) {
-        emitMLeader(child, base, tp, Math.abs(info.scale.y), info.rotationDeg);
+        emitMLeader(child, base, tp, Math.abs(info.scale.y), info.rotationDeg, depth + 1);
       } else {
         const key = `${info.blockName}|${child.rawType}`;
         unsupportedAgg.set(key, (unsupportedAgg.get(key) || 0) + 1);
@@ -1128,7 +1237,7 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
   }
 
   // マルチ引出線の文字と2本目以降の引出線を、通常の文字・線として出す（1本目は元要素の geometry.previewPath）
-  function emitMLeader(src, base, tp, scl, rotAdd) {
+  function emitMLeader(src, base, tp, scl, rotAdd, depth = 1) {
     const ml = src.mleader;
     const h = (ml.height && ml.height > 0 ? ml.height : dimTextHeight) * scl;
     const common = { ...base, mleader: null, dimension: null, insertInfo: null, annotationOnly: true, parseStatus: "parsed" };
@@ -1153,10 +1262,13 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
     // --- 記号ブロック付き（風船など）: ブロックの図形と属性文字を、配置位置・縮尺・回転に合わせて出す
     const blk = ml.blockHandle ? blockByRecordHandle.get(ml.blockHandle) : null;
     const bp = ml.blockPos && Number.isFinite(ml.blockPos.x) && Number.isFinite(ml.blockPos.y) ? ml.blockPos : null;
-    if (blk && bp) {
+    if (blk && bp && depth > MAX_DEPTH) {
+      // 記号ブロックが自分自身を含むマルチ引出線を持つ等、入れ子が深すぎる場合は展開を打ち切る（無限ループ防止）
+      issues.push({ code: "INSERT_MAX_DEPTH", severity: "error", message: `マルチ引出線 (${base.entityId}) の記号ブロックの入れ子深度が上限(${MAX_DEPTH})を超えました。展開を停止します。`, entityId: base.entityId });
+    } else if (blk && bp) {
       const info = { blockName: blk.name, position: tp(bp), scale: { x: ml.blockScale.x * scl, y: ml.blockScale.y * scl, z: 1 }, rotationDeg: ml.blockRotationDeg + rotAdd };
       const owner = { entityId: `${base.entityId}::MLBLK`, rawType: "MULTILEADER", layer: base.layer, ownerLayers: base.ownerLayers, colorIndex: base.colorIndex, linetype: base.linetype };
-      emitBlockChildren(blk, info, owner, base.blockPath || [], 1, { annotationOnly: true });
+      emitBlockChildren(blk, info, owner, base.blockPath || [], depth, { annotationOnly: true });
       ml.blockAttribs.forEach((a, k) => {
         const def = blk.entities.find((c) => c.rawType === "ATTDEF" && String(c.entityId).toUpperCase() === a.attdefHandle);
         const val = normalizeDxfText(a.raw, false);
@@ -1213,6 +1325,19 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
       });
       return;
     }
+    if (((blk.flags || 0) & 12) !== 0 && blk.entities.length === 0) {
+      // 外部参照（XREF）: 中身は別ファイルにあり、このDXFには入っていない
+      if (!xrefWarned.has(info.blockName)) {
+        xrefWarned.add(info.blockName);
+        issues.push({
+          code: "XREF_NOT_INCLUDED",
+          severity: "warn",
+          message: `外部参照（XREF）'${info.blockName}' の中身はこのDXFに含まれていないため、表示・抽出されません。必要な場合は、CADで外部参照をバインド（結合）してからDXFを書き出してください。`,
+          entityId: insEnt.entityId
+        });
+      }
+      return;
+    }
     if (depth > MAX_DEPTH) {
       issues.push({
         code: "INSERT_MAX_DEPTH",
@@ -1255,6 +1380,9 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
   for (const ent of rawEntities) {
     if (ent.rawType === "INSERT") {
       walkInsert(ent, [], 1);
+    } else if (ent.rawType === "ACAD_TABLE" && ent.insertInfo) {
+      // fromAcadTable: 罫線でできた輪郭を、本体候補 (L#) ではなく表 (T#) として扱うための目印
+      walkInsert(ent, [], 1, { fromAcadTable: true });
     } else if (ent.rawType === "DIMENSION") {
       // 寸法の見た目（寸法線・矢印・寸法文字）は無名ブロック (*D#) に入っている。
       // ブロックはWCS座標で定義されているため恒等変換で展開する。fromDimension を付け、輪郭検出には使わない。
@@ -1321,6 +1449,14 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
       code: "INVISIBLE_ATTRIB_EXCLUDED",
       severity: "info",
       message: `非表示設定のブロック属性 ${hiddenAttribCount} 件は、CAD画面に表示されない情報のため、表示・AI用データから除外しました。`,
+      entityId: null
+    });
+  }
+  if (hiddenEntityCount > 0) {
+    issues.push({
+      code: "INVISIBLE_ENTITY_EXCLUDED",
+      severity: "info",
+      message: `ブロック内の非表示設定の要素（延べ ${hiddenEntityCount} 件）は、CAD画面に表示されないため、表示・AI用データから除外しました。`,
       entityId: null
     });
   }
@@ -1487,7 +1623,8 @@ self.onmessage = async (e) => {
     let handleMissingCount = 0;
     for (const ent of raw.rawEntities) {
       if (ent.handleMissing) handleMissingCount++;
-      if (ent.parseStatus === "unsupported" || ent.parseStatus === "failed") {
+      // ペーパー空間の要素（VIEWPORT 等）は表示・抽出の対象外なので、未対応の警告にも数えない
+      if ((ent.parseStatus === "unsupported" || ent.parseStatus === "failed") && !ent.inPaperSpace && !ent.invisible) {
         unsupportedByType[ent.rawType] = (unsupportedByType[ent.rawType] || 0) + 1;
       }
       // エンティティが使うレイヤーがTABLESに無い場合も補完登録
@@ -1517,8 +1654,18 @@ self.onmessage = async (e) => {
     // INSERT展開（検証付き）
     postProgress(90, "ブロック(INSERT)参照を検査・展開中...");
     // ペーパー空間（レイアウト）の要素 (67=1) はモデル空間と座標系が別のため、表示・抽出対象から除外する
-    const modelEntities = raw.rawEntities.filter((en) => !en.inPaperSpace);
-    const paperSpaceCount = raw.rawEntities.length - modelEntities.length;
+    // 非表示フラグ (60=1) 付きの要素は CAD 画面に表示されないため、同じく除外する
+    const invisibleCount = raw.rawEntities.filter((en) => !en.inPaperSpace && en.invisible).length;
+    const modelEntities = raw.rawEntities.filter((en) => !en.inPaperSpace && !en.invisible);
+    const paperSpaceCount = raw.rawEntities.filter((en) => en.inPaperSpace).length;
+    if (invisibleCount > 0) {
+      allIssues.push({
+        code: "INVISIBLE_ENTITY_EXCLUDED",
+        severity: "info",
+        message: `非表示設定の要素 ${invisibleCount} 件は、CAD画面に表示されないため、表示・AI用データから除外しました。`,
+        entityId: null
+      });
+    }
     if (paperSpaceCount > 0) {
       allIssues.push({
         code: "PAPER_SPACE_EXCLUDED",

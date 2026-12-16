@@ -3,6 +3,8 @@
 //   ・基本の図面 cad_R*.dxf: DXF の版 7 種（R12〜R2018。R2004 以前は Shift_JIS）で同じ結果になること
 //   ・読み違い・情報漏れが起きやすい図面 cad_T*.dxf: 非表示レイヤーに配置したブロックの中身・属性、
 //     非表示属性が画面にも AI 用データにも出ないこと。引出線・マルチ引出線・\M+ 表記の文字が読めること
+//   ・表オブジェクト（ACAD_TABLE）が表 (T#) として AI 用データに入ること（V8.9〜）
+//   ・英語版 CAD の形（文字コード宣言 ANSI_1252、日本語は \U+ 表記）と、宣言の誤った日本語図面（V8.9〜）
 //   ・バイナリ DXF は未対応として止まること
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -50,6 +52,8 @@ const near = (a, b, tol = 0.01) => Math.abs(a - b) <= tol;
     res.texts = res.payload.drawingTexts.map((t) => t.text);
     res.loops = res.payload.bodyLoops.map((l) => [l.id, l.cx, l.cy, l.wRaw, l.hRaw]);
     res.noz = res.payload.nozzleGroups.map((z) => [z.id, z.cx, z.cy, z.diaRaw, (z.nearbyLabels || []).join('/')]);
+    res.tables = res.payload.tables || [];
+    res.shownSolids = await page.evaluate(() => [...document.querySelectorAll('#svg-entities-root [data-rtype="SOLID"]')].filter((e) => e.style.display !== 'none').length);
     if (after) await after(page, res);
     await ctx.close();
     return res;
@@ -93,6 +97,16 @@ const near = (a, b, tol = 0.01) => Math.abs(a - b) <= tol;
     });
     if (r.failed) { ok(`${v}: 読み込める`, false, r.dialogs.join(' ')); continue; }
     ok(`${v}: 輪郭 1（端点が 0.0001 ずれた線 4 本）・ノズル 4`, /L:1 \/ N:4/.test(r.badge) && hasLoop(r, 1500, 750, 3000, 1500), r.badge + ' ' + JSON.stringify(r.loops));
+    if (v !== 'T12') { // R12 形式には非表示フラグ(60)が無い
+      ok(`${v}: 非表示フラグ付きの要素（文字・円・ブロック内の文字）は出さず、除外したことを知らせる`,
+        !noz(r, 1500, 400, 120) && r.texts.includes('BLK-VISIBLE-OK') && /INVISIBLE_ENTITY_EXCLUDED/.test(r.issues), JSON.stringify(r.noz));
+    }
+    ok(`${v}: 外部参照（XREF）は中身が無いことを知らせる`, /XREF_NOT_INCLUDED/.test(r.issues) && /XREF_FRAME/.test(r.issues), r.issues.replace(/\s+/g, ' ').slice(0, 200));
+    ok(`${v}: 塗りつぶしの三角形（矢印）は表示するが、輪郭にはしない`, r.shownSolids === 1 && r.loops.length === 1, `solids=${r.shownSolids}`);
+    if (v !== 'T12') {
+      ok(`${v}: 表オブジェクト（ACAD_TABLE）を表 T1 として読み、行・列のまま AI 用データに入れる（本体候補にはしない）`,
+        /T:1/.test(r.badge) && JSON.stringify(r.tables.map((t) => t.rows)) === JSON.stringify([[['TBL-NOZ', 'TBL-SIZE'], ['TBL-N9', 'TBL-100A JIS10K']]]), r.badge + ' ' + JSON.stringify(r.tables));
+    }
     const n1 = noz(r, 800, 800, 210), n2 = noz(r, 2000, 800, 210);
     ok(`${v}: ブロック属性の値がノズルの近傍ラベルになる`, n1 && /N9-ATTR/.test(n1[4]) && n2 && /N10-MIRROR/.test(n2[4]), JSON.stringify(r.noz));
     ok(`${v}: 鏡像配置（X 縮尺 -1）のブロックの円が反転した位置に出る`, noz(r, 1000, 800, 40) && noz(r, 1800, 800, 40), JSON.stringify(r.noz));
@@ -113,7 +127,17 @@ const near = (a, b, tol = 0.01) => Math.abs(a - b) <= tol;
     }
   }
 
-  // ===== 3. バイナリ DXF は未対応として止まる
+  // ===== 3. 文字コード宣言（$DWGCODEPAGE）
+  const w = await load('cad_W2000.dxf');
+  ok('W2000: 宣言 ANSI_1252 の Ø ± ° を正しく読む（半角カナに化けない）', !w.failed && w.texts.includes('Ø200 ±0.5 45°'), (w.texts || []).join(' | '));
+  ok('W2000: \\U+ 表記の日本語の文字・レイヤー名を復号し、「図枠」レイヤーを名前で自動除外する',
+    !w.failed && w.texts.includes('タンク平面図') && !/SECRET/.test(w.prompt) && !w.shownTexts.some((t) => /SECRET/.test(t)) && /L:1 \/ N:1/.test(w.badge), w.badge + ' ' + (w.shownTexts || []).join(' | '));
+  ok('W2000: 宣言どおりに読んだことを知らせる', /ENC_DECLARED_CODEPAGE/.test(w.issues || ''), (w.issues || '').replace(/\s+/g, ' '));
+  const j = await load('cad_J2000.dxf');
+  ok('J2000: 宣言が ANSI_1252 でも中身が日本語（Shift_JIS）なら Shift_JIS で読み、知らせる',
+    !j.failed && j.texts.includes('タンク平面図') && /ENC_CODEPAGE_OVERRIDDEN/.test(j.issues) && !/SECRET/.test(j.prompt), (j.texts || []).join(' | ') + ' ' + (j.issues || '').replace(/\s+/g, ' '));
+
+  // ===== 4. バイナリ DXF は未対応として止まる
   const b = await load('cad_BIN.dxf', async (page) => { await page.waitForTimeout(1500); });
   ok('バイナリ DXF は理由を示して止まる', b.failed && b.dialogs.some((d) => /バイナリDXF/.test(d) && /ASCII形式/.test(d)), b.dialogs.join(' '));
 

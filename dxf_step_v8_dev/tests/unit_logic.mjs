@@ -21,6 +21,11 @@ eq("V8.7 \\M+1XXXX を Shift_JIS として復号（復号できないものは�
   [n("\\M+1835E\\M+18393\\M+1834E", false), n("\\M+18370\\M+18343 100A", true), n("\\M+1FFFF", false), n("\\M+9835E", false)],
   ["タンク", "パイ 100A", "\\M+1FFFF", "\\M+9835E"]);
 
+// --- V8.9 レイヤー名の \U+ / \M+ 表記（英語版 CAD が日本語レイヤー名を旧形式へ書いた形）
+eq("V8.9 レイヤー名の \\U+XXXX・\\M+1XXXX を復号（空白や % はそのまま）",
+  [G.decodeDxfNameEscapes("\\U+56F3\\U+67a0"), G.decodeDxfNameEscapes("\\M+1907D\\M+196CA 50%"), G.decodeDxfNameEscapes("A B %%c"), G.decodeDxfNameEscapes("0")],
+  ["図枠", "図面 50%", "A B %%c", "0"]);
+
 // --- #17 #18 円弧を含む輪郭
 const arcs = [0, 120, 240].map((a, i) => ({ entityId: "A" + i, rawType: "ARC", geometry: { center: { x: 0, y: 0 }, radius: 50, startAngleDeg: a, endAngleDeg: a + 120 } }));
 let r = G.detectAutoLoopsAndCircles(arcs, 0.05);

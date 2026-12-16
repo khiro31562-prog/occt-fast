@@ -445,7 +445,7 @@ $SKPOLY
   9
 $TDCREATE
  40
-2461391.6811689814
+2461391.7138657407
   9
 $TDUCREATE
  40
@@ -453,7 +453,7 @@ $TDUCREATE
   9
 $TDUPDATE
  40
-2461391.6811689814
+2461391.7138657407
   9
 $TDUUPDATE
  40
@@ -505,7 +505,7 @@ $SPLINESEGS
   9
 $HANDSEED
   5
-DB
+F7
   9
 $SURFTAB1
  70
@@ -885,11 +885,11 @@ $PSTYLEMODE
   9
 $FINGERPRINTGUID
   2
-{D23A1DAA-C054-46E0-90DF-181EB0A26A53}
+{6A5EE26F-B202-4865-9C46-CAC3FB33DF74}
   9
 $VERSIONGUID
   2
-{4012D61C-D6ED-4E46-89DE-13B78035B86D}
+{DC700793-05F7-40B4-9C44-A9BA460997EA}
   9
 $EXTNAMES
 290
@@ -2979,7 +2979,7 @@ ACAD
   0
 APPID
   5
-D8
+F4
 330
 3
 100
@@ -2993,7 +2993,7 @@ HATCHBACKGROUNDCOLOR
   0
 APPID
   5
-D9
+F5
 330
 3
 100
@@ -4647,7 +4647,7 @@ BLOCK_RECORD
 100
 AcDbSymbolTable
  70
-11
+14
   0
 BLOCK_RECORD
   5
@@ -4800,6 +4800,48 @@ AcDbSymbolTableRecord
 AcDbBlockTableRecord
   2
 WRAP_NG
+340
+0
+  0
+BLOCK_RECORD
+  5
+DA
+330
+9
+100
+AcDbSymbolTableRecord
+100
+AcDbBlockTableRecord
+  2
+HIDE_IN_BLK
+340
+0
+  0
+BLOCK_RECORD
+  5
+E1
+330
+9
+100
+AcDbSymbolTableRecord
+100
+AcDbBlockTableRecord
+  2
+XREF_FRAME
+340
+0
+  0
+BLOCK_RECORD
+  5
+E7
+330
+9
+100
+AcDbSymbolTableRecord
+100
+AcDbBlockTableRecord
+  2
+*T1
 340
 0
   0
@@ -5905,6 +5947,422 @@ AcDbEntity
 100
 AcDbBlockEnd
   0
+BLOCK
+  5
+DB
+330
+DA
+100
+AcDbEntity
+  8
+0
+100
+AcDbBlockBegin
+  2
+HIDE_IN_BLK
+ 70
+0
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+  3
+HIDE_IN_BLK
+  1
+
+  0
+TEXT
+  5
+DD
+330
+DA
+100
+AcDbEntity
+  8
+0
+ 60
+1
+100
+AcDbText
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+ 40
+40.0
+  1
+BLK-INVISIBLE-SECRET
+ 11
+0.0
+ 21
+0.0
+ 31
+0.0
+100
+AcDbText
+  0
+TEXT
+  5
+DE
+330
+DA
+100
+AcDbEntity
+  8
+0
+100
+AcDbText
+ 10
+0.0
+ 20
+60.0
+ 30
+0.0
+ 40
+40.0
+  1
+BLK-VISIBLE-OK
+ 11
+0.0
+ 21
+60.0
+ 31
+0.0
+100
+AcDbText
+  0
+ENDBLK
+  5
+DC
+330
+DA
+100
+AcDbEntity
+  8
+0
+100
+AcDbBlockEnd
+  0
+BLOCK
+  5
+E2
+330
+E1
+100
+AcDbEntity
+  8
+0
+100
+AcDbBlockBegin
+  2
+XREF_FRAME
+ 70
+4
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+  3
+XREF_FRAME
+  1
+frame.dwg
+  0
+ENDBLK
+  5
+E3
+330
+E1
+100
+AcDbEntity
+  8
+0
+100
+AcDbBlockEnd
+  0
+BLOCK
+  5
+E8
+330
+E7
+100
+AcDbEntity
+  8
+0
+100
+AcDbBlockBegin
+  2
+*T1
+ 70
+0
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+  3
+*T1
+  1
+
+  0
+LINE
+  5
+EA
+330
+E7
+100
+AcDbEntity
+  8
+0
+100
+AcDbLine
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+ 11
+600.0
+ 21
+0.0
+ 31
+0.0
+  0
+LINE
+  5
+EB
+330
+E7
+100
+AcDbEntity
+  8
+0
+100
+AcDbLine
+ 10
+0.0
+ 20
+-80.0
+ 30
+0.0
+ 11
+600.0
+ 21
+-80.0
+ 31
+0.0
+  0
+LINE
+  5
+EC
+330
+E7
+100
+AcDbEntity
+  8
+0
+100
+AcDbLine
+ 10
+0.0
+ 20
+-160.0
+ 30
+0.0
+ 11
+600.0
+ 21
+-160.0
+ 31
+0.0
+  0
+LINE
+  5
+ED
+330
+E7
+100
+AcDbEntity
+  8
+0
+100
+AcDbLine
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+ 11
+0.0
+ 21
+-160.0
+ 31
+0.0
+  0
+LINE
+  5
+EE
+330
+E7
+100
+AcDbEntity
+  8
+0
+100
+AcDbLine
+ 10
+200.0
+ 20
+0.0
+ 30
+0.0
+ 11
+200.0
+ 21
+-160.0
+ 31
+0.0
+  0
+LINE
+  5
+EF
+330
+E7
+100
+AcDbEntity
+  8
+0
+100
+AcDbLine
+ 10
+600.0
+ 20
+0.0
+ 30
+0.0
+ 11
+600.0
+ 21
+-160.0
+ 31
+0.0
+  0
+MTEXT
+  5
+F0
+330
+E7
+100
+AcDbEntity
+  8
+0
+100
+AcDbMText
+ 10
+20.0
+ 20
+-20.0
+ 30
+0.0
+ 40
+40.0
+ 71
+1
+  1
+TBL-NOZ
+  0
+MTEXT
+  5
+F1
+330
+E7
+100
+AcDbEntity
+  8
+0
+100
+AcDbMText
+ 10
+220.0
+ 20
+-20.0
+ 30
+0.0
+ 40
+40.0
+ 71
+1
+  1
+TBL-SIZE
+  0
+MTEXT
+  5
+F2
+330
+E7
+100
+AcDbEntity
+  8
+0
+100
+AcDbMText
+ 10
+20.0
+ 20
+-100.0
+ 30
+0.0
+ 40
+40.0
+ 71
+1
+  1
+TBL-N9
+  0
+MTEXT
+  5
+F3
+330
+E7
+100
+AcDbEntity
+  8
+0
+100
+AcDbMText
+ 10
+220.0
+ 20
+-100.0
+ 30
+0.0
+ 40
+40.0
+ 71
+1
+  1
+TBL-100A JIS10K
+  0
+ENDBLK
+  5
+E9
+330
+E7
+100
+AcDbEntity
+  8
+0
+100
+AcDbBlockEnd
+  0
 ENDSEC
   0
 SECTION
@@ -6668,6 +7126,168 @@ AcDbMText
 1
   1
 LEADER-NOTE N9\P100A JIS10K
+  0
+TEXT
+  5
+D8
+330
+17
+100
+AcDbEntity
+  8
+•¶Žš
+ 60
+1
+100
+AcDbText
+ 10
+100.0
+ 20
+500.0
+ 30
+0.0
+ 40
+50.0
+  1
+INVISIBLE-ENTITY-SECRET
+ 11
+100.0
+ 21
+500.0
+ 31
+0.0
+100
+AcDbText
+  0
+CIRCLE
+  5
+D9
+330
+17
+100
+AcDbEntity
+  8
+ƒmƒYƒ‹
+ 60
+1
+100
+AcDbCircle
+ 10
+1500.0
+ 20
+400.0
+ 30
+0.0
+ 40
+60.0
+  0
+INSERT
+  5
+DF
+330
+17
+100
+AcDbEntity
+  8
+•¶Žš
+100
+AcDbBlockReference
+  2
+HIDE_IN_BLK
+ 10
+2300.0
+ 20
+400.0
+ 30
+0.0
+  0
+INSERT
+  5
+E4
+330
+17
+100
+AcDbEntity
+  8
+•¶Žš
+100
+AcDbBlockReference
+  2
+XREF_FRAME
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+  0
+SOLID
+  5
+E6
+330
+17
+100
+AcDbEntity
+  8
+•¶Žš
+100
+AcDbTrace
+ 10
+2600.0
+ 20
+300.0
+ 30
+0.0
+ 11
+2700.0
+ 21
+280.0
+ 31
+0.0
+ 12
+2700.0
+ 22
+320.0
+ 32
+0.0
+ 13
+2700.0
+ 23
+320.0
+ 33
+0.0
+  0
+ACAD_TABLE
+  5
+FFF0
+330
+17
+100
+AcDbEntity
+  8
+•¶Žš
+100
+AcDbBlockReference
+  2
+*T1
+ 10
+3400.0
+ 20
+1400.0
+ 30
+0.0
+100
+AcDbTable
+ 11
+1.0
+ 21
+0.0
+ 31
+0.0
+ 91
+     2
+ 92
+     2
   0
 ENDSEC
   0
@@ -7759,7 +8379,7 @@ CREATED_BY_EZDXF
   3
 WRITTEN_BY_EZDXF
 350
-DA
+F6
   0
 DICTIONARYVAR
   5
@@ -7771,7 +8391,7 @@ DictionaryVariables
 280
 0
   1
-1.4.5 @ 2026-12-16T16:20:53.371933+00:00
+1.4.5 @ 2026-12-16T17:07:58.775685+00:00
   0
 VISUALSTYLE
   5
@@ -8475,7 +9095,7 @@ X-Ray
   0
 DICTIONARYVAR
   5
-DA
+F6
 330
 2D
 100
@@ -8483,7 +9103,7 @@ DictionaryVariables
 280
 0
   1
-1.4.5 @ 2026-12-16T16:20:53.376045+00:00
+1.4.5 @ 2026-12-16T17:07:58.780927+00:00
   0
 ENDSEC
   0

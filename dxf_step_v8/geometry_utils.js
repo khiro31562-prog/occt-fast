@@ -225,6 +225,18 @@ function decodeMbcsEscape(n, hex) {
   }
 }
 
+/**
+ * レイヤー名などの名前に含まれる \U+XXXX / \M+nXXXX を文字へ直す（名前の空白や % は変えない）。
+ * 英語版のCADが日本語のレイヤー名を旧形式のDXFへ書くと「\U+56F3\U+67A0」（図枠）のような表記になる。
+ */
+export function decodeDxfNameEscapes(raw) {
+  const t = String(raw ?? "");
+  if (!t.includes("\\")) return t;
+  return t
+    .replace(/\\U\+([0-9A-Fa-f]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\M\+([1-5])([0-9A-Fa-f]{4})/g, (m, n, h) => decodeMbcsEscape(n, h) ?? m);
+}
+
 export function normalizeDxfText(raw, isMText = false) {
   let t = String(raw ?? "");
   t = t.replace(/\\U\+([0-9A-Fa-f]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
@@ -1780,6 +1792,8 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
   const tableHeaderRe = /(No\.|名称|仕様・規格|材質|タンク仕様|躯体寸法|内空寸法|容積：|容量：)/i;
   const bodyLoops = [];
   const tables = [];
+  // 表オブジェクト（ACAD_TABLE）の罫線だけでできた輪郭は、文字数などの条件によらず表として扱う
+  const acadTableIds = new Set(visibleEntities.filter((e) => e.fromAcadTable).map((e) => e.entityId));
 
   for (const lp of base.loops) {
     const b = lp.bbox;
@@ -1802,7 +1816,9 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
 
     const rectRatio = (b.width * b.height) > 0 ? lp.areaRaw / (b.width * b.height) : 0;
     const hasTableKeyword = insideTextValues.some((v) => tableHeaderRe.test(v));
-    const isTableFrame =
+    const isAcadTable = acadTableIds.size > 0 && Array.isArray(lp.entityIds) && lp.entityIds.length > 0 &&
+      lp.entityIds.every((id) => acadTableIds.has(id));
+    const isTableFrame = isAcadTable ||
       rectRatio >= 0.92 &&
       insideFlangeCount === 0 &&
       (

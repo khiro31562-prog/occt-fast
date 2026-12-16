@@ -2,6 +2,8 @@
 # 使い方: python3 make_cad_like_dxf.py [出力フォルダ]   （既定はこのファイルと同じ場所の cad/。ezdxf 1.4.5 で作成）
 #   → cad_R12.dxf, cad_R2000.dxf, cad_R2004.dxf, cad_R2007.dxf, cad_R2010.dxf, cad_R2013.dxf, cad_R2018.dxf（基本の図面）
 #   → cad_T12.dxf, cad_T2000.dxf, cad_T2010.dxf（読み違い・情報漏れが起きやすい形を集めた図面。make_tricky を参照）
+#   → cad_W2000.dxf（英語版 CAD の形: 文字コード宣言 ANSI_1252、Ø ± ° を 1 バイト文字で、日本語は \U+XXXX で書く）
+#   → cad_J2000.dxf（文字コード宣言は ANSI_1252 なのに中身は Shift_JIS、という宣言の誤った日本語図面）
 #   → cad_BIN.dxf（バイナリ形式。未対応として止まることの確認用）
 # 手書きの最小 DXF（test.dxf）と違い、HEADER / TABLES / BLOCKS / OBJECTS を備え、次を含む:
 #   日本語レイヤー名（R2004 以前は Shift_JIS、R2007 以降は UTF-8）、OFF・フリーズのレイヤー、
@@ -226,10 +228,78 @@ def make_tricky(version, path, crlf=False):
         mh.set_content("MLEADER-SECRET", char_height=40)
         mh.add_leader_line(ConnectionSide.left, [Vec2(500, 1400)])
         mh.build(insert=Vec2(600, 1800))
+    # --- 非表示フラグ（60=1）付きの要素: CAD の「オブジェクトを非表示」で隠したもの。レイヤーは表示のまま
+    #     （R12 形式にはこのフラグが無いので、R2000 以降だけ）
+    if version != "R12":
+        msp.add_text("INVISIBLE-ENTITY-SECRET", dxfattribs={"layer": "文字", "height": 50, "invisible": 1}).set_placement((100, 500))
+        msp.add_circle((1500, 400), 60.0, dxfattribs={"layer": "ノズル", "invisible": 1})      # ノズル候補になってはいけない
+        hb = doc.blocks.new("HIDE_IN_BLK")
+        hb.add_text("BLK-INVISIBLE-SECRET", dxfattribs={"height": 40, "invisible": 1}).set_placement((0, 0))
+        hb.add_text("BLK-VISIBLE-OK", dxfattribs={"height": 40}).set_placement((0, 60))
+        msp.add_blockref("HIDE_IN_BLK", (2300, 400), dxfattribs={"layer": "文字"})
+    # --- 外部参照（XREF）: 中身は別ファイルで、DXF には入らない
+    xr = doc.blocks.new("XREF_FRAME")
+    xr.block.dxf.flags = 4
+    xr.block.dxf.xref_path = "frame.dwg"
+    msp.add_blockref("XREF_FRAME", (0, 0), dxfattribs={"layer": "文字"})
+    # --- 塗りつぶしの三角形（古い図面の矢印）。表示のみで、輪郭にはしない
+    msp.add_solid([(2600, 300), (2700, 280), (2700, 320)], dxfattribs={"layer": "文字"})
+    # --- 表オブジェクト（ACAD_TABLE）: 罫線とセルの文字は無名ブロック *T1 に入る。ノズル表を想定
+    table = None
+    if version != "R12":
+        tb1 = doc.blocks.new("*T1")
+        for yy in (0, -80, -160):
+            tb1.add_line((0, yy), (600, yy))
+        for xx in (0, 200, 600):
+            tb1.add_line((xx, 0), (xx, -160))
+        for (cx, cy, s) in ((20, -20, "TBL-NOZ"), (220, -20, "TBL-SIZE"), (20, -100, "TBL-N9"), (220, -100, "TBL-100A JIS10K")):
+            tb1.add_mtext(s, dxfattribs={"char_height": 40, "insert": (cx, cy)})
+        table = (3400.0, 1400.0, msp.block_record_handle)
     doc.saveas(path)
+    if table:   # ezdxf は ACAD_TABLE を新規作成できないため、ENTITIES セクションの末尾へ直接書き足す
+        enc = "utf-8" if version not in ("R2000", "R2004") else "cp932"
+        t = open(path, encoding=enc, newline="").read()
+        ent = "\n".join(["  0", "ACAD_TABLE", "  5", "FFF0", "330", table[2], "100", "AcDbEntity", "  8", "文字",
+                         "100", "AcDbBlockReference", "  2", "*T1", " 10", str(table[0]), " 20", str(table[1]), " 30", "0.0",
+                         "100", "AcDbTable", " 11", "1.0", " 21", "0.0", " 31", "0.0", " 91", "     2", " 92", "     2"]) + "\n"
+        k = t.index("\nENTITIES\n")
+        k = t.index("  0\nENDSEC\n", k)
+        open(path, "w", encoding=enc, newline="").write(t[:k] + ent + t[k:])
     if crlf:   # Windows の CAD と同じ CR+LF 改行にする
         b = open(path, "rb").read().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         open(path, "wb").write(b)
+
+
+def make_western(path, declared_only=False):
+    """declared_only=False: 英語版 CAD の形（ANSI_1252。日本語は \\U+XXXX になる）。
+    declared_only=True : 中身は Shift_JIS のまま、文字コード宣言だけ ANSI_1252 にした（宣言の誤った）日本語図面。"""
+    doc = ezdxf.new("R2000", setup=True)
+    doc.encoding = "cp932" if declared_only else "cp1252"
+    doc.header["$DWGCODEPAGE"] = "ANSI_932" if declared_only else "ANSI_1252"
+    doc.units = units.MM
+    msp = doc.modelspace()
+    doc.layers.add("OUTLINE", color=7)
+    doc.layers.add("図枠", color=1)                   # 非表示にはしていない。名前で自動除外されるはず
+    doc.layers.add("TEXT", color=4)
+    R = [(0, 0), (2000, 0), (2000, 1000), (0, 1000)]
+    for i in range(4):
+        msp.add_line(R[i], R[(i + 1) % 4], dxfattribs={"layer": "OUTLINE"})
+    msp.add_circle((1000, 500), 100.0, dxfattribs={"layer": "OUTLINE"})
+    def text(s_, x, y, layer="TEXT"):
+        msp.add_text(s_, dxfattribs={"layer": layer, "height": 50}).set_placement((x, y))
+    if not declared_only:
+        text("\u00d8200 \u00b10.5 45\u00b0", 100, 100)      # Ø ± ° は ANSI_1252 の 1 バイト文字として書かれる
+    text("タンク平面図", 100, 200)                      # ANSI_1252 では \U+XXXX、Shift_JIS では 2 バイト文字
+    text("FRAME-NAME-SECRET", 100, 300, layer="図枠")
+    text("NOTE-FAR", 2700, 1500)                        # 外形が図面全体の幅いっぱいにならないようにする（外周枠と推定されるのを避ける）
+    doc.saveas(path)
+    b = open(path, "rb").read()
+    if declared_only:
+        assert b.count(b"ANSI_932") == 1
+        b = b.replace(b"ANSI_932", b"ANSI_1252")
+    else:
+        assert b"\xd8200 \xb10.5 45\xb0" in b and b"\\U+56F3\\U+67A0" in b.upper()     # 1 バイト文字と \U+ 表記になっていること
+    open(path, "wb").write(b)
 
 
 if __name__ == "__main__":
@@ -243,6 +313,9 @@ if __name__ == "__main__":
         p = os.path.join(out, f"cad_T{v[1:]}.dxf")
         make_tricky(v, p, crlf=crlf)
         print("T" + v[1:], os.path.getsize(p), "bytes")
+    make_western(os.path.join(out, "cad_W2000.dxf"))
+    make_western(os.path.join(out, "cad_J2000.dxf"), declared_only=True)
+    print("W2000 / J2000", os.path.getsize(os.path.join(out, "cad_W2000.dxf")), os.path.getsize(os.path.join(out, "cad_J2000.dxf")), "bytes")
     doc = ezdxf.new("R2010")
     doc.modelspace().add_circle((0, 0), 10)
     doc.saveas(os.path.join(out, "cad_BIN.dxf"), fmt="bin")
