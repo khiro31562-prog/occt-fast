@@ -125,9 +125,12 @@ mark = ng;
     }
   }
   const j10 = fsx.findFlangeSpec(M, { standard: "JIS", rating: "10K", nominalSize: "100A", facing: "RF" });
-  const j20 = fsx.findFlangeSpec(M, { standard: "JIS", rating: "20K", nominalSize: "100A", facing: "FF" });
-  if (j10.blindThickness !== null || j20.blindThickness !== null) fail("JIS 10K / 20K の閉止厚さは未登録のはず");
-  pass(`閉止フランジの厚さ: 出典どおり（${n} 件登録）・JIS 10K / 20K は未登録`, mark);
+  const j20 = fsx.findFlangeSpec(M, { standard: "JIS", rating: "20K", nominalSize: "600A", facing: "RF" });
+  if (j10.blindThickness !== null) fail("JIS 10K の閉止厚さは未登録のはず");
+  // V8.8: JIS 20K を登録。600A だけフランジ厚さ（54）と閉止厚さ（56）が異なる
+  if (j20.blindThickness !== 56 || j20.thickness !== 54) fail(`JIS 20K 600A の閉止厚さは 56・フランジ厚さは 54 のはず: ${j20.blindThickness} / ${j20.thickness}`);
+  if (n !== 256) fail(`閉止厚さの登録件数は 256 のはず: ${n}`);
+  pass(`閉止フランジの厚さ: 出典どおり（${n} 件登録）・JIS 10K は未登録・JIS 20K 600A は 56`, mark);
 }
 mark = ng;
 {

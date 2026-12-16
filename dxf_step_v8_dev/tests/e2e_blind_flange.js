@@ -1,4 +1,4 @@
-// 画面テスト: 閉止フランジ（BF）の厚さの扱い（V8.6）。使い方: node e2e_blind_flange.js <port>
+// 画面テスト: 閉止フランジ（BF）の厚さの扱い（V8.6〜。V8.8 で JIS 20K を登録）。使い方: node e2e_blind_flange.js <port>
 //   - 規格マスターに閉止フランジ厚さがある規格は、その値で閉止板を作る
 //   - 無い規格は、フランジ厚さで仮に作って「仮定」と表示し、確定 STEP を止める
 //   - 利用者が規格票の値を入力すれば、その値で作り直して確定 STEP を出せる
@@ -121,25 +121,30 @@ const sameList = (a, b) => a.length === b.length && a.every((v, i) => near(v, b[
   ok('JIS 10K 100A RF（閉止板なし）: 外径φ210 の面が z=1057, 1073 だけ', sameList(zs(s3.circles, 105), [1057, 1073]), JSON.stringify(zs(s3.circles, 105)));
 
   // ---- 5. 全面座 (FF) の閉止板・規格マスターへ閉止厚さを CSV で登録
-  await manual(recipe({ bodies: [BODY], flanges: [FLG(1, 'N1', 'JIS', '5K', '100A', 'FF'), FLG(2, 'N2', 'JIS', '20K', '100A', 'RF')] }));
+  //      JIS 20K 600A はフランジ厚さ t=54 に対し閉止厚さ 56（登録値がフランジ厚さと異なる唯一の行）
+  await manual(recipe({ bodies: [BODY], flanges: [FLG(1, 'N1', 'JIS', '5K', '100A', 'FF'), FLG(2, 'N2', 'JIS', '10K', '100A', 'RF'), FLG(3, 'N3', 'JIS', '20K', '600A', 'RF')] }));
   await build();
   r = await rows();
-  ok('JIS 5K 100A FF: 閉止板 t16 ／ JIS 20K 100A RF: 未登録', /閉止板 t16/.test(r[0]) && /厚さ未登録→t24で仮定/.test(r[1]), r.map((x) => x.slice(0, 90)).join(' | '));
+  ok('JIS 5K 100A FF: 閉止板 t16 ／ JIS 10K 100A RF: 未登録', /閉止板 t16/.test(r[0]) && /厚さ未登録→t18で仮定/.test(r[1]), r.map((x) => x.slice(0, 90)).join(' | '));
+  ok('JIS 20K 600A RF: 規格マスターの閉止厚さ t56 を表示（フランジ厚さ 54 とは別の値）', /閉止板 t56/.test(r[2]) && !/未登録/.test(r[2]), r[2].slice(0, 120));
   const s4 = await saveStep('#btnSaveAssumedStep', 'bf4.step');
   // JIS 5K 100A FF: D=200, t=16 → 円盤 1059..1075、閉止円盤 1075..1091（座なし・密着）
   const z5 = zs(s4.circles, 100);
   ok('JIS 5K 100A FF+BF: 外径φ200 が z=1059〜1091（フランジ 16 + 閉止板 16）', near(z5[0], 1059) && near(z5[z5.length - 1], 1091), JSON.stringify(z5));
-  // 規格マスターに JIS 20K 100A RF の閉止厚さを CSV で登録（値はテスト用の仮の数字。出典欄つき）
+  // JIS 20K 600A RF: D=845, t=54(座 f=3 を含む) → 円盤 z=1021..1072（取付面 1075 の手前 3 が座）、閉止フランジは全厚 56 → 円盤 1078..1131
+  const z20 = zs(s4.circles, 422.5);
+  ok('JIS 20K 600A RF+BF: 外径φ845 の面の間隔がフランジ 51・座 3+3・閉止板 53（全厚 56）', z20.length === 4 && near(z20[1] - z20[0], 51) && near(z20[2] - z20[1], 6) && near(z20[3] - z20[2], 53), JSON.stringify(z20));
+  // 規格マスターに JIS 10K 100A RF の閉止厚さを CSV で登録（値はテスト用の仮の数字。出典欄つき）
   const [dl] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => document.getElementById('btnExportFlangeCsv').click())]);
   const csvPath = path.join(OUT, 'master86.csv'); await dl.saveAs(csvPath);
   const lines = fs.readFileSync(csvPath, 'utf8').replace(/^\uFEFF/, '').trim().split('\r\n');
   const head = lines[0].split(',');
   ok('CSV に blindThickness・blindSourceRef 列がある・305行', head.includes('blindThickness') && head.includes('blindSourceRef') && lines.length === 305, String(lines.length));
   const iBt = head.indexOf('blindThickness'), iBs = head.indexOf('blindSourceRef');
-  const target = lines.find((l) => l.startsWith('JIS,JIS B 2220,2012,20K,100A,RF,'));
+  const target = lines.find((l) => l.startsWith('JIS,JIS B 2220,2012,10K,100A,RF,'));
   // sourceRef にカンマを含まない前提で末尾側から位置を決める（列: …,sourceRef,blindThickness,blindSourceRef,verifiedStatus）
   const cells = target.split(',');
-  ok('書き出した CSV では JIS 20K 100A RF の閉止厚さが空欄', cells[cells.length - 3] === '' && cells[cells.length - 2] === '' && iBt === head.length - 3 && iBs === head.length - 2, cells.slice(-3).join('|'));
+  ok('書き出した CSV では JIS 10K 100A RF の閉止厚さが空欄', cells[cells.length - 3] === '' && cells[cells.length - 2] === '' && iBt === head.length - 3 && iBs === head.length - 2, cells.slice(-3).join('|'));
   cells[cells.length - 3] = '30'; cells[cells.length - 2] = 'テスト用の仮の値（規格票ではない）';
   const csv2 = path.join(OUT, 'master86_edit.csv'); fs.writeFileSync(csv2, '\uFEFF' + [lines[0], cells.join(',')].join('\r\n'));
   await page.setInputFiles('#flangeCsvInput', csv2);

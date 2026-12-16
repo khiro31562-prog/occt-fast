@@ -52,7 +52,7 @@ GitHub に push すると、`.github/workflows/dxf-step-v8-tests.yml` が `run_t
    | `p02.txt` | https://nichias.co.jp/cms/nichias/pdf/catalog/P02.pdf を `pdftotext -layout` で変換 |
    | `e04.txt` | https://nichias.co.jp/cms/nichias/pdf/catalog/E04.pdf を `pdftotext -layout` で変換 |
    | `wermac_5k.html` | https://www.wermac.org/societies/jis_flg_dim_5k.html |
-   | `wermac_10k.html` / `wermac_16k.html` / `wermac_20k.html` | 同じ場所の `jis_flg_dim_10k.html` / `…16k.html` / `…20k.html`（取得できたものだけ置く。20K は未取得） |
+   | `wermac_10k.html` / `wermac_16k.html` / `wermac_20k.html` | 同じ場所の `jis_flg_dim_10k.html` / `…16k.html` / `…20k.html`（取得できたものだけ置く） |
    | `wm_dimensions_weldneck_in_asme-b16-5.html` | https://www.wermac.org/flanges/dimensions_weldneck_in_asme-b16-5.html |
    | `tx150.html` / `tx300.html` | https://texasflange.com/products/flange-dims-weights/ansi-b16-5-forged-flanges/class-150/ と class-300/ |
 
@@ -69,7 +69,7 @@ wermac.org は自動取得を待機ページで止めることがある。その
 `extracted.json` はリポジトリに入れてあるので、資料が無くても 3〜5 は実行できる。
 資料の版が変わると表の位置や体裁が変わり、`extract.py` の読み取りが失敗することがある（その場合は止まる）。
 
-突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_7.txt` に書いてある。
+突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_8.txt` に書いてある。
 
 ## 照合シートの作り直し（docs/）
 
@@ -83,5 +83,5 @@ python3 -I docs/make_check_sheet.py     # docs/規格マスター照合シート
 `dxf_step_v8` を `dxf_step_v8_<版>` という名前でコピーして zip にする（これまでの zip と同じ形）。
 
 ```bash
-cp -r dxf_step_v8 /tmp/dxf_step_v8_7 && (cd /tmp && zip -qr dxf_step_v8_7.zip dxf_step_v8_7 -x '*/__pycache__/*')
+cp -r dxf_step_v8 /tmp/dxf_step_v8_8 && (cd /tmp && zip -qr dxf_step_v8_8.zip dxf_step_v8_8 -x '*/__pycache__/*')
 ```
