@@ -1827,7 +1827,7 @@
           params: {
             od: sp.od, pcd: sp.pcd, thickness: sp.thickness, boltCount: sp.boltCount,
             boltHoleDia: sp.boltHoleDia, pipeOD: sp.pipeOD, facing: sp.facing,
-            rfDia: sp.rfDia, rfHeight: sp.rfHeight, hasBlindFlange: Boolean(f.hasBlindFlange),
+            rfDia: sp.rfDia, rfHeight: sp.rfHeight, thicknessIncludesRf: Boolean(sp.thicknessIncludesRf), hasBlindFlange: Boolean(f.hasBlindFlange),
             axisDir: f.axisDir || "+Z", projectionLengthMm: Number(f.projectionLengthMm) || 150,
             boltStartAngleDeg: null
           }
@@ -2216,7 +2216,7 @@
       const ver = userState.flangeMaster.filter((m) => m.verifiedStatus === "VERIFIED").length;
       document.getElementById("flange-master-count").textContent = `${ver}/${userState.flangeMaster.length}件`;
       document.getElementById("flange-master-tbody").innerHTML = userState.flangeMaster.map((m) => `
-        <tr><td>${escapeHtml(m.standard)}</td><td>${escapeHtml(m.rating)}</td><td>${escapeHtml(m.nominalSize)}</td><td>${escapeHtml(m.facing)}</td><td class="num">${escapeHtml(String(m.od))}</td><td class="num">${escapeHtml(String(m.pcd))}</td><td class="num">${escapeHtml(String(m.boltCount))}-Φ${escapeHtml(String(m.boltHoleDia))}</td><td><span class="${m.verifiedStatus === "VERIFIED" ? "badge-ok" : "badge-warn"}">${escapeHtml(m.verifiedStatus)}</span></td></tr>
+        <tr title="${escapeHtml(`厚さ ${m.thickness}${m.facing === "RF" ? `（座 φ${m.rfDia}×${m.rfHeight} を${m.thicknessIncludesRf ? "含む" : "含まない"}）` : ""} / 管外径 ${m.pipeOD} / ボルト ${m.boltSize || "-"} / 出典: ${m.sourceRef || "なし"}`)}"><td>${escapeHtml(m.standard)}</td><td>${escapeHtml(m.rating)}</td><td>${escapeHtml(m.nominalSize)}</td><td>${escapeHtml(m.facing)}</td><td class="num">${escapeHtml(String(m.od))}</td><td class="num">${escapeHtml(String(m.pcd))}</td><td class="num">${escapeHtml(String(m.boltCount))}-Φ${escapeHtml(String(m.boltHoleDia))}</td><td><span class="${m.verifiedStatus === "VERIFIED" ? "badge-ok" : "badge-warn"}">${escapeHtml(m.verifiedStatus)}</span></td></tr>
       `).join("");
     }
     document.getElementById("btnExportFlangeCsv").addEventListener("click", () => {

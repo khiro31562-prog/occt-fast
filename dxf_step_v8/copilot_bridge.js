@@ -18,6 +18,33 @@ export const LOOP_PALETTE = [
  * - 非表示レイヤー（図枠・表題欄・客先名など）は一切含めない
  * - 各ノズルの相対座標 (L1左下基準の relXRaw, relYRaw) と円弧構成マンホールも含めてAIへ提供
  */
+/**
+ * 検証済み規格マスターの登録キー一覧を、プロンプト用に短くまとめる。
+ * 例: "JIS 10K (FF/RF): 10A, 15A, ..., 600A"（規格・呼び圧力ごとに1行。面の種類で呼び径が違う場合は面ごとに分ける）
+ */
+export function summarizeFlangeMasterKeys(flangeMaster) {
+  const groups = new Map(); // "JIS 10K" -> Map(facing -> [sizes])
+  for (const m of flangeMaster || []) {
+    if (m.verifiedStatus !== "VERIFIED") continue;
+    const g = `${m.standard} ${m.rating}`;
+    if (!groups.has(g)) groups.set(g, new Map());
+    const byFacing = groups.get(g);
+    if (!byFacing.has(m.facing)) byFacing.set(m.facing, []);
+    byFacing.get(m.facing).push(m.nominalSize);
+  }
+  const lines = [];
+  for (const [g, byFacing] of groups) {
+    const bySizes = new Map(); // sizes文字列 -> [facing]
+    for (const [facing, sizes] of byFacing) {
+      const key = sizes.join(", ");
+      if (!bySizes.has(key)) bySizes.set(key, []);
+      bySizes.get(key).push(facing);
+    }
+    for (const [sizes, facings] of bySizes) lines.push(`${g} (${facings.join("/")}): ${sizes}`);
+  }
+  return lines;
+}
+
 export function buildV8PromptPackage({
   v6Struct,
   visibleTexts,
@@ -104,9 +131,7 @@ export function buildV8PromptPackage({
   if (totalNozzles > nozzlesSummary.length) truncatedKinds.push(`ノズル・円群 ${nozzlesSummary.length}/${totalNozzles}件`);
   if (cleanedTexts.length > textsSummary.length) truncatedKinds.push(`図面文字 ${textsSummary.length}/${cleanedTexts.length}件`);
 
-  const masterKeys = (flangeMaster || [])
-    .filter((m) => m.verifiedStatus === "VERIFIED")
-    .map((m) => `${m.standard} ${m.rating} ${m.nominalSize} ${m.facing}`);
+  const masterKeys = summarizeFlangeMasterKeys(flangeMaster);
 
   const payload = {
     meta: {
@@ -135,6 +160,7 @@ export function buildV8PromptPackage({
     "【厳守ルール（安全原則）】",
     "1. 縮尺 scale は必ず「外周実寸 ÷ 対象ループの wRaw（および hRaw の交差確認）」の根拠を scaleBasis に明記すること（部分ピッチ寸法と誤認しないこと）。",
     "2. フランジの詳細寸法（OD・PCD・ボルト穴等）は絶対に暗記で書かないこと。flanges 配列に standard / rating / nominalSize / facing / hasBlindFlange と nozzleId (N#等) だけを指定すれば、ローカルツールが検証済み規格マスターから厳密生成します。",
+    "2-1. standard / rating / nominalSize / facing は availableFlangeMasterKeys にある表記（例: \"JIS\" / \"10K\" / \"100A\" / \"FF\"、\"JPI\" / \"150#\" / \"4B\" / \"RF\"）に合わせること。図面の規格・呼び径が一覧に無い場合は、近い規格・近い呼び径に置き換えず、図面の記載どおりに書いて unknowns に「規格マスター未登録」と記載すること。",
     "3. 図面に明記されていない数値（例：フランジ突出長など）を便宜上設定する場合は、必ず該当パーツに \"isAssumed\": true を付け、assumptions 配列に「仮定モデルとして設定した理由」を明記すること。",
     "4. 脚部（例：H=100）が正面図・側面図・仕様表にある場合は、脚部を Z=0..100 の BOX として配置し、タンク本体を zStartMm=100, heightMm=925（天板 Z=1025）のように積み上げ整合させること。",
     "5. 返答の最後に必ず ```json ... ``` コードブロックで schema:\"v8_recipe\" のJSONを1つだけ出力してください。",

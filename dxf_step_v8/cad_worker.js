@@ -396,6 +396,8 @@ function buildRevolveSolid(feat, mmFactor) {
  * 【Step 3-2】厳格フランジ＋管台（FLANGE_NOZZLE）ソリッド生成（単位: mm）
  * 再現範囲（取り合い優先）:
  *   管台外径(pipeOD) + フランジ外径(od)・厚み(thickness) + RF段差(rfDia/rfHeight)
+ *   ※ thicknessIncludesRf=true（JIS）のときは、厚み(thickness) の内側に RF 段差を取る（全厚 = thickness）。
+ *      false（JPI / ASME）のときは、厚み(thickness) の上に RF 段差を足す（全厚 = thickness + rfHeight）。
  *   + 等配ボルト穴貫通(pcd, boltCount, boltHoleDia, 開始角θ0) + ブラインド蓋(hasBlindFlange)
  * 前提条件:
  *   - すべての寸法は VERIFIED 規格マスターから供給された正の値であること。
@@ -421,17 +423,25 @@ function buildFlangeNozzleSolid(feat) {
     throw new Error(`ボルト穴仕様が不正です (PCD=${pcd}, N=${boltCount}, d=${boltHoleDia})`);
   }
 
+  // 規格の「厚さ」が平面座(RF)の高さを含む場合（JIS B 2220 の t）は、円盤部の厚さ = 厚さ − 座の高さ とする。
+  // 含まない場合（JPI / ASME の Q・T）は、円盤部の厚さ = 厚さ とし、その上に座を足す。
+  const rfInThickness = Boolean(p.thicknessIncludesRf) && rfDia > 0 && rfHeight > 0;
+  const plateT = rfInThickness ? thickness - rfHeight : thickness;
+  if (!(plateT > 0)) {
+    throw new Error(`フランジ寸法が不正です (t=${thickness} が座の高さ f=${rfHeight} 以下)`);
+  }
+
   // ローカル +Z 軸方向に構築: z=0 (取付基準) -> z=projLen (フランジ座面)
-  const flangeBaseZ = Math.max(0, projLen - thickness - rfHeight);
+  const flangeBaseZ = Math.max(0, projLen - plateT - rfHeight);
   let solid = null;
 
   // 1. 管台（z=0 .. flangeBaseZ + thickness/2）
   if (flangeBaseZ > 0.5) {
-    solid = replicad.makeCylinder(pipeOD / 2, flangeBaseZ + Math.min(thickness * 0.5, 5), [0, 0, 0], [0, 0, 1]);
+    solid = replicad.makeCylinder(pipeOD / 2, flangeBaseZ + Math.min(plateT * 0.5, 5), [0, 0, 0], [0, 0, 1]);
   }
 
   // 2. フランジ本体円盤
-  const plate = replicad.makeCylinder(od / 2, thickness, [0, 0, flangeBaseZ], [0, 0, 1]);
+  const plate = replicad.makeCylinder(od / 2, plateT, [0, 0, flangeBaseZ], [0, 0, 1]);
   if (solid) {
     const f1 = solid.fuse(plate);
     solid.delete(); plate.delete(); solid = f1;
@@ -441,13 +451,13 @@ function buildFlangeNozzleSolid(feat) {
 
   // 3. RF（平面座）段差
   if (rfDia > 0 && rfHeight > 0) {
-    const rf = replicad.makeCylinder(rfDia / 2, rfHeight, [0, 0, flangeBaseZ + thickness], [0, 0, 1]);
+    const rf = replicad.makeCylinder(rfDia / 2, rfHeight, [0, 0, flangeBaseZ + plateT], [0, 0, 1]);
     const f2 = solid.fuse(rf);
     solid.delete(); rf.delete(); solid = f2;
   }
 
   // 4. ブラインドフランジ（BF）
-  let totalFlangeTopZ = flangeBaseZ + thickness + rfHeight;
+  let totalFlangeTopZ = flangeBaseZ + plateT + rfHeight;
   if (hasBlind) {
     const bf = replicad.makeCylinder(od / 2, thickness, [0, 0, totalFlangeTopZ], [0, 0, 1]);
     const f3 = solid.fuse(bf);
