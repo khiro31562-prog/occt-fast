@@ -1,7 +1,12 @@
 // copilot_bridge.js — V8 AI全体3Dレシピ連携（Copilot / Claude共通）＆ クリーンID付PNG生成
 // 外部API通信ゼロ・すべてローカルブラウザ内で完結。
 
+import { extractPrimitivesFromEntity, traceSegmentsOnCanvas } from "./geometry_utils.js";
+
 export const V8_PROMPT_MARKER = "__V8_DXF_PROMPT_MARKER__";
+export const V8_MAX_LOOPS = 25;
+export const V8_MAX_NOZZLES = 45;
+export const V8_MAX_TEXTS = 180;
 
 export const LOOP_PALETTE = [
   "#16a34a", "#2563eb", "#9333ea", "#0891b2", "#d97706",
@@ -17,9 +22,9 @@ export function buildV8PromptPackage({
   v6Struct,
   visibleTexts,
   flangeMaster,
-  maxLoops = 25,
-  maxNozzles = 45,
-  maxTexts = 180
+  maxLoops = V8_MAX_LOOPS,
+  maxNozzles = V8_MAX_NOZZLES,
+  maxTexts = V8_MAX_TEXTS
 }) {
   const r2 = (n) => (Number.isFinite(n) ? Number(n.toFixed(2)) : null);
   const planRef = (v6Struct?.loops || [])[0] || null;
@@ -63,11 +68,41 @@ export function buildV8PromptPackage({
     return !tableRects.some((b) => p.x >= b.minX && p.x <= b.maxX && p.y >= b.minY && p.y <= b.maxY);
   });
 
-  const textsSummary = outsideTexts.slice(0, maxTexts).map((t) => ({
-    text: t.text.value.replace(/\\P/g, " ").replace(/\{|\}/g, "").trim(),
-    x: r2(t.geometry?.position?.x),
-    y: r2(t.geometry?.position?.y)
-  })).filter((x) => x.text !== "");
+  // 文字が上限を超える場合は「黙って先頭から切る」のではなく、縮尺・寸法の根拠になりやすいものを優先して残す。
+  //   優先度: 数字を含む（寸法・高さ・径など） > 平面図本体(L1)の近く > その他。採用後はDXF内の出現順へ戻す。
+  const cleanedTexts = outsideTexts
+    .map((t, order) => ({ order, text: String(t.text.value || "").replace(/\\P/g, " ").trim(), x: t.geometry.position.x, y: t.geometry.position.y }))
+    .filter((x) => x.text !== "");
+  let pickedTexts = cleanedTexts;
+  if (cleanedTexts.length > maxTexts) {
+    const pb = planRef ? planRef.bbox : null;
+    const padX = pb ? (pb.maxX - pb.minX) * 0.35 : 0, padY = pb ? (pb.maxY - pb.minY) * 0.35 : 0;
+    const score = (x) => {
+      let sc = 0;
+      if (/[0-9０-９]/.test(x.text)) sc += 2;
+      if (pb && x.x >= pb.minX - padX && x.x <= pb.maxX + padX && x.y >= pb.minY - padY && x.y <= pb.maxY + padY) sc += 1;
+      return sc;
+    };
+    pickedTexts = cleanedTexts
+      .map((x) => ({ ...x, sc: score(x) }))
+      .sort((a, b) => (b.sc - a.sc) || (a.order - b.order))
+      .slice(0, maxTexts)
+      .sort((a, b) => a.order - b.order);
+  }
+  const textsSummary = pickedTexts.map((x) => ({ text: x.text, x: r2(x.x), y: r2(x.y) }));
+
+  // 上限超過で送らなかった件数（AIにも画面にも明示する）
+  const totalLoops = (v6Struct?.loops || []).length;
+  const totalNozzles = (v6Struct?.nozzles || []).length;
+  const truncation = {
+    loops: { sent: loopsSummary.length, total: totalLoops },
+    nozzles: { sent: nozzlesSummary.length, total: totalNozzles },
+    texts: { sent: textsSummary.length, total: cleanedTexts.length }
+  };
+  const truncatedKinds = [];
+  if (totalLoops > loopsSummary.length) truncatedKinds.push(`閉ループ ${loopsSummary.length}/${totalLoops}件`);
+  if (totalNozzles > nozzlesSummary.length) truncatedKinds.push(`ノズル・円群 ${nozzlesSummary.length}/${totalNozzles}件`);
+  if (cleanedTexts.length > textsSummary.length) truncatedKinds.push(`図面文字 ${textsSummary.length}/${cleanedTexts.length}件`);
 
   const masterKeys = (flangeMaster || [])
     .filter((m) => m.verifiedStatus === "VERIFIED")
@@ -75,7 +110,10 @@ export function buildV8PromptPackage({
 
   const payload = {
     meta: {
-      note: "表示中レイヤーのみ抽出（図枠・表題欄は除外済）。各L#/N#の厳密頂点・中心座標はローカルツール側がDXFから保持済。"
+      note: "表示中レイヤーのみ抽出（図枠・表題欄は除外済）。各L#/N#の厳密頂点・中心座標はローカルツール側がDXFから保持済。",
+      ...(truncatedKinds.length > 0
+        ? { truncated: `件数上限のため一部のみ送信: ${truncatedKinds.join(" / ")}。送信されていない要素がある前提で、根拠が足りない項目は unknowns に記載すること。` }
+        : {})
     },
     bodyLoops: loopsSummary,
     nozzleGroups: nozzlesSummary,
@@ -173,6 +211,8 @@ export function buildV8PromptPackage({
 
   return {
     promptText,
+    truncation,
+    truncatedKinds,
     charCount: promptText.length,
     summaryCounts: {
       loops: loopsSummary.length,
@@ -447,12 +487,17 @@ export async function renderAnnotatedPngBlob({
       ctx.arc(cx, cy, g.radius * finalScale, -(g.startAngleDeg * Math.PI) / 180, -(g.endAngleDeg * Math.PI) / 180, true);
       ctx.stroke();
     } else if ((ent.rawType === "LWPOLYLINE" || ent.rawType === "POLYLINE") && Array.isArray(g.vertices) && g.vertices.length >= 2) {
+      // bulge（円弧）区間は折れ線ではなく実際の円弧で描く
       ctx.beginPath();
-      g.vertices.forEach((v, i) => {
+      traceSegmentsOnCanvas(ctx, extractPrimitivesFromEntity(ent), toCanvas, finalScale);
+      ctx.stroke();
+    } else if (Array.isArray(g.previewPath) && g.previewPath.length >= 2) {
+      // ELLIPSE / SPLINE の表示用近似
+      ctx.beginPath();
+      g.previewPath.forEach((v, i) => {
         const [vx, vy] = toCanvas(v.x, v.y);
         if (i === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
       });
-      if (g.closed) ctx.closePath();
       ctx.stroke();
     } else if ((ent.rawType === "TEXT" || ent.rawType === "MTEXT") && g.position && ent.text?.value) {
       if (!inView(g.position.x, g.position.y)) continue;
@@ -500,16 +545,11 @@ export async function renderAnnotatedPngBlob({
 
   // 2. Major body loops L1.. (skip tiny clutter < 4% of L1 area)
   const maxArea = v6Struct?.loops?.[0]?.areaRaw || 1;
-  (v6Struct?.loops || []).slice(0, 25).forEach((lp, idx) => {
+  (v6Struct?.loops || []).slice(0, V8_MAX_LOOPS).forEach((lp, idx) => {
     if (lp.areaRaw < maxArea * 0.04) return;
     const col = LOOP_PALETTE[idx % LOOP_PALETTE.length];
     ctx.beginPath();
-    lp.loop.forEach((seg, sIdx) => {
-      const [sx, sy] = toCanvas(seg.snappedStart.x, seg.snappedStart.y);
-      const [ex, ey] = toCanvas(seg.snappedEnd.x, seg.snappedEnd.y);
-      if (sIdx === 0) ctx.moveTo(sx, sy);
-      ctx.lineTo(ex, ey);
-    });
+    traceSegmentsOnCanvas(ctx, lp.loop, toCanvas, finalScale, true);
     ctx.closePath();
     ctx.fillStyle = col + "18";
     ctx.fill();
@@ -523,7 +563,7 @@ export async function renderAnnotatedPngBlob({
   });
 
   // 3. Nozzle / Circle groups N1.. (including arc-composed manhole!)
-  (v6Struct?.nozzles || []).slice(0, 45).forEach((nz) => {
+  (v6Struct?.nozzles || []).slice(0, V8_MAX_NOZZLES).forEach((nz) => {
     if (!inView(nz.center.x, nz.center.y)) return;
     const [cx, cy] = toCanvas(nz.center.x, nz.center.y);
     const cr = Math.max(4, nz.radiusRaw * finalScale);
@@ -546,7 +586,7 @@ export async function renderAnnotatedPngBlob({
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.fillText(
-    `V8 AI設計用ID付2D図 | 本体: L1〜 / ノズル・円群: N1〜N${Math.min(45, v6Struct?.nozzles?.length || 0)} / 表: T1〜T${v6Struct?.tables?.length || 0}`,
+    `V8 AI設計用ID付2D図 | 本体: L1〜 / ノズル・円群: N1〜N${Math.min(V8_MAX_NOZZLES, v6Struct?.nozzles?.length || 0)}${(v6Struct?.nozzles?.length || 0) > V8_MAX_NOZZLES ? `(全${v6Struct.nozzles.length}件中)` : ""} / 表: T1〜T${v6Struct?.tables?.length || 0}`,
     22,
     29
   );

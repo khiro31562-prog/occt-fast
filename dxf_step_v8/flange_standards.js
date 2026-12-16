@@ -192,85 +192,128 @@ export function exportFlangeMasterCsvString(master) {
 }
 
 /**
- * 簡易CSVパーサー（引用符対応）でフランジ規格マスターを読み込む
+ * 規格マスター1件の検証・正規化（CSV / JSON 取込共通）。
+ * - 規格キー（standard / rating / nominalSize / facing）は必須
+ * - od / pcd / boltCount / boltHoleDia / thickness は正の数であること（空欄・0・非数は拒否）
+ * - 出典 (sourceRef) が空欄の場合は強制的に UNVERIFIED とする
+ * 戻り値: { ok: true, record } または { ok: false, error }
  */
-export function parseFlangeMasterCsv(csvText) {
-  const clean = csvText.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const rawLines = clean.split("\n").filter((l) => l.trim() !== "");
-  if (rawLines.length < 2) throw new Error("CSVにヘッダ行またはデータ行がありません。");
-
-  const splitLine = (line) => {
-    const res = [];
-    let cur = "";
-    let inQ = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (inQ) {
-        if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
-        else if (ch === '"') inQ = false;
-        else cur += ch;
-      } else {
-        if (ch === '"') inQ = true;
-        else if (ch === ",") { res.push(cur.trim()); cur = ""; }
-        else cur += ch;
-      }
-    }
-    res.push(cur.trim());
-    return res;
+export function normalizeFlangeMasterRecord(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "レコードがオブジェクトではありません" };
+  const s = (v) => String(v ?? "").trim();
+  const n = (v) => {
+    if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) return NaN;
+    return Number(v);
   };
-
-  const headers = splitLine(rawLines[0]);
-  const idx = (name) => headers.indexOf(name);
-  const required = ["standard", "rating", "nominalSize", "facing", "od", "pcd", "boltCount", "boltHoleDia", "thickness"];
-  for (const r of required) {
-    if (idx(r) < 0) throw new Error(`必須列 '${r}' がCSVヘッダに見つかりません。`);
+  const standard = s(raw.standard).toUpperCase();
+  const rating = s(raw.rating).toUpperCase();
+  const nominalSize = s(raw.nominalSize).toUpperCase();
+  const facing = s(raw.facing).toUpperCase();
+  if (!standard || !rating || !nominalSize || !facing) {
+    return { ok: false, error: "standard / rating / nominalSize / facing のいずれかが空欄です" };
   }
-
-  const num = (row, name, defVal = 0) => {
-    const i = idx(name);
-    if (i < 0 || row[i] === "") return defVal;
-    const v = parseFloat(row[i]);
-    return Number.isFinite(v) ? v : defVal;
-  };
-  const str = (row, name, defVal = "") => {
-    const i = idx(name);
-    return i >= 0 ? row[i] : defVal;
-  };
-
-  const records = [];
-  for (let r = 1; r < rawLines.length; r++) {
-    const row = splitLine(rawLines[r]);
-    const standard = str(row, "standard").toUpperCase();
-    const rating = str(row, "rating").toUpperCase();
-    const nominalSize = str(row, "nominalSize").toUpperCase();
-    const facing = str(row, "facing").toUpperCase();
-    if (!standard || !rating || !nominalSize || !facing) continue;
-
-    const srcRef = str(row, "sourceRef");
-    const verRaw = str(row, "verifiedStatus", "UNVERIFIED").toUpperCase();
-    // 出典が空欄の場合は強制的に UNVERIFIED とする
-    const verifiedStatus = verRaw === "VERIFIED" && srcRef.trim() !== "" ? "VERIFIED" : "UNVERIFIED";
-
-    records.push({
+  const od = n(raw.od), pcd = n(raw.pcd), boltCount = n(raw.boltCount), boltHoleDia = n(raw.boltHoleDia), thickness = n(raw.thickness);
+  const bad = [];
+  if (!(od > 0)) bad.push("od");
+  if (!(pcd > 0)) bad.push("pcd");
+  if (!(boltCount >= 2) || !Number.isInteger(boltCount)) bad.push("boltCount");
+  if (!(boltHoleDia > 0)) bad.push("boltHoleDia");
+  if (!(thickness > 0)) bad.push("thickness");
+  if (bad.length > 0) return { ok: false, error: `必須寸法が空欄または不正です (${bad.join(", ")})` };
+  if (!(pcd < od)) return { ok: false, error: `pcd (${pcd}) が od (${od}) 以上です` };
+  const opt = (v) => { const x = n(v); return Number.isFinite(x) && x > 0 ? x : 0; };
+  const pipeOD = opt(raw.pipeOD);
+  if (pipeOD > 0 && !(pipeOD < pcd)) return { ok: false, error: `pipeOD (${pipeOD}) が pcd (${pcd}) 以上です` };
+  const sourceRef = s(raw.sourceRef);
+  const verifiedStatus = s(raw.verifiedStatus).toUpperCase() === "VERIFIED" && sourceRef !== "" ? "VERIFIED" : "UNVERIFIED";
+  return {
+    ok: true,
+    record: {
       id: `${standard}_${rating}_${nominalSize}_${facing}`,
       standard,
-      standardCode: str(row, "standardCode", standard),
-      edition: str(row, "edition", "不明"),
+      standardCode: s(raw.standardCode) || standard,
+      edition: s(raw.edition) || "不明",
       rating,
       nominalSize,
       facing,
-      pipeOD: num(row, "pipeOD", 0),
-      od: num(row, "od", 0),
-      pcd: num(row, "pcd", 0),
-      boltCount: Math.round(num(row, "boltCount", 0)),
-      boltHoleDia: num(row, "boltHoleDia", 0),
-      boltSize: str(row, "boltSize", ""),
-      thickness: num(row, "thickness", 0),
-      rfDia: facing === "FF" ? 0 : num(row, "rfDia", 0),
-      rfHeight: facing === "FF" ? 0 : num(row, "rfHeight", 0),
-      sourceRef: srcRef,
+      pipeOD,
+      od,
+      pcd,
+      boltCount,
+      boltHoleDia,
+      boltSize: s(raw.boltSize),
+      thickness,
+      rfDia: facing === "FF" ? 0 : opt(raw.rfDia),
+      rfHeight: facing === "FF" ? 0 : opt(raw.rfHeight),
+      sourceRef,
       verifiedStatus
-    });
+    }
+  };
+}
+
+/** CSV全文を行×列へ分解する（引用符内のカンマ・改行・"" に対応） */
+function splitCsvRows(csvText) {
+  const text = csvText.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const rows = [];
+  let row = [], cur = "", inQ = false, lineNo = 1, rowStartLine = 1;
+  const pushRow = () => {
+    row.push(cur.trim());
+    if (row.some((c) => c !== "")) rows.push({ cells: row, line: rowStartLine });
+    row = []; cur = "";
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQ) {
+      if (ch === '"' && text[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') inQ = false;
+      else { if (ch === "\n") lineNo++; cur += ch; }
+    } else if (ch === '"') inQ = true;
+    else if (ch === ",") { row.push(cur.trim()); cur = ""; }
+    else if (ch === "\n") { pushRow(); lineNo++; rowStartLine = lineNo; }
+    else cur += ch;
   }
-  return records;
+  pushRow();
+  return rows;
+}
+
+/**
+ * フランジ規格マスターCSVを読み込む。
+ * 戻り値: { records: 検証済みレコード[], errors: ["行 n: 理由", ...] }（不正な行は取り込まず理由を返す）
+ */
+export function parseFlangeMasterCsvDetailed(csvText) {
+  const rows = splitCsvRows(String(csvText ?? ""));
+  if (rows.length < 2) throw new Error("CSVにヘッダ行またはデータ行がありません。");
+  const headers = rows[0].cells;
+  const required = ["standard", "rating", "nominalSize", "facing", "od", "pcd", "boltCount", "boltHoleDia", "thickness"];
+  for (const r of required) {
+    if (headers.indexOf(r) < 0) throw new Error(`必須列 '${r}' がCSVヘッダに見つかりません。`);
+  }
+  const records = [], errors = [];
+  for (let r = 1; r < rows.length; r++) {
+    const obj = {};
+    headers.forEach((h, i) => { if (h) obj[h] = rows[r].cells[i] ?? ""; }); // 列が足りない行は空欄として扱う
+    const res = normalizeFlangeMasterRecord(obj);
+    if (res.ok) records.push(res.record);
+    else errors.push(`行 ${rows[r].line}: ${res.error}`);
+  }
+  return { records, errors };
+}
+
+/** 互換用: 検証を通過したレコードのみ返す */
+export function parseFlangeMasterCsv(csvText) {
+  return parseFlangeMasterCsvDetailed(csvText).records;
+}
+
+/** 規格マスターJSON（配列）を検証付きで読み込む。戻り値は parseFlangeMasterCsvDetailed と同じ形 */
+export function parseFlangeMasterJsonDetailed(jsonText) {
+  const data = JSON.parse(jsonText);
+  const list = Array.isArray(data) ? data : (Array.isArray(data?.flangeMaster) ? data.flangeMaster : null);
+  if (!list) throw new Error("JSONが規格レコードの配列ではありません。");
+  const records = [], errors = [];
+  list.forEach((raw, i) => {
+    const res = normalizeFlangeMasterRecord(raw);
+    if (res.ok) records.push(res.record);
+    else errors.push(`${i + 1}件目: ${res.error}`);
+  });
+  return { records, errors };
 }

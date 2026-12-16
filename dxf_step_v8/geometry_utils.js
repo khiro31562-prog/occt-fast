@@ -125,6 +125,109 @@ export function computeArcMidPoint(arcSeg) {
   };
 }
 
+/** 円弧セグメントの掃引角 [deg]（0 < θ <= 360）。cw は start→end が時計回りであることを示す */
+export function arcSweepDeg(arcSeg) {
+  const s = arcSeg.startAngleDeg, e = arcSeg.endAngleDeg;
+  const d = arcSeg.cw ? (((s - e) % 360) + 360) % 360 : (((e - s) % 360) + 360) % 360;
+  return d < 1e-9 ? 360 : d;
+}
+
+/** 円弧セグメントが通過する軸極値点（0/90/180/270°）を列挙する（bbox算出用） */
+export function arcExtremePoints(arcSeg) {
+  const sweep = arcSweepDeg(arcSeg);
+  const from = (((arcSeg.cw ? arcSeg.endAngleDeg : arcSeg.startAngleDeg) % 360) + 360) % 360; // 反時計回り区間の始角
+  const pts = [];
+  for (const deg of [0, 90, 180, 270]) {
+    const off = (((deg - from) % 360) + 360) % 360;
+    if (off <= sweep + 1e-6) {
+      const rad = (deg * Math.PI) / 180;
+      pts.push({ x: arcSeg.center.x + arcSeg.radius * Math.cos(rad), y: arcSeg.center.y + arcSeg.radius * Math.sin(rad) });
+    }
+  }
+  return pts;
+}
+
+/**
+ * 線分・円弧セグメント列を SVG パス文字列へ変換する（Y軸反転: y → -y）。
+ * 各セグメントは start→end（reversed=true のときは end→start）の向きでたどる。
+ * usesSnapped=true のときは snappedStart / snappedEnd（たどる向きに並び替え済み）を端点に使う。
+ */
+export function segmentsToSvgPathD(segs, closed = false, usesSnapped = false) {
+  if (!Array.isArray(segs) || segs.length === 0) return "";
+  const f = (n) => n.toFixed(4);
+  let d = "";
+  let pen = null;
+  for (const seg of segs) {
+    const rev = Boolean(seg.reversed);
+    const a = usesSnapped && seg.snappedStart ? seg.snappedStart : (rev ? seg.end : seg.start);
+    const b = usesSnapped && seg.snappedEnd ? seg.snappedEnd : (rev ? seg.start : seg.end);
+    if (!pen || Math.hypot(pen.x - a.x, pen.y - a.y) > 1e-9) d += `${d ? " " : ""}M ${f(a.x)} ${f(-a.y)}`;
+    if (seg.type === "ARC" && seg.radius > 0) {
+      const sweep = arcSweepDeg(seg);
+      const travCcw = Boolean(seg.cw) === rev; // たどる向きが反時計回りか
+      d += ` A ${f(seg.radius)} ${f(seg.radius)} 0 ${sweep > 180 ? 1 : 0} ${travCcw ? 0 : 1} ${f(b.x)} ${f(-b.y)}`;
+    } else {
+      d += ` L ${f(b.x)} ${f(-b.y)}`;
+    }
+    pen = b;
+  }
+  if (closed) d += " Z";
+  return d;
+}
+
+/**
+ * 線分・円弧セグメント列を Canvas のパスへ追加する（beginPath / stroke は呼び出し側）。
+ * toCanvas(x, y) → [px, py]（Y軸反転込み）、pxPerUnit は半径の拡大率。
+ */
+export function traceSegmentsOnCanvas(ctx, segs, toCanvas, pxPerUnit, usesSnapped = false) {
+  let pen = null;
+  for (const seg of segs || []) {
+    const rev = Boolean(seg.reversed);
+    const a = usesSnapped && seg.snappedStart ? seg.snappedStart : (rev ? seg.end : seg.start);
+    const b = usesSnapped && seg.snappedEnd ? seg.snappedEnd : (rev ? seg.start : seg.end);
+    const [ax, ay] = toCanvas(a.x, a.y);
+    if (!pen || Math.hypot(pen.x - a.x, pen.y - a.y) > 1e-9) ctx.moveTo(ax, ay);
+    if (seg.type === "ARC" && seg.radius > 0) {
+      const [cx, cy] = toCanvas(seg.center.x, seg.center.y);
+      const travCcw = Boolean(seg.cw) === rev;
+      const sweepRad = (arcSweepDeg(seg) * Math.PI) / 180;
+      const angA = Math.atan2(a.y - seg.center.y, a.x - seg.center.x);
+      const angB = travCcw ? angA + sweepRad : angA - sweepRad;
+      // 画面はY軸が下向きのため角度の符号を反転する（図面上の反時計回り = Canvas の anticlockwise）
+      ctx.arc(cx, cy, seg.radius * pxPerUnit, -angA, -angB, travCcw);
+    } else {
+      const [bx, by] = toCanvas(b.x, b.y);
+      ctx.lineTo(bx, by);
+    }
+    pen = b;
+  }
+}
+
+/**
+ * DXF文字列の正規化（表示・AI送信用）。
+ * - %%c → φ, %%d → °, %%p → ±, %%u / %%o（下線・上線の切替）は除去, %%nnn は文字コード
+ * - \U+XXXX は該当文字へ
+ * - MTEXT のみ: \P（改行）→ 空白、\A1; \C1; \f...; \H...; \W...; \Q...; \T...; \p...; 等の書式コードと { } を除去、
+ *               \S上^下; の分数は「上/下」へ
+ */
+export function normalizeDxfText(raw, isMText = false) {
+  let t = String(raw ?? "");
+  t = t.replace(/\\U\+([0-9A-Fa-f]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  if (isMText) {
+    const KEEP_BS = "\u0001", KEEP_LB = "\u0002", KEEP_RB = "\u0003";
+    t = t.replace(/\\\\/g, KEEP_BS).replace(/\\\{/g, KEEP_LB).replace(/\\\}/g, KEEP_RB);
+    t = t.replace(/\\S([^;]*);/g, (_, body) => body.replace(/\^/g, "/").replace(/#/g, "/"));
+    t = t.replace(/\\[PNX]/g, " ").replace(/\\~/g, " ");
+    t = t.replace(/\\[ACcFfHQTWp][^;\\{}]*;/g, "");
+    t = t.replace(/\\[LlOoKk]/g, "");
+    t = t.replace(/[{}]/g, "");
+    t = t.split(KEEP_BS).join("\\").split(KEEP_LB).join("{").split(KEEP_RB).join("}");
+  }
+  t = t.replace(/%%[cC]/g, "φ").replace(/%%[dD]/g, "°").replace(/%%[pP]/g, "±").replace(/%%[uUoOkK]/g, "");
+  t = t.replace(/%%(\d{3})/g, (_, n) => String.fromCharCode(parseInt(n, 10))).replace(/%%%/g, "%");
+  return t.replace(/\s+/g, " ").trim();
+}
+
 /**
  * 単一エンティティの2D軸平行バウンディングボックスを算出
  */
@@ -167,6 +270,14 @@ export function getEntityBBox(ent) {
     }
   } else if ((ent.rawType === "LWPOLYLINE" || ent.rawType === "POLYLINE") && Array.isArray(g.vertices)) {
     for (const v of g.vertices) add(v.x, v.y);
+    // bulge（円弧）区間のふくらみも含める
+    if (g.vertices.some((v) => Math.abs(v.bulge || 0) > 1e-9)) {
+      for (const prim of extractPrimitivesFromEntity(ent)) {
+        if (prim.type === "ARC") for (const q of arcExtremePoints(prim)) add(q.x, q.y);
+      }
+    }
+  } else if (Array.isArray(g.previewPath) && g.previewPath.length > 0) {
+    for (const v of g.previewPath) add(v.x, v.y);
   } else if (ent.rawType === "SPLINE" && Array.isArray(g.controlPoints)) {
     for (const v of g.controlPoints) add(v.x, v.y);
   } else if (g.position) {
@@ -1002,27 +1113,52 @@ export function detectAutoLoopsAndCircles(visibleEntities, eps = 0.05, includeBr
 
   if (prims.length === 0) return result;
 
+  // 端点の同一視（距離 eps 以内）: 格子ハッシュで近傍セルだけを調べる（全ノード総当たりの O(n²) を回避）。
+  // 従来と同じく「eps 以内で最も先に登録されたノード」へ合流させる。
   const nodes = [];
+  const cellSize = eps > 0 ? eps : 1e-9;
+  const nodeGrid = new Map();
   function getOrCreateNode(pt) {
-    for (let i = 0; i < nodes.length; i++) {
-      if (dist2D(nodes[i], pt) <= eps) return i;
+    const ix = Math.floor(pt.x / cellSize), iy = Math.floor(pt.y / cellSize);
+    let best = -1;
+    for (let gx = ix - 1; gx <= ix + 1; gx++) {
+      for (let gy = iy - 1; gy <= iy + 1; gy++) {
+        const bucket = nodeGrid.get(`${gx}_${gy}`);
+        if (!bucket) continue;
+        for (const ni of bucket) {
+          if ((best === -1 || ni < best) && dist2D(nodes[ni], pt) <= eps) best = ni;
+        }
+      }
     }
+    if (best !== -1) return best;
     const idx = nodes.length;
     nodes.push({ x: pt.x, y: pt.y });
+    const key = `${ix}_${iy}`;
+    const bucket = nodeGrid.get(key);
+    if (bucket) bucket.push(idx); else nodeGrid.set(key, [idx]);
     return idx;
   }
 
+  // 重複エッジの除去。同じ2ノード間でも「別の円弧」（半円2本で円、弦＋弧のD形など）は残す。
+  // 円弧の同一判定: 半径差と円弧中点の距離がともに許容差以内（＝二重作図）。
   const edges = [];
-  const seenEdge = new Set();
+  const edgesByPair = new Map();
   for (const p of prims) {
     const u = getOrCreateNode(p.start);
     const v = getOrCreateNode(p.end);
     if (u === v) continue;
-    const key = p.type === "ARC"
-      ? `${Math.min(u, v)}_${Math.max(u, v)}_ARC_${Math.round(p.radius * 100)}`
-      : `${Math.min(u, v)}_${Math.max(u, v)}_LINE`;
-    if (seenEdge.has(key)) continue;
-    seenEdge.add(key);
+    const pairKey = `${Math.min(u, v)}_${Math.max(u, v)}`;
+    const list = edgesByPair.get(pairKey) || [];
+    let dup = false;
+    for (const q of list) {
+      if (p.type !== q.type) continue;
+      if (p.type === "LINE") { dup = true; break; }
+      const tol = Math.max(eps * 2, Math.min(p.radius, q.radius) * 0.01);
+      if (Math.abs(p.radius - q.radius) <= tol && p.mid && q.mid && dist2D(p.mid, q.mid) <= tol) { dup = true; break; }
+    }
+    if (dup) continue;
+    list.push(p);
+    edgesByPair.set(pairKey, list);
     edges.push({ u, v, prim: p });
   }
 
@@ -1116,12 +1252,14 @@ export function detectAutoLoopsAndCircles(visibleEntities, eps = 0.05, includeBr
         if (p.x > maxX) maxX = p.x;
         if (p.y > maxY) maxY = p.y;
       }
-      if (e.prim.type === "ARC" && e.prim.mid) {
-        const m = e.prim.mid;
-        if (m.x < minX) minX = m.x;
-        if (m.y < minY) minY = m.y;
-        if (m.x > maxX) maxX = m.x;
-        if (m.y > maxY) maxY = m.y;
+      if (e.prim.type === "ARC") {
+        // 円弧が通過する軸極値点（0/90/180/270°）まで含めて外形寸法を求める
+        for (const m of arcExtremePoints(e.prim)) {
+          if (m.x < minX) minX = m.x;
+          if (m.y < minY) minY = m.y;
+          if (m.x > maxX) maxX = m.x;
+          if (m.y > maxY) maxY = m.y;
+        }
       }
     }
 
@@ -1164,13 +1302,21 @@ export function detectAutoLoopsAndCircles(visibleEntities, eps = 0.05, includeBr
       currTo = next.nb;
     }
 
-    if (orderedLoop.length < 3 || used.size !== edgeIdxList.length) return null;
+    if (used.size !== edgeIdxList.length) return null;
+    // 2セグメントの閉図形は、少なくとも一方が円弧の場合のみ有効（半円2本の円・弦＋弧のD形）
+    if (orderedLoop.length < 2 || (orderedLoop.length === 2 && !orderedLoop.some((sg) => sg.type === "ARC"))) return null;
 
     const widthRaw = maxX - minX;
     const heightRaw = maxY - minY;
+    // 面積 = 弦でつないだ多角形（靴ひも公式）＋ 各円弧の弓形部分 r²(θ - sinθ)/2（向き付き）
     let area2 = 0;
     for (const seg of orderedLoop) {
       area2 += seg.snappedStart.x * seg.snappedEnd.y - seg.snappedEnd.x * seg.snappedStart.y;
+      if (seg.type === "ARC" && seg.radius > 0) {
+        const th = (arcSweepDeg(seg) * Math.PI) / 180;
+        const travCcw = Boolean(seg.cw) === Boolean(seg.reversed);
+        area2 += (travCcw ? 1 : -1) * seg.radius * seg.radius * (th - Math.sin(th));
+      }
     }
     const areaRaw = Math.abs(area2) / 2;
 
@@ -1214,7 +1360,7 @@ export function detectAutoLoopsAndCircles(visibleEntities, eps = 0.05, includeBr
     const degrees = Array.from(compNodes).map((nn) => adj[nn].length);
     const allDeg2 = degrees.every((d) => d === 2);
 
-    if (allDeg2 && compEdges.length >= 3) {
+    if (allDeg2 && compEdges.length >= 2) {
       const rec = buildLoopRecordFromEdgeIndices(compEdges, "SIMPLE_CLOSED");
       if (rec) {
         detectedLoopEntries.push(rec);
@@ -1500,9 +1646,31 @@ export function clusterNozzleCircles(rawCircles, eps = 0.05) {
  * 適用範囲: コーナーR (90°程度) は除外され、2分割/多分割されたマンホールやノズル円のみを抽出する
  */
 export function extractArcComposedCircles(visibleEntities, eps = 0.05) {
-  const arcs = (visibleEntities || []).filter(
-    (e) => e.rawType === "ARC" && e.geometry?.center && e.geometry?.radius > 0
-  );
+  // ARC 要素に加え、ポリラインの bulge（円弧）区間も対象にする。角度は反時計回り区間 [startAngleDeg → endAngleDeg] に正規化。
+  const arcs = [];
+  for (const e of visibleEntities || []) {
+    if (e.rawType === "ARC" && e.geometry?.center && e.geometry?.radius > 0) {
+      arcs.push(e);
+    } else if ((e.rawType === "LWPOLYLINE" || e.rawType === "POLYLINE") && Array.isArray(e.geometry?.vertices) &&
+      e.geometry.vertices.some((v) => Math.abs(v.bulge || 0) > 1e-9)) {
+      for (const prim of extractPrimitivesFromEntity(e)) {
+        if (prim.type !== "ARC" || !(prim.radius > 0)) continue;
+        arcs.push({
+          entityId: e.entityId,
+          rawType: "ARC",
+          layer: e.layer,
+          effectiveColor: e.effectiveColor,
+          effectiveLinetype: e.effectiveLinetype,
+          geometry: {
+            center: prim.center,
+            radius: prim.radius,
+            startAngleDeg: prim.cw ? prim.endAngleDeg : prim.startAngleDeg,
+            endAngleDeg: prim.cw ? prim.startAngleDeg : prim.endAngleDeg
+          }
+        });
+      }
+    }
+  }
   if (arcs.length < 2) return [];
 
   const groups = [];
@@ -1559,7 +1727,7 @@ export function extractArcComposedCircles(visibleEntities, eps = 0.05) {
         effectiveLinetype: g.arcs[0].effectiveLinetype,
         isArcComposed: true,
         coverageDeg: Number(coverageDeg.toFixed(1)),
-        memberArcIds: g.arcs.map((x) => x.entityId),
+        memberArcIds: Array.from(new Set(g.arcs.map((x) => x.entityId))),
         geometry: {
           center: { x: g.c.x, y: g.c.y },
           radius: g.r

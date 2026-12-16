@@ -624,10 +624,14 @@
       calcScaleXYCheck,
       getSnapPoints,
       suggestSmartFilterDefaults,
-      detectV6Structure
+      detectV6Structure,
+      extractPrimitivesFromEntity,
+      segmentsToSvgPathD
     } from "./geometry_utils.js";
     import {
       LOOP_PALETTE,
+      V8_MAX_LOOPS,
+      V8_MAX_NOZZLES,
       buildV8PromptPackage,
       parseV8RecipeText,
       renderAnnotatedPngBlob
@@ -636,7 +640,8 @@
       INITIAL_FLANGE_MASTER,
       findFlangeSpec,
       exportFlangeMasterCsvString,
-      parseFlangeMasterCsv
+      parseFlangeMasterCsvDetailed,
+      parseFlangeMasterJsonDetailed
     } from "./flange_standards.js";
     import {
       escapeHtml,
@@ -1296,6 +1301,13 @@
 
       const sug = suggestSmartFilterDefaults(data);
       for (const l of sug.hideLayers) visibleLayers.delete(l);
+      // CAD側で非表示(OFF)・フリーズにしてあるレイヤーは既定で非表示（AI用プロンプト・PNGにも入れない）
+      for (const l of data.layers) {
+        if ((l.isOff || l.isFrozen) && visibleLayers.has(l.name)) {
+          visibleLayers.delete(l.name);
+          sug.reasons.push(`レイヤー '${l.name}' (CAD側で${l.isFrozen ? "フリーズ" : "OFF"})`);
+        }
+      }
       for (const lt of sug.hideLinetypes) visibleLinetypes.delete(lt);
 
       dropOverlay.classList.add("hidden");
@@ -1315,7 +1327,9 @@
     function extractDxfStructure(cleanReasons = []) {
       if (!parsedData) return;
       const eps = parseFloat(document.getElementById("inpAutoEps").value);
-      const visibleEnts = parsedData.entities.filter(isEntityVisibleByFilters);
+      // 寸法線・引出線（DIMENSION由来の図形）は輪郭検出に使わない（寸法文字は表・近傍ラベル用に残す）
+      const visibleEnts = parsedData.entities.filter((e) =>
+        isEntityVisibleByFilters(e) && !(e.fromDimension && e.rawType !== "TEXT" && e.rawType !== "MTEXT"));
       v6Struct = detectV6Structure(visibleEnts, Number.isFinite(eps) ? eps : 0.05, true);
 
       userState.extractedTables = {};
@@ -1330,6 +1344,11 @@
       const cleanTxt = cleanReasons.length > 0 ? ` / 自動除外: ${cleanReasons.join(", ")} + 破線` : "";
       document.getElementById("dxf-struct-note").innerHTML =
         `抽出完了: 本体候補 <strong>L1〜L${s.loopCount}</strong> / ノズル・円群 <strong>N1〜N${s.nozzleCount}</strong>${escapeHtml(arcTxt)} / 表 <strong>T1〜T${s.tableCount}</strong>${escapeHtml(cleanTxt)}`;
+
+      if (s.loopCount > V8_MAX_LOOPS || s.nozzleCount > V8_MAX_NOZZLES) {
+        document.getElementById("dxf-struct-note").innerHTML +=
+          `<br><span class="badge-warn">件数上限</span> 画面・PNG・AI用データに出すのは L1〜L${Math.min(s.loopCount, V8_MAX_LOOPS)} / N1〜N${Math.min(s.nozzleCount, V8_MAX_NOZZLES)} までです（不要なレイヤーをOFFにして再抽出してください）。`;
+      }
 
       renderAutoOverlays();
     }
@@ -1375,14 +1394,19 @@
       }
 
       if (copiedVia) {
-        statusEl.innerHTML = `<span class="badge-ok">コピー完了 (${copiedVia})</span> ${pkg.charCount.toLocaleString()}文字 (L:${pkg.summaryCounts.loops}, N:${pkg.summaryCounts.nozzles}, T:${pkg.summaryCounts.tables})`;
+        const truncNote = pkg.truncatedKinds.length > 0
+          ? `<br><span class="badge-warn">件数上限のため一部のみ送信</span> ${escapeHtml(pkg.truncatedKinds.join(" / "))}（不要なレイヤーをOFFにして再抽出すると減らせます）`
+          : "";
+        statusEl.innerHTML = `<span class="badge-ok">コピー完了 (${copiedVia})</span> ${pkg.charCount.toLocaleString()}文字 (L:${pkg.summaryCounts.loops}, N:${pkg.summaryCounts.nozzles}, T:${pkg.summaryCounts.tables})${truncNote}`;
+        if (pkg.truncatedKinds.length > 0) addCadLog(`[WARN] AI用プロンプト: 件数上限のため一部のみ送信 (${pkg.truncatedKinds.join(" / ")})`);
         setStatus("AI用プロンプトをコピーしました！Copilot / Claudeへ貼り付けて、続けて②ID付PNGを添付してください。");
       } else {
         const blob = new Blob([pkg.promptText], { type: "text/plain;charset=utf-8" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a"); a.href = url; a.download = "v8_ai_prompt.txt"; a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        statusEl.innerHTML = `<span class="badge-warn">ファイル保存</span> v8_ai_prompt.txt を保存しました。`;
+        statusEl.innerHTML = `<span class="badge-warn">ファイル保存</span> v8_ai_prompt.txt を保存しました。` +
+          (pkg.truncatedKinds.length > 0 ? `<br><span class="badge-warn">件数上限のため一部のみ送信</span> ${escapeHtml(pkg.truncatedKinds.join(" / "))}` : "");
       }
     });
 
@@ -1868,8 +1892,15 @@
           }
         };
         cadWorker.onerror = (err) => {
-          cadBuildState.busy = false; cadBuildState.lastError = err.message || "Workerエラー";
+          // 読込に失敗した Worker は応答しないため破棄する（次回の生成で作り直す）
+          try { err.preventDefault?.(); } catch (_) {}
+          if (cadWorker) { cadWorker.terminate(); cadWorker = null; }
+          const detail = err?.message || "3D生成エンジン（CAD Worker）を読み込めませんでした";
+          const msg = `${detail}。インターネット接続（cdn.jsdelivr.net / esm.sh からの3Dエンジン取得）を確認して、もう一度「3Dモデルを生成」を押してください。`;
+          cadBuildState.busy = false; cadBuildState.rebuildRequested = false; cadBuildState.lastError = msg;
+          addCadLog(`[ERROR] ${msg}`);
           evaluateV8Gates();
+          alert(`3D生成エラー:\n${msg}`);
         };
       }
       cadWorker.postMessage({ cmd: "build_3d", features: builtFeatures, autoOriginMode: selAutoOrigin.value });
@@ -1960,8 +1991,17 @@
           else if (ent.rawType === "CIRCLE" && g.center && g.radius > 0) m = `<circle class="dxf-ent" ${common} cx="${g.center.x.toFixed(4)}" cy="${(-g.center.y).toFixed(4)}" r="${g.radius.toFixed(4)}" stroke="${stroke}"${dash}/>`;
           else if (ent.rawType === "ARC" && g.center && g.radius > 0) m = `<path class="dxf-ent" ${common} d="${buildArcPathD(g.center.x, g.center.y, g.radius, g.startAngleDeg, g.endAngleDeg, false)}" stroke="${stroke}"${dash}/>`;
           else if ((ent.rawType === "LWPOLYLINE" || ent.rawType === "POLYLINE") && Array.isArray(g.vertices) && g.vertices.length >= 2) {
-            const pts = g.vertices.map((v) => `${v.x.toFixed(4)},${(-v.y).toFixed(4)}`).join(" ");
-            m = `<${g.closed ? "polygon" : "polyline"} class="dxf-ent" ${common} points="${pts}" stroke="${stroke}"${dash}/>`;
+            if (g.vertices.some((v) => Math.abs(v.bulge || 0) > 1e-9)) {
+              // bulge（円弧）区間は折れ線ではなく実際の円弧で描く
+              m = `<path class="dxf-ent" ${common} d="${segmentsToSvgPathD(extractPrimitivesFromEntity(ent), false)}" stroke="${stroke}"${dash}/>`;
+            } else {
+              const pts = g.vertices.map((v) => `${v.x.toFixed(4)},${(-v.y).toFixed(4)}`).join(" ");
+              m = `<${g.closed ? "polygon" : "polyline"} class="dxf-ent" ${common} points="${pts}" stroke="${stroke}"${dash}/>`;
+            }
+          } else if (Array.isArray(g.previewPath) && g.previewPath.length >= 2) {
+            // ELLIPSE / SPLINE の表示用近似（輪郭検出・3D化の対象外）
+            const pts = g.previewPath.map((v) => `${v.x.toFixed(4)},${(-v.y).toFixed(4)}`).join(" ");
+            m = `<polyline class="dxf-ent" ${common} points="${pts}" stroke="${stroke}"${dash}/>`;
           } else if (ent.rawType === "POINT" && g.position) {
             const px = g.position.x, py = -g.position.y;
             m = `<path class="dxf-point" ${common} d="M ${(px - ptHalf).toFixed(3)} ${py.toFixed(3)} L ${(px + ptHalf).toFixed(3)} ${py.toFixed(3)} M ${px.toFixed(3)} ${(py - ptHalf).toFixed(3)} L ${px.toFixed(3)} ${(py + ptHalf).toFixed(3)}" stroke="#f59e0b"/>`;
@@ -2005,17 +2045,16 @@
         parts.push(`<g class="auto-badge" data-autoid="${tb.id}"><rect x="${b.minX}" y="${-b.maxY - bh}" width="${bw}" height="${bh}" fill="#475569"/><text x="${b.minX + bw / 2}" y="${-b.maxY - 4 / view.zoom}" text-anchor="middle" fill="#fff" font-size="${fsN}" font-weight="bold" font-family="Consolas,sans-serif">${tb.id}</text></g>`);
       });
 
-      v6Struct.loops.slice(0, 25).forEach((lp, idx) => {
+      v6Struct.loops.slice(0, V8_MAX_LOOPS).forEach((lp, idx) => {
         if (!showSmall && lp.areaRaw < maxArea * 0.04) return;
         const col = LOOP_PALETTE[idx % LOOP_PALETTE.length];
         const isAct = activeAutoId === lp.id;
-        const pts = lp.loop.map((s) => `${s.snappedStart.x.toFixed(3)},${(-s.snappedStart.y).toFixed(3)}`).join(" ");
-        parts.push(`<polygon class="auto-shape" data-autoid="${lp.id}" points="${pts}" fill="${col}" fill-opacity="${isAct ? 0.25 : 0.1}" stroke="${col}" stroke-width="${isAct ? 3.2 : 1.9}"/>`);
+        parts.push(`<path class="auto-shape" data-autoid="${lp.id}" d="${segmentsToSvgPathD(lp.loop, true, true)}" fill="${col}" fill-opacity="${isAct ? 0.25 : 0.1}" stroke="${col}" stroke-width="${isAct ? 3.2 : 1.9}"/>`);
         const cx = lp.center.x, cy = -lp.center.y, bw = (lp.id.length * 8 + 12) / view.zoom, bh = 18 / view.zoom;
         parts.push(`<g class="auto-badge" data-autoid="${lp.id}"><rect x="${cx - bw / 2}" y="${cy - bh / 2}" width="${bw}" height="${bh}" rx="${3 / view.zoom}" fill="${col}" stroke="#000" stroke-width="${1 / view.zoom}"/><text x="${cx}" y="${cy + 4 / view.zoom}" text-anchor="middle" fill="#fff" font-size="${fsL}" font-weight="bold" font-family="Consolas,sans-serif">${lp.id}</text></g>`);
       });
 
-      v6Struct.nozzles.slice(0, 45).forEach((nz) => {
+      v6Struct.nozzles.slice(0, V8_MAX_NOZZLES).forEach((nz) => {
         const isAct = activeAutoId === nz.id;
         const col = nz.isArcComposed ? "#0284c7" : "#ea580c";
         const cx = nz.center.x, cy = -nz.center.y, r = nz.radiusRaw;
@@ -2149,7 +2188,7 @@
       if (!parsedData) return;
       const lEl = document.getElementById("layers-list");
       lEl.innerHTML = [...parsedData.layers].sort((a, b) => a.name.localeCompare(b.name, "ja")).map((l) => `
-        <label class="filter-item"><input type="checkbox" class="chk-layer" data-layer="${escapeHtml(l.name)}" ${visibleLayers.has(l.name) ? "checked" : ""} /><span class="ellipsis">${escapeHtml(l.name)}</span><span class="num">${l.count}</span></label>
+        <label class="filter-item"><input type="checkbox" class="chk-layer" data-layer="${escapeHtml(l.name)}" ${visibleLayers.has(l.name) ? "checked" : ""} /><span class="ellipsis">${escapeHtml(l.name)}${l.isFrozen ? " <em style=\"color:#f59e0b\">[CADでフリーズ]</em>" : (l.isOff ? " <em style=\"color:#f59e0b\">[CADでOFF]</em>" : "")}</span><span class="num">${l.count}</span></label>
       `).join("");
       lEl.querySelectorAll(".chk-layer").forEach((c) => c.addEventListener("change", () => { if (c.checked) visibleLayers.add(c.dataset.layer); else visibleLayers.delete(c.dataset.layer); applyFiltersToSvg(); }));
 
@@ -2177,7 +2216,7 @@
       const ver = userState.flangeMaster.filter((m) => m.verifiedStatus === "VERIFIED").length;
       document.getElementById("flange-master-count").textContent = `${ver}/${userState.flangeMaster.length}件`;
       document.getElementById("flange-master-tbody").innerHTML = userState.flangeMaster.map((m) => `
-        <tr><td>${escapeHtml(m.standard)}</td><td>${escapeHtml(m.rating)}</td><td>${escapeHtml(m.nominalSize)}</td><td>${escapeHtml(m.facing)}</td><td class="num">${m.od}</td><td class="num">${m.pcd}</td><td class="num">${m.boltCount}-Φ${m.boltHoleDia}</td><td><span class="${m.verifiedStatus === "VERIFIED" ? "badge-ok" : "badge-warn"}">${escapeHtml(m.verifiedStatus)}</span></td></tr>
+        <tr><td>${escapeHtml(m.standard)}</td><td>${escapeHtml(m.rating)}</td><td>${escapeHtml(m.nominalSize)}</td><td>${escapeHtml(m.facing)}</td><td class="num">${escapeHtml(String(m.od))}</td><td class="num">${escapeHtml(String(m.pcd))}</td><td class="num">${escapeHtml(String(m.boltCount))}-Φ${escapeHtml(String(m.boltHoleDia))}</td><td><span class="${m.verifiedStatus === "VERIFIED" ? "badge-ok" : "badge-warn"}">${escapeHtml(m.verifiedStatus)}</span></td></tr>
       `).join("");
     }
     document.getElementById("btnExportFlangeCsv").addEventListener("click", () => {
@@ -2192,12 +2231,34 @@
       if (!f) return;
       try {
         const txt = await f.text();
-        const imp = f.name.toLowerCase().endsWith(".json") ? JSON.parse(txt) : parseFlangeMasterCsv(txt);
+        // CSV / JSON とも同じ検証（必須寸法が正の数・出典なしは UNVERIFIED）を通す
+        const { records, errors } = f.name.toLowerCase().endsWith(".json")
+          ? parseFlangeMasterJsonDetailed(txt)
+          : parseFlangeMasterCsvDetailed(txt);
         const map = new Map(userState.flangeMaster.map((m) => [m.id, m]));
-        for (const r of imp) map.set(r.id, r);
+        let added = 0, replaced = 0;
+        const kept = [];
+        for (const r of records) {
+          const cur = map.get(r.id);
+          // 検証済み(VERIFIED)の既存レコードを、未検証のレコードで置き換えない
+          if (cur && cur.verifiedStatus === "VERIFIED" && r.verifiedStatus !== "VERIFIED") { kept.push(r.id); continue; }
+          if (cur) replaced++; else added++;
+          map.set(r.id, r);
+        }
         userState.flangeMaster = Array.from(map.values());
-        renderFlangeMasterTable(); renderRecipeUI();
-        setStatus(`規格マスターへ ${imp.length} 件取込完了。`);
+        renderFlangeMasterTable(); renderRecipeUI(); markCadDirty();
+        const summary = `規格マスター取込: 追加 ${added} 件 / 置換 ${replaced} 件` +
+          (kept.length > 0 ? ` / 検証済み既存を維持 ${kept.length} 件` : "") +
+          (errors.length > 0 ? ` / 不正で除外 ${errors.length} 件` : "");
+        addCadLog(summary);
+        errors.forEach((e) => addCadLog(`  [除外] ${e}`));
+        kept.forEach((id) => addCadLog(`  [維持] ${id}: 取込データが未検証(出典なし)のため、検証済みの既存レコードを維持`));
+        setStatus(summary);
+        if (errors.length > 0 || kept.length > 0) {
+          alert(`${summary}\n\n` +
+            (errors.length > 0 ? `【不正のため除外】\n・${errors.slice(0, 15).join("\n・")}${errors.length > 15 ? `\n…ほか ${errors.length - 15} 件（ログ参照）` : ""}\n\n` : "") +
+            (kept.length > 0 ? `【検証済みの既存レコードを維持】\n・${kept.slice(0, 15).join("\n・")}` : ""));
+        }
       } catch (err) { alert(`規格マスター読込エラー: ${err?.message || err}`); }
     });
 
@@ -2217,7 +2278,22 @@
           if (typeof pr !== "object" || !Array.isArray(pr.bodies) || !Array.isArray(pr.flanges)) {
             throw new Error("v8Recipe の形式が不正です（bodies / flanges 配列がありません）。");
           }
-          userState.v8Recipe = pr;
+          // 別のDXFで保存したプロジェクトでないか確認する
+          const savedSha = obj.sourceFile?.sha256, curSha = parsedData?.sourceFile?.sha256;
+          if (savedSha && curSha && savedSha !== curSha &&
+              !confirm(`このプロジェクトは別のDXF（${obj.sourceFile?.name || "不明"}）で保存されたものです。現在のDXFとは図形ID（L#/N#）が対応しない可能性があります。読み込みますか？`)) {
+            return;
+          }
+          // AI回答と同じ正規化・型検証を通す（不正な値やHTML片をそのまま画面・3D生成へ流さない）
+          const norm = parseV8RecipeText(JSON.stringify({ ...pr, schema: "v8_recipe" }));
+          if (!norm.ok) throw new Error(norm.error);
+          const rec = norm.recipe;
+          const numSig = (sg) => (sg && typeof sg === "object" && ["cx", "cy", "w", "h"].every((k) => Number.isFinite(Number(sg[k])))
+            ? { kind: String(sg.kind || ""), cx: Number(sg.cx), cy: Number(sg.cy), w: Number(sg.w), h: Number(sg.h) } : null);
+          rec.bodies.forEach((b, i) => { const src = pr.bodies[i] || {}; b.enabled = src.enabled !== false; b.refSig = numSig(src.refSig); });
+          rec.flanges.forEach((fl, i) => { const src = pr.flanges[i] || {}; fl.enabled = src.enabled !== false; fl.refSig = numSig(src.refSig); });
+          rec.originSig = numSig(pr.originSig);
+          userState.v8Recipe = rec;
           const staleCnt = checkRecipeRefSigs();
           renderRecipeUI(); markCadDirty();
           if (staleCnt > 0) {

@@ -1,7 +1,9 @@
 // dxf_worker.js — V4準拠 DXF解析・独立グループコード走査・欠落照合 Web Worker
 // DXFデータはブラウザ内ローカルメモリのみで処理し、外部サーバーへ送信しない。
 
-const APP_VERSION = "V8.0.0";
+import { normalizeDxfText } from "./geometry_utils.js";
+
+const APP_VERSION = "V8.3.0";
 const DXF_PARSER_CDN = "https://esm.sh/dxf-parser@1.1.2";
 const DXF_PARSER_VERSION = "dxf-parser@1.1.2";
 
@@ -145,6 +147,51 @@ function decodeTextWithAudit(uint8, requestedEncoding) {
 }
 
 /**
+ * SPLINE の表示用折れ線（de Boor法）。評価できない場合はフィット点 → 制御点列で代用する。
+ * 表示専用であり、輪郭検出・3D化には使わない。
+ */
+function evalSplinePreview(ctrl, knots, weights, degree, fitPts) {
+  const n = ctrl.length;
+  const p = degree;
+  const valid = n >= 2 && p >= 1 && n > p && knots.length === n + p + 1 &&
+    knots.every((k) => Number.isFinite(k)) && ctrl.every((c) => Number.isFinite(c.x) && Number.isFinite(c.y));
+  if (!valid) {
+    if (fitPts.length >= 2) return fitPts;
+    return n >= 2 ? ctrl.map((c) => ({ x: c.x, y: c.y })) : [];
+  }
+  const w = weights.length === n ? weights : null;
+  const out = [];
+  const uMin = knots[p], uMax = knots[n];
+  const samples = Math.min(600, Math.max(24, (n - p) * 12));
+  for (let sIdx = 0; sIdx <= samples; sIdx++) {
+    const u = sIdx === samples ? uMax : uMin + ((uMax - uMin) * sIdx) / samples;
+    let k = p;
+    while (k < n - 1 && u >= knots[k + 1]) k++;
+    const d = [];
+    for (let j = 0; j <= p; j++) {
+      const c = ctrl[j + k - p];
+      const wt = w ? w[j + k - p] : 1;
+      d.push({ x: c.x * wt, y: c.y * wt, w: wt });
+    }
+    for (let r = 1; r <= p; r++) {
+      for (let j = p; j >= r; j--) {
+        const i0 = j + k - p;
+        const den = knots[i0 + p - r + 1] - knots[i0];
+        const a = den === 0 ? 0 : (u - knots[i0]) / den;
+        d[j] = {
+          x: (1 - a) * d[j - 1].x + a * d[j].x,
+          y: (1 - a) * d[j - 1].y + a * d[j].y,
+          w: (1 - a) * d[j - 1].w + a * d[j].w
+        };
+      }
+    }
+    const ww = d[p].w || 1;
+    out.push({ x: d[p].x / ww, y: d[p].y / ww });
+  }
+  return out;
+}
+
+/**
  * 独立した原始DXFグループコード走査器
  * 仕様書 Section 4, 5 に基づき、パーサーに依存せず全セクション・全エンティティを計数・記録する。
  */
@@ -188,6 +235,8 @@ function scanRawDxf(text) {
   // ENTITIES state
   let currentEnt = null;
   let activePolyline = null; // POLYLINE + VERTEX + SEQEND 集約用
+  let activePolylineGroups = null;
+  let activeBlockPolyline = null; // BLOCKS内の POLYLINE 集約用
 
   function commitLayerRec() {
     if (currentLayerRec && currentLayerRec.name) {
@@ -195,7 +244,10 @@ function scanRawDxf(text) {
         name: currentLayerRec.name,
         colorIndex: currentLayerRec.colorIndex ?? 7,
         linetype: currentLayerRec.linetype || "CONTINUOUS",
-        flags: currentLayerRec.flags ?? 0
+        flags: currentLayerRec.flags ?? 0,
+        // DXF仕様: 色番号が負 = レイヤーOFF / flags bit0(1) = フリーズ
+        isOff: (currentLayerRec.colorIndex ?? 7) < 0,
+        isFrozen: ((currentLayerRec.flags ?? 0) & 1) === 1
       };
     }
     currentLayerRec = null;
@@ -220,6 +272,34 @@ function scanRawDxf(text) {
       return null;
     };
 
+    // --- 押し出し方向 (210/220/230): OCS座標で定義される要素の鏡像対応 ---
+    // 法線 (0,0,-1) は AutoCAD の MIRROR 等で生じる。任意軸アルゴリズムにより WCS = (-x, y)。
+    // それ以外の傾いた法線は2D平面図として扱えないため警告のみ（座標は変換しない）。
+    const exN = { x: firstNum(210) ?? 0, y: firstNum(220) ?? 0, z: firstNum(230) ?? 1 };
+    const exLen = Math.hypot(exN.x, exN.y, exN.z) || 1;
+    const exFlat = Math.abs(exN.x / exLen) < 1e-6 && Math.abs(exN.y / exLen) < 1e-6;
+    const flipX = exFlat && exN.z < 0;
+    const OCS_TYPES = ["CIRCLE", "ARC", "LWPOLYLINE", "POLYLINE", "TEXT", "ATTRIB", "ATTDEF", "INSERT"];
+    if (!exFlat && OCS_TYPES.includes(t)) {
+      ent.extrusionUnsupported = true;
+      issues.push({
+        code: "EXTRUSION_UNSUPPORTED",
+        severity: "warn",
+        message: `${t} (${ent.entityId}) は押し出し方向 (${exN.x}, ${exN.y}, ${exN.z}) が XY平面に垂直ではありません。2D位置が実際と異なる可能性があります。`,
+        entityId: ent.entityId
+      });
+    }
+    if (flipX && OCS_TYPES.includes(t)) ent.mirroredByExtrusion = true;
+    const fx = (x) => (flipX && x !== null ? -x : x);
+
+    if (t === "POLYLINE") {
+      // 頂点は VERTEX から集約済み（ここでは鏡像のみ適用）
+      if (flipX && ent.geometry?.vertices) {
+        ent.geometry.vertices = ent.geometry.vertices.map((v) => ({ ...v, x: -v.x, bulge: -(v.bulge || 0) }));
+      }
+      return;
+    }
+
     if (t === "LINE") {
       const x1 = firstNum(10), y1 = firstNum(20), z1 = firstNum(30) ?? 0;
       const x2 = firstNum(11), y2 = firstNum(21), z2 = firstNum(31) ?? 0;
@@ -230,7 +310,7 @@ function scanRawDxf(text) {
         ent.parseStatus = "failed";
       }
     } else if (t === "CIRCLE") {
-      const cx = firstNum(10), cy = firstNum(20), cz = firstNum(30) ?? 0;
+      const cx = fx(firstNum(10)), cy = firstNum(20), cz = firstNum(30) ?? 0;
       const r = firstNum(40);
       if (cx !== null && cy !== null && r !== null && r > 0) {
         ent.geometry = { center: { x: cx, y: cy, z: cz }, radius: r };
@@ -239,9 +319,15 @@ function scanRawDxf(text) {
         ent.parseStatus = "failed";
       }
     } else if (t === "ARC") {
-      const cx = firstNum(10), cy = firstNum(20), cz = firstNum(30) ?? 0;
+      const cx = fx(firstNum(10)), cy = firstNum(20), cz = firstNum(30) ?? 0;
       const r = firstNum(40);
-      const a1 = firstNum(50), a2 = firstNum(51);
+      let a1 = firstNum(50), a2 = firstNum(51);
+      if (flipX && a1 !== null && a2 !== null) {
+        // 鏡像: 角度θ → 180-θ、回転方向が反転するため始点・終点を入れ替える
+        const m1 = (((180 - a2) % 360) + 360) % 360;
+        const m2 = (((180 - a1) % 360) + 360) % 360;
+        a1 = m1; a2 = m2;
+      }
       if (cx !== null && cy !== null && r !== null && r > 0 && a1 !== null && a2 !== null) {
         ent.geometry = {
           center: { x: cx, y: cy, z: cz },
@@ -269,6 +355,7 @@ function scanRawDxf(text) {
         }
       }
       if (curV) verts.push(curV);
+      if (flipX) for (const v of verts) { v.x = -v.x; v.bulge = -(v.bulge || 0); }
       if (verts.length >= 2) {
         ent.geometry = { vertices: verts, closed: (flags & 1) === 1 };
         ent.parseStatus = "parsed";
@@ -276,11 +363,12 @@ function scanRawDxf(text) {
         ent.parseStatus = "failed";
       }
     } else if (t === "TEXT" || t === "ATTRIB" || t === "ATTDEF") {
-      const x = firstNum(10), y = firstNum(20);
+      const x = fx(firstNum(10)), y = firstNum(20);
       const h = firstNum(40) ?? 2.5;
       const rot = firstNum(50) ?? 0;
       const str = firstStr(1) ?? "";
-      ent.text = { value: str, height: h, rotationDeg: rot, semanticMapping: "未確定" };
+      // value は制御コード（%%c 等）を変換した表示・AI送信用の文字列。rawValue にDXF原文を保持する。
+      ent.text = { value: normalizeDxfText(str, false), rawValue: str, height: h, rotationDeg: rot, semanticMapping: "未確定" };
       if (x !== null && y !== null) {
         ent.geometry = { position: { x, y } };
         ent.parseStatus = "parsed";
@@ -295,7 +383,7 @@ function scanRawDxf(text) {
       for (const g of groups) {
         if (g.code === 3 || g.code === 1) str += g.value;
       }
-      ent.text = { value: str, height: h, rotationDeg: rot, semanticMapping: "未確定" };
+      ent.text = { value: normalizeDxfText(str, true), rawValue: str, height: h, rotationDeg: rot, semanticMapping: "未確定" };
       if (x !== null && y !== null) {
         ent.geometry = { position: { x, y } };
         ent.parseStatus = "parsed";
@@ -327,10 +415,19 @@ function scanRawDxf(text) {
       ent.parseStatus = "partial";
     } else if (t === "INSERT") {
       const blockName = firstStr(2) || "";
-      const x = firstNum(10) ?? 0, y = firstNum(20) ?? 0, z = firstNum(30) ?? 0;
-      const sx = firstNum(41) ?? 1, sy = firstNum(42) ?? 1, sz = firstNum(43) ?? 1;
-      const rot = firstNum(50) ?? 0;
-      ent.insertInfo = { blockName, position: { x, y, z }, scale: { x: sx, y: sy, z: sz }, rotationDeg: rot };
+      let x = firstNum(10) ?? 0;
+      const y = firstNum(20) ?? 0, z = firstNum(30) ?? 0;
+      let sx = firstNum(41) ?? 1;
+      const sy = firstNum(42) ?? 1, sz = firstNum(43) ?? 1;
+      let rot = firstNum(50) ?? 0;
+      if (flipX) { x = -x; sx = -sx; rot = -rot; } // M·R(θ)·S = R(-θ)·(M·S)
+      const cols = Math.max(1, Math.round(firstNum(70) ?? 1));
+      const rows = Math.max(1, Math.round(firstNum(71) ?? 1));
+      const colSpacing = firstNum(44) ?? 0, rowSpacing = firstNum(45) ?? 0;
+      ent.insertInfo = {
+        blockName, position: { x, y, z }, scale: { x: sx, y: sy, z: sz }, rotationDeg: rot,
+        array: (cols > 1 || rows > 1) ? { cols, rows, colSpacing: flipX ? -colSpacing : colSpacing, rowSpacing } : null
+      };
       ent.geometry = { position: { x, y, z } };
       ent.parseStatus = "partial";
     } else if (t === "ELLIPSE") {
@@ -347,23 +444,48 @@ function scanRawDxf(text) {
           startParam: pStart,
           endParam: pEnd
         };
+        // 表示用の折れ線近似（輪郭検出・3D化には使わない）
+        const eRatio = firstNum(230) !== null && firstNum(230) < 0 ? -ratio : ratio; // 法線が-Zなら副軸が反転
+        let pe = pEnd;
+        if (pe <= pStart) pe += Math.PI * 2;
+        const nSeg = Math.max(12, Math.ceil(((pe - pStart) / (Math.PI * 2)) * 72));
+        const pv = [];
+        for (let k = 0; k <= nSeg; k++) {
+          const tt = pStart + ((pe - pStart) * k) / nSeg;
+          pv.push({
+            x: cx + mx * Math.cos(tt) - my * eRatio * Math.sin(tt),
+            y: cy + my * Math.cos(tt) + mx * eRatio * Math.sin(tt)
+          });
+        }
+        ent.geometry.previewPath = pv;
         ent.parseStatus = "partial";
       } else {
         ent.parseStatus = "unsupported";
       }
     } else if (t === "SPLINE") {
-      const ctrlPts = [];
-      let curP = null;
+      const ctrlPts = [], fitPts = [], knots = [], weights = [];
+      let curP = null, curF = null;
       for (const g of groups) {
         if (g.code === 10) {
           if (curP) ctrlPts.push(curP);
           curP = { x: parseFloat(g.value), y: 0 };
         } else if (g.code === 20 && curP) {
           curP.y = parseFloat(g.value);
+        } else if (g.code === 11) {
+          if (curF) fitPts.push(curF);
+          curF = { x: parseFloat(g.value), y: 0 };
+        } else if (g.code === 21 && curF) {
+          curF.y = parseFloat(g.value);
+        } else if (g.code === 40) {
+          knots.push(parseFloat(g.value));
+        } else if (g.code === 41) {
+          weights.push(parseFloat(g.value));
         }
       }
       if (curP) ctrlPts.push(curP);
-      ent.geometry = { controlPoints: ctrlPts };
+      if (curF) fitPts.push(curF);
+      const degree = Math.round(firstNum(71) ?? 3);
+      ent.geometry = { controlPoints: ctrlPts, previewPath: evalSplinePreview(ctrlPts, knots, weights, degree, fitPts) };
       ent.parseStatus = "partial";
     } else if (t === "POINT") {
       const x = firstNum(10), y = firstNum(20);
@@ -392,6 +514,7 @@ function scanRawDxf(text) {
       currentEnt.geometry = { vertices: [], closed: (flags & 1) === 1, is3D: (flags & 8) === 8 };
       currentEnt.parseStatus = "parsed";
       activePolyline = currentEnt;
+      activePolylineGroups = currentEnt.rawGroups.slice();
       rawEntities.push(currentEnt);
     } else if (t === "VERTEX") {
       if (activePolyline) {
@@ -414,8 +537,15 @@ function scanRawDxf(text) {
         });
       }
     } else if (t === "SEQEND") {
+      if (activePolyline) {
+        const keep = activePolyline.rawGroups;
+        activePolyline.rawGroups = activePolylineGroups || keep;
+        finalizeEntityGeometry(activePolyline); // 鏡像(押し出し方向)の適用
+        activePolyline.rawGroups = keep;
+      }
       activePolyline = null;
     } else {
+      activePolyline = null; // SEQENDの無いPOLYLINEへ後続要素の頂点が混ざらないようにする
       finalizeEntityGeometry(currentEnt);
       rawEntities.push(currentEnt);
     }
@@ -435,14 +565,40 @@ function scanRawDxf(text) {
 
   function commitBlockEnt() {
     if (currentBlock && currentBlockEnt) {
+      const bt = currentBlockEnt.rawType;
       currentBlock.entityCount++;
-      currentBlock.entityTypes[currentBlockEnt.rawType] =
-        (currentBlock.entityTypes[currentBlockEnt.rawType] || 0) + 1;
-      if (currentBlockEnt.rawType === "INSERT") {
+      currentBlock.entityTypes[bt] = (currentBlock.entityTypes[bt] || 0) + 1;
+      if (bt === "INSERT") {
         currentBlock.hasNestedInsert = true;
       }
-      finalizeEntityGeometry(currentBlockEnt);
-      currentBlock.entities.push(currentBlockEnt);
+      if (bt === "POLYLINE") {
+        // ENTITIESセクションと同じく、後続の VERTEX を親 POLYLINE へ集約する
+        let flags = 0;
+        for (const g of currentBlockEnt.rawGroups) {
+          if (g.code === 70) flags = parseInt(g.value, 10) || 0;
+        }
+        currentBlockEnt.geometry = { vertices: [], closed: (flags & 1) === 1, is3D: (flags & 8) === 8 };
+        currentBlockEnt.parseStatus = "parsed";
+        activeBlockPolyline = currentBlockEnt;
+        currentBlock.entities.push(currentBlockEnt);
+      } else if (bt === "VERTEX") {
+        if (activeBlockPolyline) {
+          let vx = null, vy = null, bulge = 0;
+          for (const g of currentBlockEnt.rawGroups) {
+            if (g.code === 10) vx = parseFloat(g.value);
+            else if (g.code === 20) vy = parseFloat(g.value);
+            else if (g.code === 42) bulge = parseFloat(g.value) || 0;
+          }
+          if (vx !== null && vy !== null) activeBlockPolyline.geometry.vertices.push({ x: vx, y: vy, bulge });
+        }
+      } else if (bt === "SEQEND") {
+        if (activeBlockPolyline) finalizeEntityGeometry(activeBlockPolyline);
+        activeBlockPolyline = null;
+      } else {
+        activeBlockPolyline = null;
+        finalizeEntityGeometry(currentBlockEnt);
+        currentBlock.entities.push(currentBlockEnt);
+      }
     }
     currentBlockEnt = null;
   }
@@ -568,6 +724,7 @@ function scanRawDxf(text) {
         };
       } else if (code === 0 && valTrim === "ENDBLK") {
         commitBlockEnt();
+        activeBlockPolyline = null;
         if (currentBlock && currentBlock.name) {
           blocks[currentBlock.name] = currentBlock;
         }
@@ -632,6 +789,7 @@ function scanRawDxf(text) {
         } else if (code === 8) currentEnt.layer = valTrim;
         else if (code === 62) currentEnt.colorIndex = parseInt(valTrim, 10);
         else if (code === 6) currentEnt.linetype = valTrim;
+        else if (code === 67 && parseInt(valTrim, 10) === 1) currentEnt.inPaperSpace = true;
         currentEnt.rawGroups.push({ code, value: valStr });
       }
     }
@@ -680,11 +838,148 @@ function transformPoint2D(pt, basePt, scale, rotDeg, insPos) {
   };
 }
 
-function expandInsertEntities(rawEntities, blocks, issues) {
+function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
   const expanded = [];
   const MAX_DEPTH = 8;
+  const unsupportedAgg = new Map(); // `${block}|${type}` -> count（1件ずつ課題を出すと台帳が埋まるため集計）
 
-  function walkInsert(insEnt, parentPath, depth) {
+  const isByBlockColor = (c) => c === 0;
+  const isByBlockLt = (lt) => String(lt || "").toUpperCase() === "BYBLOCK";
+
+  /**
+   * ブロック定義の子要素を、配置情報 info（位置・縮尺・回転）で変換して expanded へ追加する。
+   * owner: 展開元の要素（INSERT または DIMENSION）。extra: 追加で付与するプロパティ。
+   */
+  function emitBlockChildren(blk, info, owner, parentPath, depth, extra) {
+    const nonUniform = Math.abs(Math.abs(info.scale.x) - Math.abs(info.scale.y)) > 1e-6;
+    const det = info.scale.x * info.scale.y;
+    const reflected = det < 0; // 片軸のみ反転（鏡像）。両軸反転は180°回転と同じで鏡像ではない
+    const nextPath = [...parentPath, `${info.blockName}(${owner.entityId})`];
+    const tp = (pt) => transformPoint2D(pt, blk.basePoint, info.scale, info.rotationDeg, info.position);
+    const noteTxt = `${owner.rawType}展開(pos=${info.position.x.toFixed(2)},${info.position.y.toFixed(2)}, rot=${info.rotationDeg}, scale=${info.scale.x},${info.scale.y})`;
+
+    let childIdx = 0;
+    for (const child of blk.entities) {
+      childIdx++;
+      const cid = `${owner.entityId}::${child.entityId}_${childIdx}${info.arrayTag || ""}`;
+      const base = {
+        ...child,
+        entityId: cid,
+        layer: child.layer === "0" ? owner.layer : child.layer,
+        // BYBLOCK は配置元(INSERT)の色・線種を継承する
+        colorIndex: isByBlockColor(child.colorIndex) ? (owner.colorIndex ?? null) : child.colorIndex,
+        linetype: isByBlockLt(child.linetype) ? (owner.linetype ?? null) : child.linetype,
+        blockPath: nextPath,
+        transformNote: noteTxt,
+        ...extra
+      };
+
+      if (child.rawType === "INSERT") {
+        if (!child.insertInfo) continue;
+        if (nonUniform) {
+          issues.push({
+            code: "INSERT_NESTED_NONUNIFORM",
+            severity: "warn",
+            message: `入れ子INSERT (${cid}) は非一様縮尺を含むため自動展開を保留しました。`,
+            entityId: owner.entityId
+          });
+          continue;
+        }
+        const subPos = tp(child.insertInfo.position);
+        const subIns = {
+          ...base,
+          insertInfo: {
+            blockName: child.insertInfo.blockName,
+            position: { x: subPos.x, y: subPos.y, z: 0 },
+            scale: {
+              x: info.scale.x * child.insertInfo.scale.x,
+              y: info.scale.y * child.insertInfo.scale.y,
+              z: info.scale.z * child.insertInfo.scale.z
+            },
+            rotationDeg: reflected
+              ? info.rotationDeg - child.insertInfo.rotationDeg
+              : info.rotationDeg + child.insertInfo.rotationDeg,
+            array: child.insertInfo.array || null
+          }
+        };
+        walkInsert(subIns, nextPath, depth + 1, extra);
+      } else if (child.rawType === "LINE" && child.geometry?.start && child.geometry?.end) {
+        expanded.push({
+          ...base,
+          geometry: { start: tp(child.geometry.start), end: tp(child.geometry.end) },
+          parseStatus: "parsed"
+        });
+      } else if ((child.rawType === "CIRCLE" || child.rawType === "ARC") && child.geometry?.center) {
+        if (nonUniform) {
+          issues.push({
+            code: "INSERT_ARC_NONUNIFORM",
+            severity: "warn",
+            message: `ブロック '${info.blockName}' 内の ${child.rawType} (${cid}) は非一様縮尺（楕円化）のため展開未対応です。`,
+            entityId: owner.entityId
+          });
+          continue;
+        }
+        const nc = tp(child.geometry.center);
+        const nr = child.geometry.radius * Math.abs(info.scale.x);
+        let g;
+        if (child.rawType === "CIRCLE") {
+          g = { center: nc, radius: nr };
+        } else {
+          // 角度θの点は縮尺(符号付き)→回転で atan2(sy·sinθ, sx·cosθ) + rot へ移る。鏡像時は回転方向が反転する。
+          const mapAng = (deg) => {
+            const r = (deg * Math.PI) / 180;
+            const a = (Math.atan2(Math.sign(info.scale.y) * Math.sin(r), Math.sign(info.scale.x) * Math.cos(r)) * 180) / Math.PI;
+            return (((a + info.rotationDeg) % 360) + 360) % 360;
+          };
+          const sA = mapAng(child.geometry.startAngleDeg), eA = mapAng(child.geometry.endAngleDeg);
+          g = { center: nc, radius: nr, startAngleDeg: reflected ? eA : sA, endAngleDeg: reflected ? sA : eA };
+        }
+        expanded.push({ ...base, geometry: g, parseStatus: "parsed" });
+      } else if ((child.rawType === "LWPOLYLINE" || child.rawType === "POLYLINE") && child.geometry?.vertices?.length >= 2) {
+        const hasBulge = child.geometry.vertices.some((v) => Math.abs(v.bulge || 0) > 1e-12);
+        if (nonUniform && hasBulge) {
+          issues.push({
+            code: "INSERT_ARC_NONUNIFORM",
+            severity: "warn",
+            message: `ブロック '${info.blockName}' 内の円弧付き ${child.rawType} (${cid}) は非一様縮尺のため展開未対応です。`,
+            entityId: owner.entityId
+          });
+          continue;
+        }
+        expanded.push({
+          ...base,
+          geometry: {
+            closed: child.geometry.closed,
+            vertices: child.geometry.vertices.map((v) => {
+              const tv = tp(v);
+              return { x: tv.x, y: tv.y, bulge: reflected ? -(v.bulge || 0) : (v.bulge || 0) };
+            })
+          },
+          parseStatus: "parsed"
+        });
+      } else if ((child.rawType === "TEXT" || child.rawType === "MTEXT") && child.geometry?.position && child.text) {
+        expanded.push({
+          ...base,
+          geometry: { position: tp(child.geometry.position) },
+          text: {
+            ...child.text,
+            height: (child.text.height || 2.5) * Math.abs(info.scale.y),
+            rotationDeg: (child.text.rotationDeg || 0) + info.rotationDeg
+          },
+          parseStatus: "parsed"
+        });
+      } else if (child.rawType === "POINT" && child.geometry?.position) {
+        expanded.push({ ...base, geometry: { position: tp(child.geometry.position) }, parseStatus: "parsed" });
+      } else if (child.rawType === "ATTDEF") {
+        // 属性定義（実際の値は INSERT に続く ATTRIB 側にある）は展開しない
+      } else {
+        const key = `${info.blockName}|${child.rawType}`;
+        unsupportedAgg.set(key, (unsupportedAgg.get(key) || 0) + 1);
+      }
+    }
+  }
+
+  function walkInsert(insEnt, parentPath, depth, extra = {}) {
     const info = insEnt.insertInfo;
     if (!info || !info.blockName) {
       issues.push({
@@ -715,117 +1010,101 @@ function expandInsertEntities(rawEntities, blocks, issues) {
       return;
     }
 
-    const nonUniform = Math.abs(Math.abs(info.scale.x) - Math.abs(info.scale.y)) > 1e-6;
-    const mirrored = info.scale.x < 0 || info.scale.y < 0;
-    const nextPath = [...parentPath, `${info.blockName}(${insEnt.entityId})`];
-
-    let childIdx = 0;
-    for (const child of blk.entities) {
-      childIdx++;
-      const cid = `${insEnt.entityId}::${child.entityId}_${childIdx}`;
-      const childLayer = child.layer === "0" ? insEnt.layer : child.layer;
-
-      if (child.rawType === "INSERT") {
-        // 入れ子INSERTは非一様スケールや反転がある場合は未対応として明示
-        if (nonUniform || mirrored) {
-          issues.push({
-            code: "INSERT_NESTED_NONUNIFORM",
-            severity: "warn",
-            message: `入れ子INSERT (${cid}) は非一様縮尺または反転を含むため自動展開を保留しました。`,
-            entityId: insEnt.entityId
-          });
-          continue;
-        }
-        const subPos = transformPoint2D(child.insertInfo.position, blk.basePoint, info.scale, info.rotationDeg, info.position);
-        const subIns = {
-          ...child,
-          entityId: cid,
-          layer: childLayer,
-          insertInfo: {
-            blockName: child.insertInfo.blockName,
-            position: { x: subPos.x, y: subPos.y, z: 0 },
-            scale: {
-              x: info.scale.x * child.insertInfo.scale.x,
-              y: info.scale.y * child.insertInfo.scale.y,
-              z: info.scale.z * child.insertInfo.scale.z
-            },
-            rotationDeg: info.rotationDeg + child.insertInfo.rotationDeg
+    // 配列配置 (MINSERT: 70=列数, 71=行数, 44=列間隔, 45=行間隔)
+    const arr = info.array;
+    const cols = arr ? Math.min(arr.cols, 200) : 1;
+    const rows = arr ? Math.min(arr.rows, 200) : 1;
+    const rad = (info.rotationDeg * Math.PI) / 180;
+    for (let ci = 0; ci < cols; ci++) {
+      for (let ri = 0; ri < rows; ri++) {
+        const dx = arr ? ci * arr.colSpacing : 0;
+        const dy = arr ? ri * arr.rowSpacing : 0;
+        const cellInfo = {
+          ...info,
+          array: null,
+          arrayTag: arr ? `@c${ci}r${ri}` : "",
+          position: {
+            x: info.position.x + dx * Math.cos(rad) - dy * Math.sin(rad),
+            y: info.position.y + dx * Math.sin(rad) + dy * Math.cos(rad),
+            z: info.position.z || 0
           }
         };
-        walkInsert(subIns, nextPath, depth + 1);
-      } else if (child.rawType === "LINE" && child.geometry?.start && child.geometry?.end) {
-        expanded.push({
-          ...child,
-          entityId: cid,
-          layer: childLayer,
-          blockPath: nextPath,
-          transformNote: `INSERT展開(pos=${info.position.x.toFixed(2)},${info.position.y.toFixed(2)}, rot=${info.rotationDeg}, scale=${info.scale.x},${info.scale.y})`,
-          geometry: {
-            start: transformPoint2D(child.geometry.start, blk.basePoint, info.scale, info.rotationDeg, info.position),
-            end: transformPoint2D(child.geometry.end, blk.basePoint, info.scale, info.rotationDeg, info.position)
-          },
-          parseStatus: "parsed"
-        });
-      } else if ((child.rawType === "CIRCLE" || child.rawType === "ARC") && child.geometry?.center) {
-        if (nonUniform || mirrored) {
-          issues.push({
-            code: "INSERT_ARC_NONUNIFORM",
-            severity: "warn",
-            message: `ブロック '${info.blockName}' 内の ${child.rawType} (${cid}) は非一様縮尺または反転のため展開未対応です。`,
-            entityId: insEnt.entityId
-          });
-          continue;
-        }
-        const nc = transformPoint2D(child.geometry.center, blk.basePoint, info.scale, info.rotationDeg, info.position);
-        const nr = child.geometry.radius * Math.abs(info.scale.x);
-        const g = child.rawType === "CIRCLE"
-          ? { center: nc, radius: nr }
-          : {
-              center: nc,
-              radius: nr,
-              startAngleDeg: (child.geometry.startAngleDeg + info.rotationDeg + 360) % 360,
-              endAngleDeg: (child.geometry.endAngleDeg + info.rotationDeg + 360) % 360
-            };
-        expanded.push({
-          ...child,
-          entityId: cid,
-          layer: childLayer,
-          blockPath: nextPath,
-          transformNote: `INSERT展開(rot=${info.rotationDeg}, scale=${info.scale.x})`,
-          geometry: g,
-          parseStatus: "parsed"
-        });
-      } else if ((child.rawType === "LWPOLYLINE" || child.rawType === "POLYLINE") && child.geometry?.vertices) {
-        expanded.push({
-          ...child,
-          entityId: cid,
-          layer: childLayer,
-          blockPath: nextPath,
-          transformNote: `INSERT展開(rot=${info.rotationDeg}, scale=${info.scale.x},${info.scale.y})`,
-          geometry: {
-            closed: child.geometry.closed,
-            vertices: child.geometry.vertices.map((v) => {
-              const tv = transformPoint2D(v, blk.basePoint, info.scale, info.rotationDeg, info.position);
-              return { x: tv.x, y: tv.y, bulge: mirrored ? -(v.bulge || 0) : (v.bulge || 0) };
-            })
-          },
-          parseStatus: "parsed"
-        });
-      } else {
-        issues.push({
-          code: "INSERT_CHILD_UNSUPPORTED",
-          severity: "info",
-          message: `ブロック '${info.blockName}' 内の ${child.rawType} はPhase 1展開対象外です。`,
-          entityId: insEnt.entityId
-        });
+        emitBlockChildren(blk, cellInfo, insEnt, parentPath, depth, extra);
       }
     }
   }
 
+  const fmtMeas = (v) => String(Number(v.toFixed(4)));
+  const dimTxtH = parseFloat(headerVars["$DIMTXT"]?.[40]);
+  const dimScale = parseFloat(headerVars["$DIMSCALE"]?.[40]);
+  const dimTextHeight = (Number.isFinite(dimTxtH) && dimTxtH > 0 ? dimTxtH : 2.5) * (Number.isFinite(dimScale) && dimScale > 0 ? dimScale : 1);
+
   for (const ent of rawEntities) {
     if (ent.rawType === "INSERT") {
       walkInsert(ent, [], 1);
+    } else if (ent.rawType === "DIMENSION") {
+      // 寸法の見た目（寸法線・矢印・寸法文字）は無名ブロック (*D#) に入っている。
+      // ブロックはWCS座標で定義されているため恒等変換で展開する。fromDimension を付け、輪郭検出には使わない。
+      const dim = ent.dimension || {};
+      const blk = dim.blockName ? blocks[dim.blockName] : null;
+      const before = expanded.length;
+      if (blk) {
+        emitBlockChildren(
+          blk,
+          { blockName: dim.blockName, position: { x: blk.basePoint.x, y: blk.basePoint.y, z: 0 }, scale: { x: 1, y: 1, z: 1 }, rotationDeg: 0 },
+          ent, [], 1, { fromDimension: true }
+        );
+      }
+      const gotText = expanded.slice(before).some((x) => (x.rawType === "TEXT" || x.rawType === "MTEXT") && String(x.text?.value || "").trim() !== "");
+      if (!gotText) {
+        // ブロックが無い／文字が無い場合は、上書き文字(1) または 実測値(42) を寸法文字位置へ出す
+        const ov = String(dim.overrideText || "").trim();
+        const meas = Number.isFinite(dim.actualMeasurement) ? fmtMeas(dim.actualMeasurement) : "";
+        let label = "";
+        if (ov && ov !== "<>") label = normalizeDxfText(ov.includes("<>") ? ov.replace(/<>/g, meas) : ov, true);
+        else label = meas;
+        const pos = ent.geometry?.textMidPoint || ent.geometry?.defPoint;
+        if (label && pos) {
+          expanded.push({
+            ...ent,
+            entityId: `${ent.entityId}::DIMTEXT`,
+            rawType: "TEXT",
+            derivedFrom: "DIMENSION",
+            fromDimension: true,
+            dimension: null,
+            geometry: { position: { x: pos.x, y: pos.y } },
+            text: { value: label, height: dimTextHeight, rotationDeg: 0, semanticMapping: "寸法値" },
+            parseStatus: "parsed"
+          });
+        } else {
+          issues.push({
+            code: "DIMENSION_NO_TEXT",
+            severity: "warn",
+            message: `DIMENSION (${ent.entityId}) の寸法値を取得できませんでした（ブロック・実測値(42)・上書き文字のいずれも無し）。この寸法は画面・AI用データに出ません。`,
+            entityId: ent.entityId
+          });
+        }
+      }
+    } else if (ent.rawType === "ATTRIB" && ent.geometry?.position && ent.text && String(ent.text.value || "").trim() !== "") {
+      // ブロック属性の値（ノズル番号タグ等）を通常の文字として扱えるようにする
+      expanded.push({
+        ...ent,
+        entityId: `${ent.entityId}::ATTR`,
+        rawType: "TEXT",
+        derivedFrom: "ATTRIB",
+        parseStatus: "parsed"
+      });
     }
+  }
+
+  for (const [key, cnt] of unsupportedAgg) {
+    const [bName, cType] = key.split("|");
+    issues.push({
+      code: "INSERT_CHILD_UNSUPPORTED",
+      severity: "warn",
+      message: `ブロック '${bName}' 内の ${cType} は展開未対応のため表示されません（延べ ${cnt} 件）。`,
+      entityId: null
+    });
   }
   return expanded;
 }
@@ -973,7 +1252,7 @@ self.onmessage = async (e) => {
       }
       // エンティティが使うレイヤーがTABLESに無い場合も補完登録
       if (!raw.layers[ent.layer]) {
-        raw.layers[ent.layer] = { name: ent.layer, colorIndex: 7, linetype: "CONTINUOUS", flags: 0, implicit: true };
+        raw.layers[ent.layer] = { name: ent.layer, colorIndex: 7, linetype: "CONTINUOUS", flags: 0, isOff: false, isFrozen: false, implicit: true };
       }
     }
 
@@ -997,8 +1276,33 @@ self.onmessage = async (e) => {
 
     // INSERT展開（検証付き）
     postProgress(90, "ブロック(INSERT)参照を検査・展開中...");
-    const expandedFromInserts = expandInsertEntities(raw.rawEntities, raw.blocks, allIssues);
-    const allEntities = [...raw.rawEntities, ...expandedFromInserts];
+    // ペーパー空間（レイアウト）の要素 (67=1) はモデル空間と座標系が別のため、表示・抽出対象から除外する
+    const modelEntities = raw.rawEntities.filter((en) => !en.inPaperSpace);
+    const paperSpaceCount = raw.rawEntities.length - modelEntities.length;
+    if (paperSpaceCount > 0) {
+      allIssues.push({
+        code: "PAPER_SPACE_EXCLUDED",
+        severity: "info",
+        message: `ペーパー空間（レイアウト）の要素 ${paperSpaceCount} 件は、モデル空間と座標系が異なるため表示・抽出対象から除外しました。`,
+        entityId: null
+      });
+    }
+    const expandedFromInserts = expandInsertEntities(modelEntities, raw.blocks, allIssues, raw.headerVars);
+    const allEntities = [...modelEntities, ...expandedFromInserts];
+
+    // 表示のみ（輪郭検出・3D化の対象外）となる要素種別を明示
+    const previewOnly = {};
+    for (const en of allEntities) {
+      if (en.rawType === "ELLIPSE" || en.rawType === "SPLINE") previewOnly[en.rawType] = (previewOnly[en.rawType] || 0) + 1;
+    }
+    for (const [pType, pCount] of Object.entries(previewOnly)) {
+      allIssues.push({
+        code: "PREVIEW_ONLY_ENTITY",
+        severity: "warn",
+        message: `${pType} が ${pCount} 件あります。2D画面とPNGには折れ線近似で表示しますが、輪郭(L#)検出・3D化の対象外です。`,
+        entityId: null
+      });
+    }
 
     // レイヤーごとの件数集計
     const layerStats = {};
@@ -1017,7 +1321,10 @@ self.onmessage = async (e) => {
     const linetypeStats = {};
     for (const ent of allEntities) {
       const lDef = raw.layers[ent.layer];
-      const effColor = ent.colorIndex !== null && ent.colorIndex !== undefined
+      // 62: 256=BYLAYER / 0=BYBLOCK（展開時に解決済み。残った場合はレイヤー色）→ レイヤー定義へ解決する
+      const ownColor = ent.colorIndex !== null && ent.colorIndex !== undefined && Number.isFinite(ent.colorIndex) &&
+        ent.colorIndex !== 256 && ent.colorIndex !== 0;
+      const effColor = ownColor
         ? Math.abs(ent.colorIndex)
         : (lDef ? Math.abs(lDef.colorIndex ?? 7) : 7);
       const cKey = String(effColor);
@@ -1025,7 +1332,10 @@ self.onmessage = async (e) => {
       colorStats[cKey].count++;
       ent.effectiveColor = effColor;
 
-      const effLt = (ent.linetype || (lDef ? lDef.linetype : null) || "CONTINUOUS").toUpperCase();
+      // 6: BYLAYER / BYBLOCK はレイヤー定義の線種へ解決する
+      const ownLt = String(ent.linetype || "").trim().toUpperCase();
+      const useOwnLt = ownLt !== "" && ownLt !== "BYLAYER" && ownLt !== "BYBLOCK";
+      const effLt = (useOwnLt ? ownLt : String((lDef ? lDef.linetype : null) || "CONTINUOUS")).toUpperCase();
       if (!linetypeStats[effLt]) linetypeStats[effLt] = { linetype: effLt, count: 0 };
       linetypeStats[effLt].count++;
       ent.effectiveLinetype = effLt;
@@ -1052,6 +1362,8 @@ self.onmessage = async (e) => {
         expandBBox(g.center.x + g.radius, g.center.y + g.radius);
       } else if (Array.isArray(g.vertices)) {
         for (const v of g.vertices) expandBBox(v.x, v.y);
+      } else if (Array.isArray(g.previewPath)) {
+        for (const v of g.previewPath) expandBBox(v.x, v.y);
       } else if (g.position) {
         expandBBox(g.position.x, g.position.y);
       }
