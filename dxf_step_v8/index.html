@@ -1,0 +1,2031 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DXF → 3D STEP [V8: AI全体3Dレシピ連携 ＋ クリップボード自動受信]</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: "Meiryo", "Yu Gothic UI", sans-serif;
+      background: #14171d; color: #e5e9f0; font-size: 12px;
+      display: grid; grid-template-rows: 48px 1fr 24px; height: 100vh; overflow: hidden;
+    }
+
+    /* Header */
+    header {
+      background: #1e232d; border-bottom: 1px solid #323948;
+      display: flex; align-items: center; gap: 8px; padding: 0 12px; overflow-x: auto;
+    }
+    header h1 { font-size: 14px; margin: 0; color: #7cc4fa; white-space: nowrap; }
+    .divider { width: 1px; height: 22px; background: #3b4252; flex-shrink: 0; }
+    #next-action-banner {
+      background: #172554; border: 1px solid #2563eb; color: #bfdbfe;
+      padding: 4px 10px; border-radius: 14px; font-size: 11px; font-weight: bold;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 520px;
+    }
+    #next-action-banner.ready {
+      background: #052e16; border-color: #22c55e; color: #86efac;
+    }
+    .header-right { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+
+    button, select, input[type="number"], input[type="text"], input[type="color"], textarea {
+      font-family: inherit; font-size: 12px; border-radius: 4px;
+    }
+    button {
+      padding: 5px 9px; border: 1px solid #454d5e; background: #2a303c; color: #e5e9f0;
+      cursor: pointer; white-space: nowrap;
+    }
+    button:hover:not(:disabled) { background: #374050; }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+    button.primary { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: bold; }
+    button.primary:hover:not(:disabled) { background: #1d4ed8; }
+    button.success { background: #15803d; border-color: #22c55e; color: #fff; font-weight: bold; }
+    button.success:hover:not(:disabled) { background: #166534; }
+    button.accent { background: #7c3aed; border-color: #8b5cf6; color: #fff; font-weight: bold; }
+    button.accent:hover:not(:disabled) { background: #6d28d9; }
+    button.warn-btn { background: #b45309; border-color: #f59e0b; color: #fff; font-weight: bold; }
+    button.danger { background: #b91c1c; border-color: #dc2626; color: #fff; }
+    button.active-mode { background: #0f766e; border-color: #14b8a6; color: #fff; font-weight: bold; }
+    button.mini-btn { padding: 3px 6px; font-size: 10px; }
+    button.big-btn { padding: 9px 12px; font-size: 13px; width: 100%; }
+
+    select, input[type="number"], input[type="text"], textarea {
+      background: #111419; border: 1px solid #3c4454; color: #e5e9f0; padding: 4px 6px; width: 100%;
+    }
+    .inline-input { width: auto !important; }
+
+    .badge-warn { background: #422006; color: #fbbf24; border: 1px solid #854d0e; padding: 1px 6px; border-radius: 3px; font-size: 10px; white-space: nowrap; }
+    .badge-ok { background: #052e16; color: #4ade80; border: 1px solid #166534; padding: 1px 6px; border-radius: 3px; font-size: 10px; white-space: nowrap; }
+    .badge-err { background: #450a0a; color: #f87171; border: 1px solid #991b1b; padding: 1px 6px; border-radius: 3px; font-size: 10px; white-space: nowrap; }
+    .badge-info { background: #172554; color: #93c5fd; border: 1px solid #1d4ed8; padding: 1px 6px; border-radius: 3px; font-size: 10px; white-space: nowrap; }
+    .badge-assumed { background: #451a03; color: #fdba74; border: 1px solid #ea580c; padding: 1px 6px; border-radius: 3px; font-size: 10px; white-space: nowrap; }
+
+    /* Main 2-column layout */
+    main {
+      display: grid; grid-template-columns: 465px 1fr;
+      height: 100%; overflow: hidden; position: relative;
+    }
+
+    /* Left Panel: Scrollable Cards + ALWAYS-PINNED Bottom Action Bar */
+    #left-panel {
+      background: #1a1e26; border-right: 1px solid #303746;
+      display: flex; flex-direction: column; height: 100%; overflow: hidden;
+    }
+    #left-scroll {
+      flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px;
+    }
+    #pinned-action-bar {
+      flex-shrink: 0; background: #131720; border-top: 2px solid #2563eb;
+      padding: 10px; display: flex; flex-direction: column; gap: 7px;
+      box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.45);
+    }
+
+    .card {
+      background: #212631; border: 1px solid #323a4a; border-radius: 6px; padding: 10px;
+    }
+    .card.highlight-card { border-color: #7c3aed; }
+    .card h3 {
+      margin: 0 0 8px 0; font-size: 12px; color: #93c5fd;
+      display: flex; justify-content: space-between; align-items: center; gap: 6px;
+    }
+    .sub-box {
+      background: #171b23; border: 1px solid #2d3444; border-radius: 5px;
+      padding: 8px; margin-bottom: 7px;
+    }
+    .sub-box h4 {
+      margin: 0 0 6px 0; font-size: 11px; color: #cbd5e1;
+      display: flex; justify-content: space-between; align-items: center; gap: 6px;
+    }
+
+    .row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 6px; }
+    .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-bottom: 6px; }
+    .field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #cbd5e1; min-width: 0; }
+    .note { font-size: 11px; color: #9ca3af; line-height: 1.45; }
+    .basis-line { font-size: 10px; color: #93c5fd; background: #141923; padding: 4px 6px; border-radius: 3px; border-left: 2px solid #3b82f6; margin-bottom: 6px; }
+    .swatch { width: 10px; height: 10px; border-radius: 2px; border: 1px solid #666; flex-shrink: 0; display: inline-block; }
+    .ellipsis { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+    .item-row {
+      background: #151922; border: 1px solid #2e3646; border-radius: 5px;
+      padding: 7px; margin-bottom: 6px; font-size: 11px;
+    }
+    .item-row.confirmed { border-left: 3px solid #22c55e; }
+    .item-row.assumed { border-left: 3px solid #f59e0b; }
+    .item-row.error { border-left: 3px solid #ef4444; }
+
+    #dims-readout-box {
+      background: #172033; border: 1px solid #2d4269; border-radius: 4px;
+      padding: 5px 8px; font-family: Consolas, Meiryo, sans-serif; font-size: 11px;
+      color: #dbeafe; display: none;
+    }
+
+    #copilotImgDropZone {
+      border: 2px dashed #475569; border-radius: 5px; padding: 8px;
+      text-align: center; background: #131720; cursor: pointer;
+    }
+    #copilotImgDropZone.dragover { border-color: #38bdf8; background: #172554; }
+    #copilotImgThumb { max-width: 100%; max-height: 100px; border: 1px solid #475569; border-radius: 3px; margin-top: 6px; display: none; }
+
+    /* Center Dual Viewport */
+    #center-pane { display: flex; flex-direction: column; overflow: hidden; background: #0f1116; }
+    #viewer-toolbar {
+      background: #1e232d; border-bottom: 1px solid #303746;
+      padding: 5px 8px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    }
+    #viewport-split {
+      flex: 1; display: grid; grid-template-columns: 1fr 1fr; overflow: hidden; position: relative;
+    }
+    #viewport-split.only-2d { grid-template-columns: 1fr 0px; }
+    #viewport-split.only-3d { grid-template-columns: 0px 1fr; }
+
+    #svg-container {
+      position: relative; overflow: hidden; cursor: grab; background: #0f1116;
+      border-right: 1px solid #303746;
+    }
+    #svg-container.light-bg { background: #f8fafc; }
+    #svg-container.mode-select { cursor: crosshair; }
+    #svg-container.dragging { cursor: grabbing; }
+    #dxf-svg { width: 100%; height: 100%; display: block; user-select: none; }
+
+    #balloonPopover {
+      position: absolute; top: 10px; right: 10px; width: 280px; max-width: calc(100% - 20px);
+      background: rgba(20, 24, 33, 0.96); border: 2px solid #38bdf8; border-radius: 6px;
+      padding: 9px; z-index: 20; display: none; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+    }
+    #balloonPopover.open { display: block; }
+    #balloonPopover h4 {
+      margin: 0 0 6px 0; font-size: 12px; color: #7cc4fa;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+
+    #three-container { position: relative; overflow: hidden; background: #23272e; }
+    #three-hud {
+      position: absolute; top: 8px; left: 8px; right: 8px;
+      display: flex; justify-content: space-between; align-items: center; pointer-events: none; z-index: 5; gap: 6px; flex-wrap: wrap;
+    }
+    .hud-pill {
+      background: rgba(15, 17, 22, 0.84); border: 1px solid #353b47;
+      padding: 4px 8px; border-radius: 4px; font-size: 11px; color: #e2e6ec; pointer-events: auto;
+      display: flex; align-items: center; gap: 6px;
+    }
+
+    #drop-overlay {
+      position: absolute; inset: 0; background: rgba(15, 23, 42, 0.92);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      color: #cbd5e1; pointer-events: none; z-index: 10; text-align: center; padding: 20px;
+    }
+    #drop-overlay.hidden { display: none; }
+    #progress-overlay {
+      position: absolute; inset: 0; background: rgba(15, 17, 22, 0.86);
+      display: none; flex-direction: column; align-items: center; justify-content: center;
+      z-index: 25; gap: 10px;
+    }
+    #progress-overlay.active { display: flex; }
+    .progress-bar-bg { width: 300px; height: 10px; background: #2d3340; border-radius: 5px; overflow: hidden; }
+    #progress-bar-fill { width: 0%; height: 100%; background: #3b82f6; transition: width 0.1s; }
+
+    #hud-coords {
+      position: absolute; bottom: 8px; left: 8px;
+      background: rgba(15, 17, 22, 0.85); color: #e2e6ec;
+      padding: 4px 8px; border-radius: 4px; font-family: Consolas, monospace; font-size: 11px;
+      pointer-events: none; border: 1px solid #353b47;
+    }
+
+    .dxf-ent { vector-effect: non-scaling-stroke; stroke-width: 1.1px; fill: none; cursor: pointer; }
+    .dxf-text { font-family: "Meiryo", sans-serif; user-select: none; }
+    .dxf-point { vector-effect: non-scaling-stroke; stroke-width: 1.3px; }
+    .auto-shape { vector-effect: non-scaling-stroke; cursor: pointer; }
+    .auto-shape:hover { stroke-width: 3.4px !important; }
+    .auto-badge { cursor: pointer; user-select: none; }
+
+    /* Admin Slide-Over Drawer */
+    #adminDrawer {
+      position: fixed; top: 48px; right: 0; bottom: 24px; width: 475px; max-width: 92vw;
+      background: #1b2029; border-left: 2px solid #3b82f6; z-index: 40;
+      display: none; flex-direction: column; box-shadow: -8px 0 24px rgba(0, 0, 0, 0.6);
+    }
+    #adminDrawer.open { display: flex; }
+    .drawer-head {
+      padding: 9px 12px; background: #141820; border-bottom: 1px solid #323a4a;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .drawer-tabs { display: flex; background: #111419; border-bottom: 1px solid #323a4a; }
+    .drawer-tab {
+      flex: 1; text-align: center; padding: 7px 4px; cursor: pointer; font-size: 11px;
+      color: #9ca3af; font-weight: bold; border-bottom: 2px solid transparent;
+    }
+    .drawer-tab.active { color: #7cc4fa; border-bottom-color: #3b82f6; background: #1b2029; }
+    .drawer-body { flex: 1; overflow-y: auto; padding: 10px; }
+    .drawer-pane { display: none; }
+    .drawer-pane.active { display: block; }
+
+    table.mini { width: 100%; border-collapse: collapse; font-size: 11px; }
+    table.mini th, table.mini td { border: 1px solid #333947; padding: 3px 5px; text-align: left; }
+    table.mini th { background: #141820; color: #9ca3af; }
+    .num { text-align: right; font-family: Consolas, monospace; }
+    .kv { display: grid; grid-template-columns: 98px 1fr; gap: 3px 6px; font-size: 11px; word-break: break-all; }
+    .kv .k { color: #9ca3af; }
+    pre.raw-box {
+      background: #0f1218; border: 1px solid #2e3440; padding: 6px;
+      font-family: Consolas, monospace; font-size: 11px; max-height: 240px;
+      overflow: auto; margin: 4px 0 0 0; color: #9cdcfe; white-space: pre-wrap;
+    }
+    .filter-item { display: flex; align-items: center; gap: 6px; padding: 3px 4px; border-bottom: 1px solid #2a303d; font-size: 11px; }
+
+    #imgCompareModal {
+      position: fixed; inset: 36px; background: rgba(15, 19, 27, 0.96);
+      border: 2px solid #3b82f6; border-radius: 8px; z-index: 60;
+      display: none; flex-direction: column; overflow: hidden;
+    }
+    #imgCompareModal.open { display: flex; }
+    #imgCompareBody { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 12px; background: #0b0e14; }
+    #imgCompareFull { max-width: 100%; max-height: 100%; object-fit: contain; }
+
+    footer {
+      background: #111419; border-top: 1px solid #303746;
+      padding: 0 12px; display: flex; align-items: center; justify-content: space-between;
+      font-size: 11px; color: #9ca3af;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header>
+    <h1>DXF → 3D STEP [V8 AI連携]</h1>
+    <div class="divider"></div>
+    <input type="file" id="fileInput" accept=".dxf,.txt" style="display:none" />
+    <input type="file" id="projectFileInput" accept=".json" style="display:none" />
+    <input type="file" id="copilotImgInput" accept="image/*" style="display:none" />
+    <input type="file" id="flangeCsvInput" accept=".csv,.json" style="display:none" />
+    <button id="btnOpenFile" class="primary">DXFを開く</button>
+
+    <div id="next-action-banner">Step 1: DXFを2D画面にドロップ → AI用プロンプトとID付PNGを作成します</div>
+
+    <div class="header-right">
+      <button id="btnClipWatchToggle" class="mini-btn" title="ローカルserver.py経由のクリップボード自動監視をON/OFF">監視: 確認中...</button>
+      <div class="divider"></div>
+      <button id="btnLayout2D" class="mini-btn">2Dのみ</button>
+      <button id="btnLayoutSplit" class="mini-btn active-mode">2D+3D</button>
+      <button id="btnLayout3D" class="mini-btn">3Dのみ</button>
+      <button id="btnToggleAdmin" class="mini-btn">詳細・管理</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- LEFT PANEL: 3 Compact Cards + ALWAYS-PINNED Bottom Action Bar -->
+    <section id="left-panel">
+      <div id="left-scroll">
+
+        <!-- STEP 1: DXF CLEANUP & SEND TO AI -->
+        <div class="card highlight-card">
+          <h3>
+            <span>1. DXF圧縮パック → AIへ渡す (Copilot / Claude)</span>
+            <span id="dxf-struct-badge" class="badge-warn">DXF未読込</span>
+          </h3>
+          <div id="dxf-struct-note" class="note" style="margin-bottom:7px;">
+            DXFを右の2D画面にドロップすると、図枠・破線を自動整理し、本体ループ(L#)・ノズル/マンホール(N#)・表(T#)を超軽量パック化します。
+          </div>
+
+          <div class="row">
+            <button id="btnCopyV8Prompt" class="accent" style="flex:1" disabled>① AI用プロンプトをコピー</button>
+          </div>
+          <div id="prompt-copy-status" class="note" style="margin-bottom:6px;"></div>
+
+          <div class="row" style="margin-bottom:4px;">
+            <select id="selPngScope" style="flex:1">
+              <option value="ALL">PNG範囲: 図面全体（表含む）</option>
+              <option value="VIEWPORT">PNG範囲: 今ズーム中の範囲だけ</option>
+            </select>
+            <button id="btnDownloadPng" class="primary mini-btn" disabled>② ID付PNG保存</button>
+            <button id="btnCopyPng" class="mini-btn" disabled title="CopilotへCtrl+Vで貼付">画像コピー</button>
+          </div>
+          <div class="note" style="font-size:10px;">※非表示レイヤー（図枠・表題欄・客先名）はプロンプトにもPNGにも含まれません。</div>
+        </div>
+
+        <!-- STEP 2: AUTO RECEIVE AI RECIPE (CLIPBOARD WATCHER + FALLBACK PASTE) -->
+        <div class="card">
+          <h3>
+            <span>2. AI回答を受信（コピーするだけで自動反映）</span>
+            <span id="clip-status-badge" class="badge-info">待機中</span>
+          </h3>
+          <div id="clip-watcher-note" class="basis-line">
+            ローカル server.py 接続確認中...
+          </div>
+          <div class="row" style="margin-bottom:5px;">
+            <label class="note" style="cursor:pointer;">
+              <input type="checkbox" id="chkAutoBuildOnReceive" checked />
+              AI回答を受信したら自動で3D生成する
+            </label>
+          </div>
+
+          <textarea id="txtAiReply" rows="3" placeholder="自動監視が動いている場合は貼り付け不要です（Copilot / Claude側で回答を「コピー」するだけ）。手動貼り付けも可。"></textarea>
+          <div class="row" style="margin-top:5px; margin-bottom:4px;">
+            <button id="btnParseManualReply" class="primary mini-btn" style="flex:1">貼り付けた回答を読み込む</button>
+            <button id="btnClearReply" class="mini-btn">消去</button>
+          </div>
+          <div id="ai-parse-status" class="note"></div>
+
+          <details style="margin-top:6px;">
+            <summary class="note" style="cursor:pointer; font-weight:bold; color:#cbd5e1;">Copilot出力PNGの参照D&amp;D枠（目視比較用・任意）</summary>
+            <div style="margin-top:6px;">
+              <div id="copilotImgDropZone">
+                <div id="copilotImgPrompt" class="note">Copilot出力PNGをここにドロップ（またはクリック）</div>
+                <img id="copilotImgThumb" alt="Copilot参照画像" />
+              </div>
+              <div id="copilotImgActions" class="row" style="margin-top:5px; margin-bottom:0; display:none;">
+                <button id="btnOpenImgCompare" class="primary mini-btn">拡大確認</button>
+                <button id="btnClearCopilotImg" class="danger mini-btn">消去</button>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- STEP 3: RECIPE REVIEW (CONFIRMED VS ASSUMED MODEL) -->
+        <div class="card">
+          <h3>
+            <span>3. 3D組み立てレシピ確認（確定 / 仮定モデル）</span>
+            <span id="recipe-status-badge" class="badge-warn">未受信</span>
+          </h3>
+
+          <div id="recipe-assumptions-box"></div>
+          <div id="recipe-unknowns-box"></div>
+
+          <div class="grid2">
+            <label class="field">図面単位
+              <select id="selUnit" disabled>
+                <option value="mm">mm</option>
+                <option value="cm">cm</option>
+                <option value="m">m</option>
+                <option value="inch">inch</option>
+              </select>
+            </label>
+            <label class="field">縮尺倍率 k
+              <input type="number" id="inpScale" step="any" placeholder="AIから自動設定" disabled />
+            </label>
+          </div>
+          <div id="scale-basis-box" class="basis-line" style="display:none;"></div>
+
+          <!-- Bodies List -->
+          <div class="sub-box">
+            <h4>
+              <span>本体・脚・溢れ槽・マンホール (<span id="body-count">0</span>)</span>
+              <button id="btnAddBodyManual" class="mini-btn" disabled>+ 2D選択図形を追加</button>
+            </h4>
+            <div id="recipe-bodies-list">
+              <div class="note">AIからレシピを受信すると、タンク本体・脚部・溢れ槽・マンホールが一覧表示されます。</div>
+            </div>
+          </div>
+
+          <!-- Strict Flanges List -->
+          <div class="sub-box" style="margin-bottom:0;">
+            <h4>
+              <span>フランジ（厳格規格マスター照合: <span id="flange-count">0</span>）</span>
+              <button id="btnBatchConfirmAssumed" class="mini-btn" disabled title="仮定モデル扱いの項目をすべて確定済に切替">仮定を一括確定</button>
+            </h4>
+            <div id="recipe-flanges-list">
+              <div class="note">AIが指定したフランジ規格タグをツール内のVERIFIEDマスターから厳格照合します。</div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- ALWAYS-PINNED BOTTOM ACTION BAR -->
+      <div id="pinned-action-bar">
+        <div id="dims-readout-box"></div>
+
+        <label class="row" style="margin:0; font-size:11px; color:#fdba74; cursor:pointer;">
+          <input type="checkbox" id="chkHighlightAssumed3D" checked />
+          <span>3D画面で「仮定モデル」パーツをオレンジ強調表示する</span>
+        </label>
+
+        <button id="btnBuild3D" class="primary big-btn" disabled>▶ 3Dモデルを生成 / 再生成 (WASM)</button>
+        <button id="btnAbortCad" class="danger" style="display:none; width:100%;">3D生成を中断</button>
+
+        <label class="row" style="margin:0; font-size:11px; color:#fde68a; cursor:pointer;">
+          <input type="checkbox" id="chkHumanApproved" disabled />
+          <span>確定寸法・仮定モデル・規格照合結果と3D形状を目視確認しました</span>
+        </label>
+
+        <div class="grid2" style="margin:0;">
+          <button id="btnSaveAssumedStep" class="warn-btn" disabled>確認/仮定 STEP保存</button>
+          <button id="btnSaveVerifiedStep" class="success" disabled>確定 STEP保存</button>
+        </div>
+        <div id="pinned-gate-note" class="note" style="font-size:10px;">DXFをドロップ → プロンプトコピー → AI回答をコピーするだけで3D生成されます。</div>
+      </div>
+    </section>
+
+    <!-- CENTER: DUAL 2D + 3D VIEWPORT -->
+    <section id="center-pane">
+      <div id="viewer-toolbar">
+        <button id="btnFitView" class="mini-btn">2D全体</button>
+        <button id="btnFit3D" class="mini-btn">3D全体</button>
+        <button id="btnToggleBg" class="mini-btn">2D背景</button>
+        <label class="note"><input type="checkbox" id="chkShowText" checked /> 文字</label>
+        <label class="note"><input type="checkbox" id="chkShowAutoOverlay" checked /> 色・ID</label>
+        <label class="note"><input type="checkbox" id="chkShowSmallLoops" /> 微小図形ID</label>
+        <label class="note"><input type="checkbox" id="chkSnap" checked /> スナップ</label>
+        <span id="mode-indicator" class="badge-info" style="margin-left:auto;">2D: バルーンクリックで詳細表示</span>
+      </div>
+
+      <div id="viewport-split">
+        <div id="svg-container">
+          <svg id="dxf-svg" xmlns="http://www.w3.org/2000/svg">
+            <g id="svg-viewport-root">
+              <g id="svg-entities-root"></g>
+              <g id="svg-loops-root"></g>
+              <g id="svg-overlay-root"></g>
+            </g>
+          </svg>
+
+          <div id="balloonPopover">
+            <h4>
+              <span id="popTitle">-</span>
+              <button id="btnClosePopover" class="mini-btn">×</button>
+            </h4>
+            <div id="popBody" class="note" style="margin-bottom:7px;"></div>
+            <div id="popActions" class="row" style="margin-bottom:0;"></div>
+          </div>
+
+          <div id="drop-overlay">
+            <div style="font-size:18px; font-weight:bold; margin-bottom:8px;">DXFファイルをここにドラッグ＆ドロップ</div>
+            <div>自動で図枠整理 → AI用超軽量パック ＆ ID付PNGを作成します。</div>
+            <div style="margin-top:10px; font-size:11px; color:#94a3b8;">
+              ローカル処理（DXF本体・非表示表題欄は外部送信されません）
+            </div>
+          </div>
+          <div id="hud-coords">図面: (-, -) | 実寸: 縮尺未確定</div>
+        </div>
+
+        <div id="three-container">
+          <div id="three-hud">
+            <div class="hud-pill">
+              3Dプレビュー (mm)
+              <span style="color:#4ade80">■確定</span>
+              <span style="color:#f59e0b">■仮定モデル</span>
+            </div>
+            <div class="hud-pill">
+              <label>不透明度:
+                <input type="range" id="opacitySlider" min="0.1" max="1" step="0.05" value="0.92" style="width:68px" />
+              </label>
+              <span id="opacityVal">92%</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="progress-overlay">
+          <div id="progress-text">処理中...</div>
+          <div class="progress-bar-bg"><div id="progress-bar-fill"></div></div>
+          <button id="btnAbortDxf" class="danger">中断</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- SLIDE-OVER ADMIN / DETAIL DRAWER -->
+  <aside id="adminDrawer">
+    <div class="drawer-head">
+      <strong>詳細・管理（監査 / フィルタ / 規格マスター / 検証・ログ）</strong>
+      <button id="btnCloseAdmin" class="mini-btn">閉じる ×</button>
+    </div>
+    <div class="drawer-tabs">
+      <div class="drawer-tab active" data-dpane="dp-audit">監査</div>
+      <div class="drawer-tab" data-dpane="dp-filters">フィルタ</div>
+      <div class="drawer-tab" data-dpane="dp-flange">規格マスター</div>
+      <div class="drawer-tab" data-dpane="dp-tools">検証・保存・ログ</div>
+    </div>
+    <div class="drawer-body">
+      <div id="dp-audit" class="drawer-pane active">
+        <div class="row">
+          <label>文字コード:
+            <select id="selEncoding" class="inline-input">
+              <option value="auto" selected>自動</option>
+              <option value="shift_jis">Shift_JIS</option>
+              <option value="utf-8">UTF-8</option>
+            </select>
+          </label>
+          <button id="btnReparse" class="mini-btn" disabled>再解析</button>
+          <button id="btnExpHtml" class="mini-btn" disabled>HTML報告</button>
+          <button id="btnExpJson" class="mini-btn" disabled>監査JSON</button>
+          <button id="btnExpCsv" class="mini-btn" disabled>要素CSV</button>
+        </div>
+        <div class="sub-box">
+          <h4>ファイル・欠落照合</h4>
+          <div id="audit-file-info" class="kv"><div class="k">状態</div><div>未読込</div></div>
+          <table class="mini" style="margin-top:6px;">
+            <thead><tr><th>種別</th><th class="num">原始</th><th class="num">Parser</th><th>判定</th></tr></thead>
+            <tbody id="audit-reconcile-body"><tr><td colspan="4">-</td></tr></tbody>
+          </table>
+        </div>
+        <div class="sub-box">
+          <h4>課題台帳 <span id="audit-issue-count" class="badge-ok">0件</span></h4>
+          <div id="audit-issues-list" style="max-height:180px; overflow-y:auto;"></div>
+        </div>
+      </div>
+
+      <div id="dp-filters" class="drawer-pane">
+        <div class="sub-box">
+          <h4>レイヤー <button id="btnLayersAllOn" class="mini-btn">全ON</button> <button id="btnLayersAllOff" class="mini-btn">全OFF</button></h4>
+          <div id="layers-list" style="max-height:145px; overflow-y:auto;"></div>
+        </div>
+        <div class="sub-box">
+          <h4>ACI色番号 <button id="btnColorsAllOn" class="mini-btn">全ON</button> <button id="btnColorsAllOff" class="mini-btn">全OFF</button></h4>
+          <div id="colors-list" style="max-height:125px; overflow-y:auto;"></div>
+        </div>
+        <div class="sub-box">
+          <h4>線種 <button id="btnLtAllOn" class="mini-btn">全ON</button> <button id="btnLtContinuousOnly" class="mini-btn">実線のみ</button></h4>
+          <div id="linetypes-list" style="max-height:115px; overflow-y:auto;"></div>
+        </div>
+        <div class="row">
+          <label><input type="checkbox" id="chkShowPoint" checked /> POINT表示</label>
+          <label>ε:<input type="number" id="inpAutoEps" class="inline-input" value="0.05" step="0.01" min="0" style="width:58px" /></label>
+          <button id="btnApplyFilterRedetect" class="primary mini-btn">この条件で再抽出</button>
+        </div>
+      </div>
+
+      <div id="dp-flange" class="drawer-pane">
+        <div class="sub-box">
+          <h4>JIS / JPI / ASME 規格マスター <span id="flange-master-count" class="badge-ok">0件</span></h4>
+          <div class="row">
+            <button id="btnImportFlangeMaster" class="primary mini-btn">CSV/JSON読込</button>
+            <button id="btnExportFlangeCsv" class="mini-btn">テンプレートCSV出力</button>
+          </div>
+          <div class="note" style="margin-bottom:6px;">※AIが指定した規格タグは必ずこのVERIFIEDマスターと厳格照合します（近似補完禁止）。</div>
+          <div style="max-height:360px; overflow:auto;">
+            <table class="mini">
+              <thead><tr><th>規格</th><th>Class</th><th>径</th><th>座面</th><th class="num">OD</th><th class="num">PCD</th><th class="num">穴</th><th>状態</th></tr></thead>
+              <tbody id="flange-master-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="dp-tools" class="drawer-pane">
+        <div class="sub-box">
+          <h4>STEP 原点合わせ設定</h4>
+          <select id="selAutoOrigin">
+            <option value="GLOBAL_MIN_ZERO" selected>全パーツ統合の左下・底面を (0,0,0) に揃える（推奨）</option>
+            <option value="FIRST_CENTER_ZERO">最初のパーツの中心・底面を (0,0,0) に揃える</option>
+            <option value="NONE">座標変換なし（そのまま出力）</option>
+          </select>
+        </div>
+        <div class="sub-box">
+          <h4>Non-Scale X/Y 等倍検証</h4>
+          <div class="row">
+            <input type="number" id="inpXyActual" class="inline-input" step="any" placeholder="実寸 (3360/1400)" style="width:110px" />
+            <button id="btnCalibX" class="mini-btn">X方向2点</button>
+            <button id="btnCalibY" class="mini-btn">Y方向2点</button>
+          </div>
+          <div id="xy-check-result" class="note">未測定</div>
+        </div>
+        <div class="sub-box">
+          <h4>プロジェクト保存 / 読込</h4>
+          <div class="row">
+            <button id="btnSaveProject" class="mini-btn" disabled>PJ JSON保存</button>
+            <button id="btnLoadProject" class="mini-btn">PJ JSON読込</button>
+          </div>
+        </div>
+        <div class="sub-box">
+          <h4>3Dビルドログ <button id="btnClearLog" class="mini-btn">消去</button></h4>
+          <pre id="cad-log" class="raw-box">待機中...</pre>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <div id="imgCompareModal">
+    <div class="drawer-head">
+      <strong>Copilot 出力画像（参照・目視比較用）</strong>
+      <button id="btnCloseImgCompare" class="mini-btn">閉じる ×</button>
+    </div>
+    <div id="imgCompareBody"><img id="imgCompareFull" alt="Copilot出力PNG" /></div>
+  </div>
+
+  <footer>
+    <div id="status-bar">待機中</div>
+    <div>2D: ホイール=ズーム / 右ドラッグ=移動 / バルーンクリック=操作 ｜ 3D: 左ドラッグ=回転</div>
+  </footer>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    import {
+      dist2D,
+      calcScaleFromTwoPoints,
+      calcScaleXYCheck,
+      getSnapPoints,
+      suggestSmartFilterDefaults,
+      detectV6Structure
+    } from "./geometry_utils.js";
+    import {
+      LOOP_PALETTE,
+      buildV8PromptPackage,
+      parseV8RecipeText,
+      renderAnnotatedPngBlob
+    } from "./copilot_bridge.js";
+    import {
+      INITIAL_FLANGE_MASTER,
+      findFlangeSpec,
+      exportFlangeMasterCsvString,
+      parseFlangeMasterCsv
+    } from "./flange_standards.js";
+    import {
+      escapeHtml,
+      exportAuditJson,
+      exportEntitiesCsv,
+      exportAuditHtml,
+      exportProjectJson
+    } from "./report_exporter.js";
+
+    const ACI_COLORS = {
+      1: "#ef4444", 2: "#eab308", 3: "#22c55e", 4: "#06b6d4",
+      5: "#3b82f6", 6: "#d946ef", 7: "#e5e7eb", 8: "#9ca3af",
+      9: "#d1d5db", 52: "#a3e635", 92: "#4ade80", 132: "#38bdf8", 212: "#c084fc"
+    };
+    function aciToHex(idx, lightBg = false) {
+      if (idx === 7 || idx === null || idx === undefined) return lightBg ? "#1f2937" : "#e5e7eb";
+      return ACI_COLORS[Math.abs(idx)] || (lightBg ? "#334155" : "#cbd5e1");
+    }
+
+    // --- State ---
+    let currentFile = null;
+    let dxfWorker = null;
+    let cadWorker = null;
+    let parsedData = null;
+    let v6Struct = null;
+    let activeAutoId = null;
+    let copilotImgObjectUrl = null;
+
+    let visibleLayers = new Set();
+    let visibleColors = new Set();
+    let visibleLinetypes = new Set();
+
+    let mode = "inspect"; // "inspect" | "calibX" | "calibY"
+    let calibPts = [];
+    let xyMeas = { kx: null, ky: null };
+
+    // Local Python Clipboard Bridge State
+    let clipBridge = {
+      available: false,
+      enabled: true,
+      lastSeenHash: "",
+      timer: null
+    };
+
+    // V8 Recipe State
+    let userState = {
+      v8Recipe: {
+        unit: "mm",
+        scale: null,
+        scaleBasis: "",
+        originLoopId: "",
+        bodies: [],
+        flanges: [],
+        assumptions: [],
+        unknowns: []
+      },
+      flangeMaster: INITIAL_FLANGE_MASTER.map((x) => ({ ...x })),
+      features: [],
+      interfacePoints: [],
+      views: [],
+      extractedTables: {},
+      renderSummary: { rendered: 0, skipped: 0, failed: 0 }
+    };
+
+    let cadBuildState = {
+      busy: false,
+      dirty: true,
+      lastError: null,
+      stepBlob: null,
+      bodyCount: 0,
+      overallBoundsMm: null,
+      builtAssumedCount: 0
+    };
+
+    let view = { tx: 40, ty: 40, zoom: 1 };
+    let isPanning = false;
+    let panStart = { x: 0, y: 0, tx: 0, ty: 0 };
+    let isLightBg = false;
+
+    // --- DOM Refs ---
+    const fileInput = document.getElementById("fileInput");
+    const projectFileInput = document.getElementById("projectFileInput");
+    const copilotImgInput = document.getElementById("copilotImgInput");
+    const flangeCsvInput = document.getElementById("flangeCsvInput");
+    const nextActionBanner = document.getElementById("next-action-banner");
+    const statusBar = document.getElementById("status-bar");
+    const modeIndicator = document.getElementById("mode-indicator");
+
+    const viewportSplit = document.getElementById("viewport-split");
+    const svgContainer = document.getElementById("svg-container");
+    const threeContainer = document.getElementById("three-container");
+    const dxfSvg = document.getElementById("dxf-svg");
+    const svgViewportRoot = document.getElementById("svg-viewport-root");
+    const svgEntitiesRoot = document.getElementById("svg-entities-root");
+    const svgLoopsRoot = document.getElementById("svg-loops-root");
+    const svgOverlayRoot = document.getElementById("svg-overlay-root");
+    const dropOverlay = document.getElementById("drop-overlay");
+    const progressOverlay = document.getElementById("progress-overlay");
+    const progressText = document.getElementById("progress-text");
+    const progressBarFill = document.getElementById("progress-bar-fill");
+    const hudCoords = document.getElementById("hud-coords");
+    const balloonPopover = document.getElementById("balloonPopover");
+
+    const selUnit = document.getElementById("selUnit");
+    const inpScale = document.getElementById("inpScale");
+    const chkShowText = document.getElementById("chkShowText");
+    const chkShowAutoOverlay = document.getElementById("chkShowAutoOverlay");
+    const chkShowSmallLoops = document.getElementById("chkShowSmallLoops");
+    const chkShowPoint = document.getElementById("chkShowPoint");
+    const chkSnap = document.getElementById("chkSnap");
+    const chkHighlightAssumed3D = document.getElementById("chkHighlightAssumed3D");
+    const chkHumanApproved = document.getElementById("chkHumanApproved");
+    const chkAutoBuildOnReceive = document.getElementById("chkAutoBuildOnReceive");
+    const btnClipWatchToggle = document.getElementById("btnClipWatchToggle");
+    const txtAiReply = document.getElementById("txtAiReply");
+
+    const btnBuild3D = document.getElementById("btnBuild3D");
+    const btnAbortCad = document.getElementById("btnAbortCad");
+    const btnSaveAssumedStep = document.getElementById("btnSaveAssumedStep");
+    const btnSaveVerifiedStep = document.getElementById("btnSaveVerifiedStep");
+    const pinnedGateNote = document.getElementById("pinned-gate-note");
+    const dimsReadoutBox = document.getElementById("dims-readout-box");
+    const selAutoOrigin = document.getElementById("selAutoOrigin");
+    const cadLogEl = document.getElementById("cad-log");
+    const opacitySlider = document.getElementById("opacitySlider");
+    const opacityVal = document.getElementById("opacityVal");
+
+    // --- Admin Drawer ---
+    const adminDrawer = document.getElementById("adminDrawer");
+    document.getElementById("btnToggleAdmin").addEventListener("click", () => adminDrawer.classList.toggle("open"));
+    document.getElementById("btnCloseAdmin").addEventListener("click", () => adminDrawer.classList.remove("open"));
+    document.querySelectorAll(".drawer-tab").forEach((t) => {
+      t.addEventListener("click", () => {
+        document.querySelectorAll(".drawer-tab").forEach((x) => x.classList.remove("active"));
+        document.querySelectorAll(".drawer-pane").forEach((p) => p.classList.remove("active"));
+        t.classList.add("active");
+        document.getElementById(t.dataset.dpane).classList.add("active");
+      });
+    });
+
+    function setStatus(msg) { statusBar.textContent = msg; }
+    function addCadLog(msg) {
+      const t = new Date().toLocaleTimeString();
+      cadLogEl.textContent += `\n[${t}] ${msg}`;
+      cadLogEl.scrollTop = cadLogEl.scrollHeight;
+    }
+    document.getElementById("btnClearLog").addEventListener("click", () => { cadLogEl.textContent = ""; });
+
+    function isEntityVisibleByFilters(ent) {
+      if (!ent) return false;
+      if (!visibleLayers.has(ent.layer)) return false;
+      if (!visibleColors.has(String(ent.effectiveColor))) return false;
+      if (!visibleLinetypes.has(ent.effectiveLinetype)) return false;
+      if (ent.rawType === "POINT" && !chkShowPoint.checked) return false;
+      if ((ent.rawType === "TEXT" || ent.rawType === "MTEXT") && !chkShowText.checked) return false;
+      return true;
+    }
+
+    function findV6Item(id) {
+      if (!v6Struct || !id) return null;
+      const up = String(id).trim().toUpperCase();
+      return (
+        v6Struct.loops.find((x) => x.id === up) ||
+        v6Struct.nozzles.find((x) => x.id === up) ||
+        v6Struct.tables.find((x) => x.id === up) ||
+        null
+      );
+    }
+
+    function mmFactorOf(unit) {
+      return unit === "cm" ? 10 : (unit === "m" ? 1000 : (unit === "inch" ? 25.4 : 1));
+    }
+
+    function getRecipeOriginRaw() {
+      const r = userState.v8Recipe;
+      const origLp = findV6Item(r.originLoopId) || v6Struct?.loops?.[0] || null;
+      return origLp?.bbox ? { x: origLp.bbox.minX, y: origLp.bbox.minY } : { x: 0, y: 0 };
+    }
+
+    function resolveNozzleXYMm(nozzleId, fallbackX = 0, fallbackY = 0) {
+      const r = userState.v8Recipe;
+      const nz = nozzleId && v6Struct ? v6Struct.nozzles.find((x) => x.id === nozzleId) : null;
+      if (nz && r.scale > 0) {
+        const orig = getRecipeOriginRaw();
+        const kMm = r.scale * mmFactorOf(r.unit);
+        return {
+          x: Number(((nz.center.x - orig.x) * kMm).toFixed(2)),
+          y: Number(((nz.center.y - orig.y) * kMm).toFixed(2))
+        };
+      }
+      return { x: Number(fallbackX || 0), y: Number(fallbackY || 0) };
+    }
+
+    // --- Local Python Server Clipboard Bridge ---
+    async function initClipboardBridge() {
+      const noteEl = document.getElementById("clip-watcher-note");
+      try {
+        const resp = await fetch("/api/health", { cache: "no-store" });
+        if (!resp.ok) throw new Error("not v8 server");
+        const data = await resp.json();
+        if (data.ok && data.clipboardAvailable) {
+          clipBridge.available = true;
+          clipBridge.enabled = true;
+          // Capture initial clipboard hash so old clipboard content is ignored
+          try {
+            const cResp = await fetch("/api/clipboard", { cache: "no-store" });
+            const cData = await cResp.json();
+            if (cData.ok && cData.hash) clipBridge.lastSeenHash = cData.hash;
+          } catch (_) {}
+          updateClipWatcherUI();
+          startClipboardPolling();
+          addCadLog(`server.py 接続OK (Python ${data.python}) — クリップボード自動受信を有効化しました`);
+          return;
+        }
+      } catch (_) {}
+      clipBridge.available = false;
+      clipBridge.enabled = false;
+      updateClipWatcherUI();
+      noteEl.textContent = "手動貼付モード（start_v8.bat 経由で起動するとコピー自動受信が使えます）";
+    }
+
+    function updateClipWatcherUI() {
+      const noteEl = document.getElementById("clip-watcher-note");
+      if (!clipBridge.available) {
+        btnClipWatchToggle.textContent = "自動受信: OFF";
+        btnClipWatchToggle.className = "mini-btn";
+        return;
+      }
+      if (clipBridge.enabled) {
+        btnClipWatchToggle.textContent = "🟢 自動受信 ON";
+        btnClipWatchToggle.className = "mini-btn success";
+        noteEl.innerHTML = `<strong style="color:#4ade80">🟢 クリップボード自動監視中</strong> — Copilot / Claudeで回答を「コピー」すると自動で読み込みます。`;
+      } else {
+        btnClipWatchToggle.textContent = "自動受信 一時停止";
+        btnClipWatchToggle.className = "mini-btn";
+        noteEl.textContent = "自動監視を一時停止中です（下の窓へ手動貼り付けできます）。";
+      }
+    }
+
+    btnClipWatchToggle.addEventListener("click", () => {
+      if (!clipBridge.available) {
+        alert("start_v8.bat（server.py）経由で起動するとWindowsクリップボード自動受信が利用できます。");
+        return;
+      }
+      clipBridge.enabled = !clipBridge.enabled;
+      updateClipWatcherUI();
+    });
+
+    function startClipboardPolling() {
+      if (clipBridge.timer) clearInterval(clipBridge.timer);
+      clipBridge.timer = setInterval(async () => {
+        if (!clipBridge.available || !clipBridge.enabled || !parsedData) return;
+        try {
+          const resp = await fetch("/api/clipboard", { cache: "no-store" });
+          const data = await resp.json();
+          if (!data.ok || !data.hash || data.hash === clipBridge.lastSeenHash) return;
+          clipBridge.lastSeenHash = data.hash;
+          if (data.isRecipeCandidate && data.text) {
+            txtAiReply.value = data.text;
+            ingestAiRecipe(data.text, true);
+          }
+        } catch (_) {}
+      }, 900);
+    }
+
+    // --- Gates & Readout ---
+    function evaluateV8Gates() {
+      const r = userState.v8Recipe;
+      const hasDxf = Boolean(parsedData && v6Struct);
+      const hasScale = Boolean(r.unit && r.scale > 0);
+      const activeBodies = r.bodies.filter((b) => b.enabled);
+      const activeFlanges = r.flanges.filter((f) => f.enabled);
+      const hasAnyPart = activeBodies.length > 0 || activeFlanges.length > 0;
+      const canBuild = !cadBuildState.busy && hasDxf && hasScale && hasAnyPart;
+
+      btnBuild3D.disabled = !canBuild;
+      btnAbortCad.style.display = cadBuildState.busy ? "block" : "none";
+
+      const unregFlanges = activeFlanges.filter((f) => {
+        const sp = findFlangeSpec(userState.flangeMaster, f);
+        return !(sp && sp.verifiedStatus === "VERIFIED");
+      });
+      const assumedActiveCount =
+        activeBodies.filter((b) => b.isAssumed).length +
+        activeFlanges.filter((f) => f.isAssumed).length;
+
+      const builtOk = !cadBuildState.busy && !cadBuildState.dirty && !cadBuildState.lastError && Boolean(cadBuildState.stepBlob);
+      chkHumanApproved.disabled = !builtOk;
+      if (!builtOk) chkHumanApproved.checked = false;
+
+      // Gate 1: Assumed/Preview STEP (Available immediately after build!)
+      btnSaveAssumedStep.disabled = !builtOk;
+
+      // Gate 2: Verified Production STEP (Strict!)
+      const verifiedOk = builtOk && chkHumanApproved.checked && unregFlanges.length === 0 && assumedActiveCount === 0;
+      btnSaveVerifiedStep.disabled = !verifiedOk;
+
+      // Dimensions Readout
+      if (builtOk && cadBuildState.overallBoundsMm) {
+        const ob = cadBuildState.overallBoundsMm;
+        dimsReadoutBox.style.display = "block";
+        dimsReadoutBox.innerHTML =
+          `<strong>生成実寸:</strong> ${ob.width.toLocaleString()} × ${ob.depth.toLocaleString()} × ${ob.height.toLocaleString()} mm | ボディ: ${cadBuildState.bodyCount} | ` +
+          (assumedActiveCount > 0 ? `<span style="color:#fdba74">仮定モデル: ${assumedActiveCount}件</span>` : `<span style="color:#4ade80">仮定なし</span>`);
+      } else {
+        dimsReadoutBox.style.display = "none";
+      }
+
+      // Banner & Gate Note
+      nextActionBanner.classList.remove("ready");
+      if (!hasDxf) {
+        nextActionBanner.textContent = "Step 1: DXFを2D画面にドロップ → AI用プロンプトとID付PNGを作成します";
+        pinnedGateNote.textContent = "DXFファイルを2D画面にドロップしてください。";
+      } else if (cadBuildState.busy) {
+        nextActionBanner.textContent = "3Dモデル生成中 (OpenCASCADE WASM)...";
+        pinnedGateNote.textContent = "ソリッド構築とSTEP出力を実行中です...";
+      } else if (cadBuildState.lastError) {
+        nextActionBanner.textContent = "3D生成エラーが発生しました。レシピを確認してください";
+        pinnedGateNote.innerHTML = `<span class="badge-err">エラー</span> ${escapeHtml(cadBuildState.lastError)}`;
+      } else if (!hasAnyPart || !hasScale) {
+        nextActionBanner.textContent = "Step 1の「プロンプトコピー」「PNG保存」でCopilot/Claudeへ渡し、回答をコピーしてください";
+        pinnedGateNote.textContent = "AIの回答を受信（または手動追加）すると3D生成できます。";
+      } else if (!builtOk) {
+        nextActionBanner.textContent = "レシピ受信済: 左下の青い「3Dモデルを生成」を押してください";
+        pinnedGateNote.textContent = `準備完了（ボディ ${activeBodies.length} / フランジ ${activeFlanges.length}）。生成ボタンで3D化します。`;
+      } else if (unregFlanges.length > 0) {
+        nextActionBanner.classList.add("ready");
+        nextActionBanner.textContent = "3D完成（確認用STEP保存可 / 規格未登録フランジあり）";
+        pinnedGateNote.innerHTML = `<span class="badge-err">確定STEP禁止</span> 規格マスター未登録フランジが ${unregFlanges.length} 件あります（詳細・管理からCSV追加またはOFFにしてください）。`;
+      } else if (assumedActiveCount > 0) {
+        nextActionBanner.classList.add("ready");
+        nextActionBanner.textContent = "3D完成！「確認/仮定 STEP保存」できます（確定STEPにするには仮定項目を確認済へ）";
+        pinnedGateNote.innerHTML = `<span class="badge-assumed">仮定モデル ${assumedActiveCount}件</span> 確認/仮定STEPは即保存可。確定STEPにするには仮定項目を「確定済」にしてチェックを入れてください。`;
+      } else if (!chkHumanApproved.checked) {
+        nextActionBanner.classList.add("ready");
+        nextActionBanner.textContent = "3D完成！目視確認チェックを入れると「確定 STEP保存」できます";
+        pinnedGateNote.innerHTML = `<span class="badge-info">確認待ち</span> 上の目視確認チェックを入れると確定STEPが有効になります。`;
+      } else {
+        nextActionBanner.classList.add("ready");
+        nextActionBanner.textContent = "全検証クリア！左下の緑ボタンから「確定 STEP保存」できます";
+        pinnedGateNote.innerHTML = `<span class="badge-ok">確定STEP出力可能</span> (${(cadBuildState.stepBlob.size / 1024).toFixed(1)} KB)`;
+      }
+
+      document.getElementById("btnSaveProject").disabled = !hasDxf;
+      document.getElementById("btnExpHtml").disabled = !hasDxf;
+      document.getElementById("btnExpJson").disabled = !hasDxf;
+      document.getElementById("btnExpCsv").disabled = !hasDxf;
+      return { builtOk, verifiedOk };
+    }
+
+    function markCadDirty() {
+      cadBuildState.dirty = true;
+      cadBuildState.stepBlob = null;
+      evaluateV8Gates();
+    }
+    chkHumanApproved.addEventListener("change", evaluateV8Gates);
+
+    // --- Three.js Setup (Z-up) ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x23272e);
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 200000);
+    camera.up.set(0, 0, 1);
+    camera.position.set(2500, -2500, 2000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    threeContainer.appendChild(renderer.domElement);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    scene.add(new THREE.AmbientLight(0xffffff, 0.72));
+    const dl1 = new THREE.DirectionalLight(0xffffff, 0.9);
+    dl1.position.set(3000, -2500, 4500);
+    scene.add(dl1);
+    const dl2 = new THREE.DirectionalLight(0xbfd8ff, 0.45);
+    dl2.position.set(-3000, 3000, -1500);
+    scene.add(dl2);
+    const grid3d = new THREE.GridHelper(6000, 24, 0x555c6e, 0x353b47);
+    grid3d.rotation.x = Math.PI / 2;
+    scene.add(grid3d);
+    scene.add(new THREE.AxesHelper(1000));
+
+    let threeModelGroup = new THREE.Group();
+    scene.add(threeModelGroup);
+    let threeBodyRecords = []; // { mat, baseColor, isAssumed }
+
+    function resizeThree() {
+      const w = Math.max(1, threeContainer.clientWidth);
+      const h = Math.max(1, threeContainer.clientHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    }
+    window.addEventListener("resize", resizeThree);
+    resizeThree();
+    (function animate3D() {
+      requestAnimationFrame(animate3D);
+      controls.update();
+      renderer.render(scene, camera);
+    })();
+
+    function fitCamera3D() {
+      if (threeModelGroup.children.length === 0) return;
+      const box = new THREE.Box3().setFromObject(threeModelGroup);
+      if (box.isEmpty()) return;
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z, 100);
+      const dist = maxDim * 1.75;
+      controls.target.copy(center);
+      camera.position.set(center.x + dist * 0.75, center.y - dist * 0.85, center.z + dist * 0.65);
+      camera.near = Math.max(0.1, maxDim / 1000);
+      camera.far = Math.max(50000, maxDim * 50);
+      camera.updateProjectionMatrix();
+      controls.update();
+    }
+
+    function applyAssumed3DHighlight() {
+      const hi = chkHighlightAssumed3D.checked;
+      for (const rec of threeBodyRecords) {
+        rec.mat.color.set(hi && rec.isAssumed ? "#f59e0b" : rec.baseColor);
+        rec.mat.needsUpdate = true;
+      }
+    }
+    chkHighlightAssumed3D.addEventListener("change", applyAssumed3DHighlight);
+
+    function render3DBodies(meshBodies) {
+      while (threeModelGroup.children.length > 0) {
+        const obj = threeModelGroup.children[0];
+        threeModelGroup.remove(obj);
+        obj.traverse((c) => {
+          if (c.geometry) c.geometry.dispose();
+          if (c.material) c.material.dispose();
+        });
+      }
+      threeBodyRecords = [];
+      const op = parseFloat(opacitySlider.value);
+      const hiAssumed = chkHighlightAssumed3D.checked;
+      for (const b of meshBodies) {
+        const bg = new THREE.Group();
+        const geom = new THREE.BufferGeometry();
+        geom.setAttribute("position", new THREE.Float32BufferAttribute(b.vertices, 3));
+        geom.setAttribute("normal", new THREE.Float32BufferAttribute(b.normals, 3));
+        geom.setIndex(Array.from(b.triangles));
+        const baseColor = b.color || "#e8dcb5";
+        const mat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(hiAssumed && b.isAssumed ? "#f59e0b" : baseColor),
+          roughness: 0.45, metalness: 0.15, transparent: op < 1.0, opacity: op, side: THREE.DoubleSide
+        });
+        threeBodyRecords.push({ mat, baseColor, isAssumed: Boolean(b.isAssumed) });
+        bg.add(new THREE.Mesh(geom, mat));
+        if (b.edgeLines && b.edgeLines.length > 0) {
+          const eGeom = new THREE.BufferGeometry();
+          eGeom.setAttribute("position", new THREE.Float32BufferAttribute(b.edgeLines, 3));
+          bg.add(new THREE.LineSegments(eGeom, new THREE.LineBasicMaterial({ color: 0x1a1d24 })));
+        }
+        threeModelGroup.add(bg);
+      }
+      fitCamera3D();
+    }
+
+    opacitySlider.addEventListener("input", () => {
+      const v = parseFloat(opacitySlider.value);
+      opacityVal.textContent = `${Math.round(v * 100)}%`;
+      for (const rec of threeBodyRecords) { rec.mat.opacity = v; rec.mat.transparent = v < 1.0; rec.mat.needsUpdate = true; }
+    });
+
+    // --- Layout Switch ---
+    function setLayout(kind) {
+      viewportSplit.classList.remove("only-2d", "only-3d");
+      ["btnLayout2D", "btnLayoutSplit", "btnLayout3D"].forEach((id) => document.getElementById(id).classList.remove("active-mode"));
+      if (kind === "2d") { viewportSplit.classList.add("only-2d"); document.getElementById("btnLayout2D").classList.add("active-mode"); }
+      else if (kind === "3d") { viewportSplit.classList.add("only-3d"); document.getElementById("btnLayout3D").classList.add("active-mode"); }
+      else { document.getElementById("btnLayoutSplit").classList.add("active-mode"); }
+      requestAnimationFrame(resizeThree);
+    }
+    document.getElementById("btnLayout2D").addEventListener("click", () => setLayout("2d"));
+    document.getElementById("btnLayoutSplit").addEventListener("click", () => setLayout("split"));
+    document.getElementById("btnLayout3D").addEventListener("click", () => setLayout("3d"));
+    document.getElementById("btnFit3D").addEventListener("click", fitCamera3D);
+
+    // --- DXF File Loading ---
+    document.getElementById("btnOpenFile").addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => { if (fileInput.files?.[0]) loadDxfFile(fileInput.files[0]); fileInput.value = ""; });
+    svgContainer.addEventListener("dragover", (e) => { e.preventDefault(); dropOverlay.classList.remove("hidden"); });
+    svgContainer.addEventListener("dragleave", () => { if (parsedData) dropOverlay.classList.add("hidden"); });
+    svgContainer.addEventListener("drop", (e) => {
+      e.preventDefault();
+      if (e.dataTransfer.files?.[0]) loadDxfFile(e.dataTransfer.files[0]);
+      else if (parsedData) dropOverlay.classList.add("hidden");
+    });
+    document.getElementById("btnReparse").addEventListener("click", () => currentFile && loadDxfFile(currentFile));
+
+    async function loadDxfFile(file) {
+      currentFile = file;
+      document.getElementById("btnReparse").disabled = false;
+      progressOverlay.classList.add("active");
+      progressText.textContent = "DXF解析・構造抽出中...";
+      progressBarFill.style.width = "5%";
+
+      let arrayBuffer;
+      try { arrayBuffer = await file.arrayBuffer(); } catch (err) {
+        progressOverlay.classList.remove("active");
+        alert(`読み込み失敗: ${err?.message || err}`);
+        return;
+      }
+
+      if (dxfWorker) dxfWorker.terminate();
+      dxfWorker = new Worker("./dxf_worker.js", { type: "module" });
+      dxfWorker.onmessage = (e) => {
+        const msg = e.data;
+        if (msg.type === "progress") { progressBarFill.style.width = `${msg.percent}%`; progressText.textContent = msg.message; }
+        else if (msg.type === "done") { progressOverlay.classList.remove("active"); onDxfParsed(msg.result); }
+        else if (msg.type === "error") { progressOverlay.classList.remove("active"); alert(`DXF解析エラー: ${msg.message}`); }
+      };
+      dxfWorker.onerror = (err) => { progressOverlay.classList.remove("active"); alert(`DXF Workerエラー: ${err.message}`); };
+      dxfWorker.postMessage(
+        { cmd: "parse_dxf", fileName: file.name, fileSize: file.size, arrayBuffer, encoding: document.getElementById("selEncoding").value },
+        [arrayBuffer]
+      );
+    }
+    document.getElementById("btnAbortDxf").addEventListener("click", () => {
+      if (dxfWorker) { dxfWorker.terminate(); dxfWorker = null; }
+      progressOverlay.classList.remove("active");
+    });
+
+    function onDxfParsed(data) {
+      parsedData = data;
+      activeAutoId = null;
+      closeBalloonPopover();
+
+      // Reset V8 recipe
+      userState.v8Recipe = {
+        unit: data.unit.known && ["mm", "cm", "m", "inch"].includes(data.unit.label) ? data.unit.label : "mm",
+        scale: null,
+        scaleBasis: "",
+        originLoopId: "",
+        bodies: [],
+        flanges: [],
+        assumptions: [],
+        unknowns: []
+      };
+
+      visibleLayers = new Set(data.layers.map((l) => l.name));
+      visibleColors = new Set((data.colors || []).map((c) => String(c.colorIndex)));
+      visibleLinetypes = new Set((data.linetypes || []).map((lt) => lt.linetype));
+
+      const sug = suggestSmartFilterDefaults(data);
+      for (const l of sug.hideLayers) visibleLayers.delete(l);
+      for (const lt of sug.hideLinetypes) visibleLinetypes.delete(lt);
+
+      dropOverlay.classList.add("hidden");
+      ["btnCopyV8Prompt", "btnDownloadPng", "btnCopyPng", "selUnit", "inpScale", "btnAddBodyManual"
+      ].forEach((id) => { document.getElementById(id).disabled = false; });
+
+      renderAuditPanel();
+      renderFiltersPanel();
+      renderDxfToSvg();
+      extractDxfStructure(sug.reasons);
+      zoomToBBox(getCurrentVisibleBBox(), 28);
+      renderRecipeUI();
+      markCadDirty();
+      setStatus(`DXF整理完了: ${data.sourceFile.name} → ①プロンプトコピー ＋ ②ID付PNGでCopilot/Claudeへ渡してください`);
+    }
+
+    function extractDxfStructure(cleanReasons = []) {
+      if (!parsedData) return;
+      const eps = parseFloat(document.getElementById("inpAutoEps").value);
+      const visibleEnts = parsedData.entities.filter(isEntityVisibleByFilters);
+      v6Struct = detectV6Structure(visibleEnts, Number.isFinite(eps) ? eps : 0.05, true);
+
+      userState.extractedTables = {};
+      for (const tb of v6Struct.tables) if (tb.parsedTable) userState.extractedTables[tb.id] = tb.parsedTable;
+
+      const s = v6Struct.stats;
+      const badge = document.getElementById("dxf-struct-badge");
+      badge.textContent = `L:${s.loopCount} / N:${s.nozzleCount} / T:${s.tableCount}`;
+      badge.className = "badge-ok";
+
+      const arcTxt = s.arcCircleCount > 0 ? `（円弧構成円 ${s.arcCircleCount}件含む）` : "";
+      const cleanTxt = cleanReasons.length > 0 ? ` / 自動除外: ${cleanReasons.join(", ")} + 破線` : "";
+      document.getElementById("dxf-struct-note").innerHTML =
+        `抽出完了: 本体候補 <strong>L1〜L${s.loopCount}</strong> / ノズル・円群 <strong>N1〜N${s.nozzleCount}</strong>${escapeHtml(arcTxt)} / 表 <strong>T1〜T${s.tableCount}</strong>${escapeHtml(cleanTxt)}`;
+
+      renderAutoOverlays();
+    }
+    document.getElementById("btnApplyFilterRedetect").addEventListener("click", () => { extractDxfStructure(); adminDrawer.classList.remove("open"); });
+
+    // --- Step 1: Copy V8 Prompt & Save/Copy PNG ---
+    document.getElementById("btnCopyV8Prompt").addEventListener("click", async () => {
+      if (!parsedData || !v6Struct) return;
+      const visibleTexts = parsedData.entities.filter((e) => (e.rawType === "TEXT" || e.rawType === "MTEXT") && isEntityVisibleByFilters(e));
+      const pkg = buildV8PromptPackage({ v6Struct, visibleTexts, flangeMaster: userState.flangeMaster });
+      const statusEl = document.getElementById("prompt-copy-status");
+
+      let copiedVia = "";
+      if (clipBridge.available) {
+        try {
+          const resp = await fetch("/api/clipboard", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: pkg.promptText, isPrompt: true })
+          });
+          const res = await resp.json();
+          if (res.ok) copiedVia = "server.py";
+        } catch (_) {}
+      }
+      if (!copiedVia) {
+        try {
+          await navigator.clipboard.writeText(pkg.promptText);
+          copiedVia = "ブラウザ";
+        } catch (_) {}
+      }
+
+      if (copiedVia) {
+        statusEl.innerHTML = `<span class="badge-ok">コピー完了 (${copiedVia})</span> ${pkg.charCount.toLocaleString()}文字 (L:${pkg.summaryCounts.loops}, N:${pkg.summaryCounts.nozzles}, T:${pkg.summaryCounts.tables})`;
+        setStatus("AI用プロンプトをコピーしました！Copilot / Claudeへ貼り付けて、続けて②ID付PNGを添付してください。");
+      } else {
+        const blob = new Blob([pkg.promptText], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a"); a.href = url; a.download = "v8_ai_prompt.txt"; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        statusEl.innerHTML = `<span class="badge-warn">ファイル保存</span> v8_ai_prompt.txt を保存しました。`;
+      }
+    });
+
+    function getCurrentVisibleBBox() {
+      const scope = document.getElementById("selPngScope").value;
+      if (scope === "VIEWPORT") {
+        const rect = svgContainer.getBoundingClientRect();
+        const p1 = screenToDxf(rect.left, rect.bottom), p2 = screenToDxf(rect.right, rect.top);
+        return { minX: Math.min(p1.x, p2.x), maxX: Math.max(p1.x, p2.x), minY: Math.min(p1.y, p2.y), maxY: Math.max(p1.y, p2.y), width: Math.abs(p2.x - p1.x), height: Math.abs(p2.y - p1.y) };
+      }
+      const vis = parsedData.entities.filter(isEntityVisibleByFilters);
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const e of vis) {
+        const g = e.geometry; if (!g) continue;
+        const pts = [];
+        if (g.start && g.end) pts.push(g.start, g.end);
+        else if (g.center && g.radius) pts.push({ x: g.center.x - g.radius, y: g.center.y - g.radius }, { x: g.center.x + g.radius, y: g.center.y + g.radius });
+        else if (g.position) pts.push(g.position);
+        else if (Array.isArray(g.vertices)) pts.push(...g.vertices);
+        for (const p of pts) {
+          if (p.x < minX) minX = p.x; if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x; if (p.y > maxY) maxY = p.y;
+        }
+      }
+      return Number.isFinite(minX) ? { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY } : parsedData.bbox;
+    }
+
+    async function buildCurrentPngBlob() {
+      return await renderAnnotatedPngBlob({
+        visibleEntities: parsedData.entities.filter(isEntityVisibleByFilters),
+        v6Struct, bbox: getCurrentVisibleBBox(), lightBg: true, widthPx: 2400
+      });
+    }
+    document.getElementById("btnDownloadPng").addEventListener("click", async () => {
+      if (!parsedData) return;
+      try {
+        const blob = await buildCurrentPngBlob();
+        const base = (parsedData.sourceFile.name || "dxf").replace(/\.[^.]+$/, "");
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a"); a.href = url; a.download = `${base}_V8_ID付2D図.png`; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setStatus("ID付PNGを保存しました。AIへ添付して回答を「コピー」すると自動受信されます。");
+      } catch (err) { alert(`PNG生成エラー: ${err?.message || err}`); }
+    });
+    document.getElementById("btnCopyPng").addEventListener("click", async () => {
+      if (!parsedData) return;
+      try {
+        const blob = await buildCurrentPngBlob();
+        if (navigator.clipboard && window.ClipboardItem) {
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+          setStatus("ID付PNGをコピーしました（Copilot / Claude欄へCtrl+V可）。");
+        } else throw new Error("未対応");
+      } catch (_) { alert("画像コピー不可のため「② ID付PNG保存」をご利用ください。"); }
+    });
+
+    // --- Step 2: Receive & Ingest AI Recipe ---
+    function ingestAiRecipe(rawText, fromAutoClipboard = false) {
+      if (!parsedData || !v6Struct) {
+        if (!fromAutoClipboard) alert("先にDXFファイルを読み込んでください。");
+        return;
+      }
+      const res = parseV8RecipeText(rawText);
+      const stEl = document.getElementById("ai-parse-status");
+      const clipBadge = document.getElementById("clip-status-badge");
+
+      if (!res.ok) {
+        if (!fromAutoClipboard) {
+          stEl.innerHTML = `<span class="badge-err">読込失敗</span> ${escapeHtml(res.error)}`;
+        }
+        return;
+      }
+
+      const rec = res.recipe;
+      userState.v8Recipe = rec;
+      const srcTag = fromAutoClipboard ? "クリップボード自動受信" : "手動読込";
+      const modeTag = rec.parseMode === "JSON" ? "JSONレシピ" : "日本語テキスト抽出";
+
+      clipBadge.textContent = fromAutoClipboard ? "✨ 自動受信済" : "読込済";
+      clipBadge.className = "badge-ok";
+      stEl.innerHTML = `<span class="badge-ok">${srcTag} (${modeTag})</span> 縮尺:${rec.scale ?? "未"} / ボディ:${rec.bodies.length} / フランジ:${rec.flanges.length}`;
+      addCadLog(`${srcTag}: 縮尺=${rec.scale}, ボディ=${rec.bodies.length}件, フランジ=${rec.flanges.length}件`);
+
+      renderRecipeUI();
+      renderAutoOverlays();
+      markCadDirty();
+
+      if (chkAutoBuildOnReceive.checked && rec.scale > 0 && (rec.bodies.length > 0 || rec.flanges.length > 0)) {
+        runBuild3D();
+      } else {
+        setStatus(`AIレシピを受信しました（ボディ:${rec.bodies.length} / フランジ:${rec.flanges.length}）。内容を確認して3D生成してください。`);
+      }
+    }
+
+    document.getElementById("btnParseManualReply").addEventListener("click", () => ingestAiRecipe(txtAiReply.value, false));
+    txtAiReply.addEventListener("paste", () => setTimeout(() => ingestAiRecipe(txtAiReply.value, false), 120));
+    document.getElementById("btnClearReply").addEventListener("click", () => {
+      txtAiReply.value = "";
+      document.getElementById("ai-parse-status").textContent = "";
+    });
+
+    // Reference PNG D&D Box
+    const copilotImgDropZone = document.getElementById("copilotImgDropZone");
+    function loadCopilotImg(file) {
+      if (!file || !file.type.startsWith("image/")) return;
+      if (copilotImgObjectUrl) URL.revokeObjectURL(copilotImgObjectUrl);
+      copilotImgObjectUrl = URL.createObjectURL(file);
+      const th = document.getElementById("copilotImgThumb");
+      th.src = copilotImgObjectUrl; th.style.display = "inline-block";
+      document.getElementById("imgCompareFull").src = copilotImgObjectUrl;
+      document.getElementById("copilotImgPrompt").textContent = `参照画像: ${file.name}`;
+      document.getElementById("copilotImgActions").style.display = "flex";
+    }
+    copilotImgDropZone.addEventListener("click", () => copilotImgInput.click());
+    copilotImgInput.addEventListener("change", () => { if (copilotImgInput.files?.[0]) loadCopilotImg(copilotImgInput.files[0]); copilotImgInput.value = ""; });
+    copilotImgDropZone.addEventListener("dragover", (e) => { e.preventDefault(); copilotImgDropZone.classList.add("dragover"); });
+    copilotImgDropZone.addEventListener("dragleave", () => copilotImgDropZone.classList.remove("dragover"));
+    copilotImgDropZone.addEventListener("drop", (e) => { e.preventDefault(); copilotImgDropZone.classList.remove("dragover"); if (e.dataTransfer.files?.[0]) loadCopilotImg(e.dataTransfer.files[0]); });
+    document.getElementById("btnOpenImgCompare").addEventListener("click", () => document.getElementById("imgCompareModal").classList.add("open"));
+    document.getElementById("btnCloseImgCompare").addEventListener("click", () => document.getElementById("imgCompareModal").classList.remove("open"));
+    document.getElementById("btnClearCopilotImg").addEventListener("click", () => {
+      if (copilotImgObjectUrl) { URL.revokeObjectURL(copilotImgObjectUrl); copilotImgObjectUrl = null; }
+      document.getElementById("copilotImgThumb").style.display = "none";
+      document.getElementById("copilotImgActions").style.display = "none";
+      document.getElementById("copilotImgPrompt").textContent = "Copilot出力PNGをここにドロップ（またはクリック）";
+    });
+
+    // --- Step 3: Recipe Review UI ---
+    function renderRecipeUI() {
+      const r = userState.v8Recipe;
+      selUnit.value = r.unit || "mm";
+      inpScale.value = r.scale ? String(r.scale) : "";
+
+      const sb = document.getElementById("scale-basis-box");
+      if (r.scaleBasis) { sb.style.display = "block"; sb.textContent = `縮尺根拠: ${r.scaleBasis}`; }
+      else sb.style.display = "none";
+
+      // Assumptions & Unknowns
+      const aBox = document.getElementById("recipe-assumptions-box");
+      aBox.innerHTML = (r.assumptions?.length > 0)
+        ? `<div class="badge-assumed" style="display:block;white-space:normal;margin-bottom:6px;padding:6px;"><strong>⚠ 仮定モデル（図面未記載のためAIが仮設定した項目）:</strong><br>・${r.assumptions.map(escapeHtml).join("<br>・")}</div>`
+        : "";
+      const uBox = document.getElementById("recipe-unknowns-box");
+      uBox.innerHTML = (r.unknowns?.length > 0)
+        ? `<div class="badge-warn" style="display:block;white-space:normal;margin-bottom:6px;padding:6px;"><strong>未確認事項:</strong><br>・${r.unknowns.map(escapeHtml).join("<br>・")}</div>`
+        : "";
+
+      // Status badge
+      const rb = document.getElementById("recipe-status-badge");
+      const total = r.bodies.length + r.flanges.length;
+      if (total > 0) {
+        const assCnt = r.bodies.filter((b) => b.enabled && b.isAssumed).length + r.flanges.filter((f) => f.enabled && f.isAssumed).length;
+        rb.textContent = assCnt > 0 ? `受信済 (仮定${assCnt}件)` : "受信済 (確定)";
+        rb.className = assCnt > 0 ? "badge-assumed" : "badge-ok";
+      } else {
+        rb.textContent = "未受信"; rb.className = "badge-warn";
+      }
+      document.getElementById("btnBatchConfirmAssumed").disabled = total === 0;
+
+      // Bodies
+      document.getElementById("body-count").textContent = String(r.bodies.length);
+      const bEl = document.getElementById("recipe-bodies-list");
+      if (r.bodies.length === 0) {
+        bEl.innerHTML = `<div class="note">ボディ未登録です（AI回答を受信するか、2D図形をクリックして追加してください）。</div>`;
+      } else {
+        bEl.innerHTML = r.bodies.map((b, idx) => {
+          const refId = b.kind === "EXTRUDE_LOOP" ? b.sourceId : (b.kind === "CYLINDER" ? b.nozzleId : "");
+          const hasRef = b.kind === "BOX" ? true : (refId ? Boolean(findV6Item(refId)) : (b.kind === "CYLINDER"));
+          const cls = !hasRef ? "error" : (b.isAssumed ? "assumed" : "confirmed");
+          const kindLbl = b.kind === "EXTRUDE_LOOP" ? `輪郭 ${b.sourceId}` : (b.kind === "BOX" ? `直方体 ${b.widthMm}×${b.depthMm}` : `円筒 Φ${b.diameterMm || "?"}${b.nozzleId ? ` (${b.nozzleId})` : ""}`);
+          return `
+            <div class="item-row ${cls}">
+              <div class="row" style="margin-bottom:4px;">
+                <input type="checkbox" data-b-chk="${idx}" ${b.enabled ? "checked" : ""} />
+                <span class="swatch" style="background:${escapeHtml(b.color)}"></span>
+                <strong class="ellipsis">${escapeHtml(b.name)}</strong>
+                <span class="badge-info">${escapeHtml(kindLbl)}</span>
+                <button class="mini-btn ${b.isAssumed ? "warn-btn" : "success"}" data-b-ass="${idx}" title="クリックで仮定/確定を切替">${b.isAssumed ? "仮定モデル" : "確定"}</button>
+                ${refId && hasRef ? `<button class="mini-btn" data-b-hi="${escapeHtml(refId)}">2D</button>` : ""}
+                <button class="mini-btn danger" data-b-del="${idx}">×</button>
+              </div>
+              <div class="grid2" style="margin-bottom:2px;">
+                <label class="field">床からのZ開始 (mm)
+                  <input type="number" data-b-z="${idx}" value="${b.zStartMm}" step="any" />
+                </label>
+                <label class="field">高さ / 長さ (mm)
+                  <input type="number" data-b-h="${idx}" value="${b.heightMm ?? ""}" step="any" />
+                </label>
+              </div>
+              ${b.reason ? `<div class="note">${escapeHtml(b.reason)}</div>` : ""}
+            </div>
+          `;
+        }).join("");
+
+        bEl.querySelectorAll("[data-b-chk]").forEach((el) => el.addEventListener("change", () => { r.bodies[+el.dataset.bChk].enabled = el.checked; renderRecipeUI(); markCadDirty(); }));
+        bEl.querySelectorAll("[data-b-ass]").forEach((el) => el.addEventListener("click", () => { const b = r.bodies[+el.dataset.bAss]; b.isAssumed = !b.isAssumed; renderRecipeUI(); markCadDirty(); }));
+        bEl.querySelectorAll("[data-b-z]").forEach((el) => el.addEventListener("change", () => { r.bodies[+el.dataset.bZ].zStartMm = parseFloat(el.value) || 0; markCadDirty(); }));
+        bEl.querySelectorAll("[data-b-h]").forEach((el) => el.addEventListener("change", () => { r.bodies[+el.dataset.bH].heightMm = parseFloat(el.value) || null; markCadDirty(); }));
+        bEl.querySelectorAll("[data-b-hi]").forEach((el) => el.addEventListener("click", () => focusAndOpenPopover(el.dataset.bHi)));
+        bEl.querySelectorAll("[data-b-del]").forEach((el) => el.addEventListener("click", () => { r.bodies.splice(+el.dataset.bDel, 1); renderRecipeUI(); markCadDirty(); }));
+      }
+
+      // Flanges (Strict Master Match)
+      document.getElementById("flange-count").textContent = String(r.flanges.length);
+      const fEl = document.getElementById("recipe-flanges-list");
+      if (r.flanges.length === 0) {
+        fEl.innerHTML = `<div class="note">フランジ未登録です。</div>`;
+      } else {
+        fEl.innerHTML = r.flanges.map((f, idx) => {
+          const sp = findFlangeSpec(userState.flangeMaster, f);
+          const masterOk = Boolean(sp && sp.verifiedStatus === "VERIFIED");
+          const cls = !masterOk ? "error" : (f.isAssumed ? "assumed" : "confirmed");
+          const spBadge = masterOk
+            ? `<span class="badge-ok">規格一致 (OD${sp.od}/${sp.boltCount}穴)</span>`
+            : `<span class="badge-err">規格未登録 (停止)</span>`;
+          return `
+            <div class="item-row ${cls}">
+              <div class="row" style="margin-bottom:4px;">
+                <input type="checkbox" data-f-chk="${idx}" ${f.enabled ? "checked" : ""} />
+                <strong class="ellipsis">No.${escapeHtml(f.tagNo)} ${escapeHtml(f.name)}</strong>
+                ${f.nozzleId ? `<span class="badge-info">${escapeHtml(f.nozzleId)}</span>` : ""}
+                ${spBadge}
+                <button class="mini-btn ${f.isAssumed ? "warn-btn" : "success"}" data-f-ass="${idx}">${f.isAssumed ? "仮定モデル" : "確定"}</button>
+                ${f.nozzleId && findV6Item(f.nozzleId) ? `<button class="mini-btn" data-f-hi="${escapeHtml(f.nozzleId)}">2D</button>` : ""}
+                <button class="mini-btn danger" data-f-del="${idx}">×</button>
+              </div>
+              <div class="grid3" style="margin-bottom:2px;">
+                <label class="field">取付Z (mm)
+                  <input type="number" data-f-z="${idx}" value="${f.zBaseMm}" step="any" />
+                </label>
+                <label class="field">突出長 (mm)
+                  <input type="number" data-f-proj="${idx}" value="${f.projectionLengthMm}" step="10" min="10" />
+                </label>
+                <label class="field">向き
+                  <select data-f-dir="${idx}">
+                    ${["+Z", "-Z", "+X", "-X", "+Y", "-Y"].map((d) => `<option value="${d}" ${f.axisDir === d ? "selected" : ""}>${d}</option>`).join("")}
+                  </select>
+                </label>
+              </div>
+              <div class="note">${escapeHtml(`${f.standard} ${f.rating} ${f.nominalSize} ${f.facing}${f.hasBlindFlange ? "/BF" : ""}`)}${f.reason ? ` — ${escapeHtml(f.reason)}` : ""}</div>
+            </div>
+          `;
+        }).join("");
+
+        fEl.querySelectorAll("[data-f-chk]").forEach((el) => el.addEventListener("change", () => { r.flanges[+el.dataset.fChk].enabled = el.checked; renderRecipeUI(); markCadDirty(); }));
+        fEl.querySelectorAll("[data-f-ass]").forEach((el) => el.addEventListener("click", () => { const f = r.flanges[+el.dataset.fAss]; f.isAssumed = !f.isAssumed; renderRecipeUI(); markCadDirty(); }));
+        fEl.querySelectorAll("[data-f-z]").forEach((el) => el.addEventListener("change", () => { r.flanges[+el.dataset.fZ].zBaseMm = parseFloat(el.value) || 0; markCadDirty(); }));
+        fEl.querySelectorAll("[data-f-proj]").forEach((el) => el.addEventListener("change", () => { const v = parseFloat(el.value); if (v > 0) { r.flanges[+el.dataset.fProj].projectionLengthMm = v; markCadDirty(); } }));
+        fEl.querySelectorAll("[data-f-dir]").forEach((el) => el.addEventListener("change", () => { r.flanges[+el.dataset.fDir].axisDir = el.value; markCadDirty(); }));
+        fEl.querySelectorAll("[data-f-hi]").forEach((el) => el.addEventListener("click", () => focusAndOpenPopover(el.dataset.fHi)));
+        fEl.querySelectorAll("[data-f-del]").forEach((el) => el.addEventListener("click", () => { r.flanges.splice(+el.dataset.fDel, 1); renderRecipeUI(); markCadDirty(); }));
+      }
+      evaluateV8Gates();
+    }
+
+    selUnit.addEventListener("change", () => { userState.v8Recipe.unit = selUnit.value; markCadDirty(); });
+    inpScale.addEventListener("change", () => {
+      const v = parseFloat(inpScale.value);
+      if (v > 0 && Number.isFinite(v)) {
+        userState.v8Recipe.scale = v;
+        userState.v8Recipe.scaleBasis = `手動入力 (k=${v})`;
+        renderRecipeUI(); markCadDirty();
+      }
+    });
+
+    document.getElementById("btnBatchConfirmAssumed").addEventListener("click", () => {
+      const r = userState.v8Recipe;
+      r.bodies.forEach((b) => { b.isAssumed = false; });
+      r.flanges.forEach((f) => { f.isAssumed = false; });
+      renderRecipeUI();
+      markCadDirty();
+      setStatus("すべての仮定モデル項目を「確定」へ切り替えました（再生成後に確定STEP保存可能）。");
+    });
+
+    document.getElementById("btnAddBodyManual").addEventListener("click", () => {
+      if (!v6Struct) return;
+      const targetId = activeAutoId || v6Struct.loops[0]?.id;
+      const item = findV6Item(targetId);
+      if (!item || (item.kind !== "LOOP" && item.kind !== "NOZZLE_GROUP")) {
+        alert("2D画面上の色付きループ (L#) または円 (N#) をクリックしてから押してください。");
+        return;
+      }
+      userState.v8Recipe.bodies.push(
+        item.kind === "LOOP"
+          ? { id: `BODY_M_${Date.now()}`, enabled: true, name: `本体_${item.id}`, kind: "EXTRUDE_LOOP", sourceId: item.id, zStartMm: 0, heightMm: 925, color: "#e8dcb5", isAssumed: true, reason: "2D画面から手動追加（仮定モデル）" }
+          : { id: `BODY_M_${Date.now()}`, enabled: true, name: `円筒_${item.id}`, kind: "CYLINDER", nozzleId: item.id, zStartMm: 0, diameterMm: userState.v8Recipe.scale ? Number((item.diameterRaw * userState.v8Recipe.scale).toFixed(1)) : 100, heightMm: 300, wallThicknessMm: 0, axisDir: "+Z", color: "#93c5fd", isAssumed: true, reason: "2D画面から手動追加（仮定モデル）" }
+      );
+      renderRecipeUI(); markCadDirty();
+    });
+
+    // --- 3D Build Execution (WASM) ---
+    function runBuild3D() {
+      const r = userState.v8Recipe;
+      if (!r.unit || !(r.scale > 0)) { alert("単位と縮尺倍率 k が未設定です。"); return; }
+
+      const orig = getRecipeOriginRaw();
+      const mmFactor = mmFactorOf(r.unit);
+      const builtFeatures = [];
+      let assumedCount = 0;
+
+      for (const b of r.bodies) {
+        if (!b.enabled) continue;
+        if (b.kind === "EXTRUDE_LOOP") {
+          const lp = findV6Item(b.sourceId);
+          const h = Number(b.heightMm);
+          if (!lp || lp.kind !== "LOOP" || !(h > 0)) continue;
+          builtFeatures.push({
+            id: b.id, name: b.name, enabled: true, color: b.color || "#e8dcb5", isAssumed: Boolean(b.isAssumed),
+            featureType: "EXTRUDE", booleanOp: b.booleanOp || "ADD_SEPARATE", workPlane: b.workPlane || "XY",
+            unit: r.unit, scale: r.scale, origin: orig, offset: { x: 0, y: 0, z: 0 },
+            toleranceRaw: v6Struct?.eps || 0.05, sourceEntityIds: lp.entityIds,
+            loop: JSON.parse(JSON.stringify(lp.loop)),
+            params: { startPos: (Number(b.zStartMm) || 0) / mmFactor, length: h / mmFactor }
+          });
+          if (b.isAssumed) assumedCount++;
+        } else if (b.kind === "BOX") {
+          const w = Number(b.widthMm), d = Number(b.depthMm), h = Number(b.heightMm);
+          if (!(w > 0) || !(d > 0) || !(h > 0)) continue;
+          builtFeatures.push({
+            id: b.id, name: b.name, enabled: true, color: b.color || "#a8a29e", isAssumed: Boolean(b.isAssumed),
+            featureType: "BOX", booleanOp: b.booleanOp || "ADD_SEPARATE", workPlane: "XY",
+            unit: "mm", scale: 1, origin: { x: 0, y: 0 },
+            offset: { x: Number(b.xMm) || 0, y: Number(b.yMm) || 0, z: Number(b.zStartMm) || 0 },
+            params: { widthMm: w, depthMm: d, heightMm: h }
+          });
+          if (b.isAssumed) assumedCount++;
+        } else if (b.kind === "CYLINDER") {
+          const pos = resolveNozzleXYMm(b.nozzleId, b.xMm, b.yMm);
+          const nzGeom = b.nozzleId ? findV6Item(b.nozzleId) : null;
+          const dia = Number(b.diameterMm) > 0
+            ? Number(b.diameterMm)
+            : (nzGeom?.diameterRaw ? Number((nzGeom.diameterRaw * r.scale * mmFactor).toFixed(2)) : 0);
+          const h = Number(b.heightMm);
+          if (!(dia > 0) || !(h > 0)) continue;
+          builtFeatures.push({
+            id: b.id, name: b.name, enabled: true, color: b.color || "#93c5fd", isAssumed: Boolean(b.isAssumed),
+            featureType: "SIMPLE_NOZZLE", booleanOp: b.booleanOp || "ADD_SEPARATE", workPlane: "XY",
+            unit: "mm", scale: 1, origin: { x: 0, y: 0 },
+            offset: { x: pos.x, y: pos.y, z: Number(b.zStartMm) || 0 },
+            params: { diameterMm: dia, projectionLengthMm: h, wallThicknessMm: Number(b.wallThicknessMm) || 0, axisDir: b.axisDir || "+Z" }
+          });
+          if (b.isAssumed) assumedCount++;
+        }
+      }
+
+      for (const f of r.flanges) {
+        if (!f.enabled) continue;
+        const sp = findFlangeSpec(userState.flangeMaster, f);
+        if (!sp || sp.verifiedStatus !== "VERIFIED") {
+          addCadLog(`[SKIP] No.${f.tagNo} ${f.name}: 規格マスター未登録 (${f.standard} ${f.rating} ${f.nominalSize} ${f.facing})`);
+          continue;
+        }
+        const pos = resolveNozzleXYMm(f.nozzleId, f.xMm, f.yMm);
+        builtFeatures.push({
+          id: f.id, name: `No.${f.tagNo}_${f.name} (${sp.standard} ${sp.rating} ${sp.nominalSize})`,
+          enabled: true, color: "#cbd5e1", isAssumed: Boolean(f.isAssumed),
+          featureType: "FLANGE_NOZZLE", booleanOp: "ADD_SEPARATE", workPlane: "XY",
+          unit: "mm", scale: 1, origin: { x: 0, y: 0 },
+          offset: { x: pos.x, y: pos.y, z: Number(f.zBaseMm) || 0 },
+          params: {
+            od: sp.od, pcd: sp.pcd, thickness: sp.thickness, boltCount: sp.boltCount,
+            boltHoleDia: sp.boltHoleDia, pipeOD: sp.pipeOD, facing: sp.facing,
+            rfDia: sp.rfDia, rfHeight: sp.rfHeight, hasBlindFlange: Boolean(f.hasBlindFlange),
+            axisDir: f.axisDir || "+Z", projectionLengthMm: Number(f.projectionLengthMm) || 150,
+            boltStartAngleDeg: null
+          }
+        });
+        if (f.isAssumed) assumedCount++;
+      }
+
+      if (builtFeatures.length === 0) {
+        alert("生成可能な有効パーツが0件です（規格未登録フランジや寸法空欄を確認してください）。");
+        return;
+      }
+
+      userState.features = builtFeatures;
+      userState.interfacePoints = r.flanges;
+      cadBuildState.busy = true;
+      cadBuildState.lastError = null;
+      cadBuildState.stepBlob = null;
+      cadBuildState.overallBoundsMm = null;
+      cadBuildState.builtAssumedCount = assumedCount;
+      evaluateV8Gates();
+      addCadLog(`=== V8 3D生成開始 (${builtFeatures.length}パーツ / うち仮定モデル ${assumedCount}件) ===`);
+
+      if (!cadWorker) {
+        cadWorker = new Worker("./cad_worker.js", { type: "module" });
+        cadWorker.onmessage = (e) => {
+          const msg = e.data;
+          if (msg.type === "log") addCadLog(msg.message);
+          else if (msg.type === "done") {
+            cadBuildState.busy = false; cadBuildState.dirty = false; cadBuildState.lastError = null;
+            cadBuildState.stepBlob = new Blob([msg.stepBuffer], { type: "application/step" });
+            cadBuildState.bodyCount = msg.meshBodies.length;
+            cadBuildState.overallBoundsMm = msg.overallBoundsMm || null;
+            render3DBodies(msg.meshBodies);
+            evaluateV8Gates();
+            setStatus(`3Dモデル完成 (${msg.meshBodies.length}ボディ) → 左下からSTEP保存できます`);
+          } else if (msg.type === "error") {
+            cadBuildState.busy = false; cadBuildState.lastError = msg.message;
+            addCadLog(`[ERROR] ${msg.message}`);
+            evaluateV8Gates();
+            alert(`3D生成エラー:\n${msg.message}`);
+          }
+        };
+        cadWorker.onerror = (err) => {
+          cadBuildState.busy = false; cadBuildState.lastError = err.message || "Workerエラー";
+          evaluateV8Gates();
+        };
+      }
+      cadWorker.postMessage({ cmd: "build_3d", features: builtFeatures, autoOriginMode: selAutoOrigin.value });
+    }
+
+    btnBuild3D.addEventListener("click", runBuild3D);
+    btnAbortCad.addEventListener("click", () => {
+      if (cadWorker) { cadWorker.terminate(); cadWorker = null; }
+      cadBuildState.busy = false; cadBuildState.lastError = "ユーザー中断";
+      evaluateV8Gates();
+    });
+
+    function downloadStep(suffix) {
+      if (!cadBuildState.stepBlob) return;
+      const base = (parsedData?.sourceFile?.name || "model").replace(/\.[^.]+$/, "");
+      const url = URL.createObjectURL(cadBuildState.stepBlob);
+      const a = document.createElement("a"); a.href = url; a.download = `${base}_${suffix}.step`; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      addCadLog(`${base}_${suffix}.step を保存しました。`);
+    }
+    btnSaveAssumedStep.addEventListener("click", () => { if (evaluateV8Gates().builtOk) downloadStep("ASSUMED"); });
+    btnSaveVerifiedStep.addEventListener("click", () => { if (evaluateV8Gates().verifiedOk) downloadStep("VERIFIED"); });
+
+    // --- 2D Popover ---
+    function closeBalloonPopover() { balloonPopover.classList.remove("open"); }
+    document.getElementById("btnClosePopover").addEventListener("click", closeBalloonPopover);
+
+    function focusAndOpenPopover(autoId) {
+      const item = findV6Item(autoId);
+      if (!item) return;
+      activeAutoId = item.id;
+      renderAutoOverlays();
+      zoomToBBox(item.bbox, 70);
+
+      const r = userState.v8Recipe;
+      const titleEl = document.getElementById("popTitle");
+      const bodyEl = document.getElementById("popBody");
+      const actEl = document.getElementById("popActions");
+
+      if (item.kind === "LOOP") {
+        titleEl.textContent = `閉ループ ${item.id}`;
+        const dim = r.scale > 0 ? `実寸: ${(item.widthRaw * r.scale).toFixed(0)} × ${(item.heightRaw * r.scale).toFixed(0)} ${r.unit}` : `図面長: ${item.widthRaw.toFixed(1)} × ${item.heightRaw.toFixed(1)}`;
+        bodyEl.innerHTML = `${escapeHtml(dim)}<br>辺数: ${item.segmentCount} / 内部円: ${item.insideCircleCount || 0}`;
+      } else if (item.kind === "NOZZLE_GROUP") {
+        titleEl.textContent = `${item.id}${item.boltHoleCount > 0 ? ` (${item.boltHoleCount}穴)` : ""}${item.isArcComposed ? " [円弧構成]" : ""}`;
+        const dim = r.scale > 0 ? `実寸径: Φ${(item.diameterRaw * r.scale).toFixed(1)} ${r.unit}` : `図面径: Φ${item.diameterRaw.toFixed(1)}`;
+        bodyEl.innerHTML = `${escapeHtml(dim)}<br>近傍文字: ${escapeHtml((item.nearbyLabels || []).join(", ") || "なし")}`;
+      } else {
+        titleEl.textContent = `表領域 ${item.id}`;
+        bodyEl.innerHTML = `${item.parsedTable?.rowCount || 0} 行を自動抽出済`;
+      }
+      actEl.innerHTML = `<button class="mini-btn" id="popFitAll">全体表示へ戻る</button>`;
+      document.getElementById("popFitAll").addEventListener("click", () => { zoomToBBox(getCurrentVisibleBBox(), 28); closeBalloonPopover(); });
+      balloonPopover.classList.add("open");
+    }
+
+    // --- 2D SVG Rendering ---
+    function buildArcPathD(cx, cy, r, startDeg, endDeg, cw = false) {
+      const a1 = (startDeg * Math.PI) / 180, a2 = (endDeg * Math.PI) / 180;
+      const x1 = cx + r * Math.cos(a1), y1 = -(cy + r * Math.sin(a1));
+      const x2 = cx + r * Math.cos(a2), y2 = -(cy + r * Math.sin(a2));
+      const delta = cw ? ((startDeg - endDeg) % 360 + 360) % 360 : ((endDeg - startDeg) % 360 + 360) % 360;
+      if (delta < 1e-6 || Math.abs(delta - 360) < 1e-6) {
+        const xm = cx - r * Math.cos(a1), ym = -(cy - r * Math.sin(a1));
+        return `M ${x1.toFixed(4)} ${y1.toFixed(4)} A ${r.toFixed(4)} ${r.toFixed(4)} 0 1 0 ${xm.toFixed(4)} ${ym.toFixed(4)} A ${r.toFixed(4)} ${r.toFixed(4)} 0 1 0 ${x1.toFixed(4)} ${y1.toFixed(4)}`;
+      }
+      return `M ${x1.toFixed(4)} ${y1.toFixed(4)} A ${r.toFixed(4)} ${r.toFixed(4)} 0 ${delta > 180 ? 1 : 0} ${cw ? 1 : 0} ${x2.toFixed(4)} ${y2.toFixed(4)}`;
+    }
+
+    function renderDxfToSvg() {
+      if (!parsedData) return;
+      const items = [];
+      let rendered = 0, skipped = 0, failed = 0;
+      const ptHalf = Math.max(0.6, Math.min(parsedData.bbox.width, parsedData.bbox.height) * 0.0025);
+      for (const ent of parsedData.entities) {
+        if (rendered >= 100000 || !ent.geometry) { ent.renderStatus = "skipped"; skipped++; continue; }
+        const g = ent.geometry;
+        const stroke = aciToHex(ent.effectiveColor, isLightBg);
+        const common = `data-id="${escapeHtml(ent.entityId)}" data-layer="${escapeHtml(ent.layer)}" data-color="${ent.effectiveColor}" data-lt="${escapeHtml(ent.effectiveLinetype)}" data-rtype="${escapeHtml(ent.rawType)}"`;
+        let dash = "";
+        const lt = ent.effectiveLinetype || "";
+        if (lt.includes("CENTER")) dash = ' stroke-dasharray="10 3 2 3"';
+        else if (lt.includes("DASH") || lt.includes("HIDDEN")) dash = ' stroke-dasharray="6 3"';
+        else if (lt.includes("DOT")) dash = ' stroke-dasharray="2 3"';
+        let m = "";
+        try {
+          if (ent.rawType === "LINE" && g.start && g.end) m = `<line class="dxf-ent" ${common} x1="${g.start.x.toFixed(4)}" y1="${(-g.start.y).toFixed(4)}" x2="${g.end.x.toFixed(4)}" y2="${(-g.end.y).toFixed(4)}" stroke="${stroke}"${dash}/>`;
+          else if (ent.rawType === "CIRCLE" && g.center && g.radius > 0) m = `<circle class="dxf-ent" ${common} cx="${g.center.x.toFixed(4)}" cy="${(-g.center.y).toFixed(4)}" r="${g.radius.toFixed(4)}" stroke="${stroke}"${dash}/>`;
+          else if (ent.rawType === "ARC" && g.center && g.radius > 0) m = `<path class="dxf-ent" ${common} d="${buildArcPathD(g.center.x, g.center.y, g.radius, g.startAngleDeg, g.endAngleDeg, false)}" stroke="${stroke}"${dash}/>`;
+          else if ((ent.rawType === "LWPOLYLINE" || ent.rawType === "POLYLINE") && Array.isArray(g.vertices) && g.vertices.length >= 2) {
+            const pts = g.vertices.map((v) => `${v.x.toFixed(4)},${(-v.y).toFixed(4)}`).join(" ");
+            m = `<${g.closed ? "polygon" : "polyline"} class="dxf-ent" ${common} points="${pts}" stroke="${stroke}"${dash}/>`;
+          } else if (ent.rawType === "POINT" && g.position) {
+            const px = g.position.x, py = -g.position.y;
+            m = `<path class="dxf-point" ${common} d="M ${(px - ptHalf).toFixed(3)} ${py.toFixed(3)} L ${(px + ptHalf).toFixed(3)} ${py.toFixed(3)} M ${px.toFixed(3)} ${(py - ptHalf).toFixed(3)} L ${px.toFixed(3)} ${(py + ptHalf).toFixed(3)}" stroke="#f59e0b"/>`;
+          } else if ((ent.rawType === "TEXT" || ent.rawType === "MTEXT") && g.position && ent.text) {
+            const tx = g.position.x, ty = -g.position.y;
+            const fh = Math.max(0.5, ent.text.height || 3);
+            const rot = -(ent.text.rotationDeg || 0);
+            const clean = ent.text.value.replace(/\\P/g, " ").replace(/\{|\}/g, "");
+            m = `<text class="dxf-text" ${common} x="${tx.toFixed(4)}" y="${ty.toFixed(4)}" font-size="${fh.toFixed(3)}" fill="${stroke}" transform="rotate(${rot.toFixed(2)} ${tx.toFixed(4)} ${ty.toFixed(4)})">${escapeHtml(clean)}</text>`;
+          } else { ent.renderStatus = "skipped"; skipped++; continue; }
+          ent.renderStatus = "rendered"; rendered++; items.push(m);
+        } catch (_) { ent.renderStatus = "failed"; failed++; }
+      }
+      userState.renderSummary = { rendered, skipped, failed };
+      svgEntitiesRoot.innerHTML = items.join("");
+      applyFiltersToSvg();
+    }
+
+    function applyFiltersToSvg() {
+      if (!parsedData) return;
+      const sp = chkShowPoint.checked, st = chkShowText.checked;
+      svgEntitiesRoot.querySelectorAll("[data-id]").forEach((el) => {
+        let vis = visibleLayers.has(el.dataset.layer) && visibleColors.has(el.dataset.color) && visibleLinetypes.has(el.dataset.lt);
+        if (el.dataset.rtype === "POINT" && !sp) vis = false;
+        if ((el.dataset.rtype === "TEXT" || el.dataset.rtype === "MTEXT") && !st) vis = false;
+        el.style.display = vis ? "" : "none";
+      });
+    }
+
+    function renderAutoOverlays() {
+      if (!v6Struct || !chkShowAutoOverlay.checked) { svgLoopsRoot.innerHTML = ""; return; }
+      const parts = [];
+      const fsL = 13 / view.zoom, fsN = 10 / view.zoom;
+      const showSmall = chkShowSmallLoops.checked;
+      const maxArea = v6Struct.loops[0]?.areaRaw || 1;
+
+      v6Struct.tables.forEach((tb) => {
+        const b = tb.bbox, isAct = activeAutoId === tb.id;
+        parts.push(`<rect class="auto-shape" data-autoid="${tb.id}" x="${b.minX}" y="${-b.maxY}" width="${b.width}" height="${b.height}" fill="none" stroke="#64748b" stroke-dasharray="6 4" stroke-width="${isAct ? 2.8 : 1.4}"/>`);
+        const bw = (tb.id.length * 8 + 10) / view.zoom, bh = 16 / view.zoom;
+        parts.push(`<g class="auto-badge" data-autoid="${tb.id}"><rect x="${b.minX}" y="${-b.maxY - bh}" width="${bw}" height="${bh}" fill="#475569"/><text x="${b.minX + bw / 2}" y="${-b.maxY - 4 / view.zoom}" text-anchor="middle" fill="#fff" font-size="${fsN}" font-weight="bold" font-family="Consolas,sans-serif">${tb.id}</text></g>`);
+      });
+
+      v6Struct.loops.slice(0, 25).forEach((lp, idx) => {
+        if (!showSmall && lp.areaRaw < maxArea * 0.04) return;
+        const col = LOOP_PALETTE[idx % LOOP_PALETTE.length];
+        const isAct = activeAutoId === lp.id;
+        const pts = lp.loop.map((s) => `${s.snappedStart.x.toFixed(3)},${(-s.snappedStart.y).toFixed(3)}`).join(" ");
+        parts.push(`<polygon class="auto-shape" data-autoid="${lp.id}" points="${pts}" fill="${col}" fill-opacity="${isAct ? 0.25 : 0.1}" stroke="${col}" stroke-width="${isAct ? 3.2 : 1.9}"/>`);
+        const cx = lp.center.x, cy = -lp.center.y, bw = (lp.id.length * 8 + 12) / view.zoom, bh = 18 / view.zoom;
+        parts.push(`<g class="auto-badge" data-autoid="${lp.id}"><rect x="${cx - bw / 2}" y="${cy - bh / 2}" width="${bw}" height="${bh}" rx="${3 / view.zoom}" fill="${col}" stroke="#000" stroke-width="${1 / view.zoom}"/><text x="${cx}" y="${cy + 4 / view.zoom}" text-anchor="middle" fill="#fff" font-size="${fsL}" font-weight="bold" font-family="Consolas,sans-serif">${lp.id}</text></g>`);
+      });
+
+      v6Struct.nozzles.slice(0, 45).forEach((nz) => {
+        const isAct = activeAutoId === nz.id;
+        const col = nz.isArcComposed ? "#0284c7" : "#ea580c";
+        const cx = nz.center.x, cy = -nz.center.y, r = nz.radiusRaw;
+        const lbl = nz.boltHoleCount > 0 ? `${nz.id}(${nz.boltHoleCount}穴)` : nz.id;
+        parts.push(`<circle class="auto-shape" data-autoid="${nz.id}" cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="${isAct ? 0.3 : 0.1}" stroke="${col}" stroke-width="${isAct ? 3.2 : 1.8}"/>`);
+        const ly = cy - r - 8 / view.zoom, bw = (lbl.length * 6.5 + 8) / view.zoom, bh = 14 / view.zoom;
+        parts.push(`<g class="auto-badge" data-autoid="${nz.id}"><rect x="${cx - bw / 2}" y="${ly - bh / 2}" width="${bw}" height="${bh}" rx="${2 / view.zoom}" fill="${col}" stroke="#000" stroke-width="${0.8 / view.zoom}"/><text x="${cx}" y="${ly + 3.5 / view.zoom}" text-anchor="middle" fill="#fff" font-size="${fsN}" font-weight="bold" font-family="Consolas,sans-serif">${lbl}</text></g>`);
+      });
+
+      svgLoopsRoot.innerHTML = parts.join("");
+    }
+
+    function renderOverlays() {
+      svgOverlayRoot.innerHTML = calibPts.map((p) =>
+        `<circle cx="${p.x}" cy="${-p.y}" r="${5 / view.zoom}" fill="none" stroke="#38bdf8" vector-effect="non-scaling-stroke" stroke-width="2"/>`
+      ).join("");
+    }
+
+    function applyViewTransform() {
+      svgViewportRoot.setAttribute("transform", `translate(${view.tx}, ${view.ty}) scale(${view.zoom})`);
+      renderAutoOverlays();
+      renderOverlays();
+    }
+    function zoomToBBox(b, padPx = 36) {
+      const rect = svgContainer.getBoundingClientRect();
+      if (!b || rect.width < 10 || rect.height < 10) return;
+      const w = Math.max(b.maxX - b.minX, 1), h = Math.max(b.maxY - b.minY, 1);
+      view.zoom = Math.max(1e-5, Math.min((rect.width - padPx * 2) / w, (rect.height - padPx * 2) / h));
+      view.tx = rect.width / 2 - ((b.minX + b.maxX) / 2) * view.zoom;
+      view.ty = rect.height / 2 + ((b.minY + b.maxY) / 2) * view.zoom;
+      applyViewTransform();
+    }
+    function screenToDxf(clientX, clientY) {
+      const rect = svgContainer.getBoundingClientRect();
+      return { x: (clientX - rect.left - view.tx) / view.zoom, y: -(clientY - rect.top - view.ty) / view.zoom };
+    }
+    function findNearestSnap(dxfPt) {
+      if (!chkSnap.checked || !parsedData) return { pt: dxfPt, snapped: false };
+      let best = null, bestD = 12 / view.zoom;
+      for (const ent of parsedData.entities) {
+        if (!isEntityVisibleByFilters(ent) || ent.renderStatus !== "rendered") continue;
+        for (const sp of getSnapPoints(ent)) {
+          const d = dist2D(dxfPt, sp);
+          if (d < bestD) { bestD = d; best = sp; }
+        }
+      }
+      return best ? { pt: { x: best.x, y: best.y }, snapped: true } : { pt: dxfPt, snapped: false };
+    }
+
+    // --- 2D Events ---
+    svgContainer.addEventListener("contextmenu", (e) => e.preventDefault());
+    svgContainer.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const rect = svgContainer.getBoundingClientRect();
+      const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const newZoom = Math.max(1e-4, Math.min(10000, view.zoom * factor));
+      view.tx = sx - ((sx - view.tx) / view.zoom) * newZoom;
+      view.ty = sy - ((sy - view.ty) / view.zoom) * newZoom;
+      view.zoom = newZoom;
+      applyViewTransform();
+    }, { passive: false });
+
+    svgContainer.addEventListener("mousedown", (e) => {
+      if (!parsedData) return;
+      if (e.button === 1 || e.button === 2 || (e.button === 0 && mode === "inspect" && e.target === dxfSvg)) {
+        isPanning = true; panStart = { x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty };
+        svgContainer.classList.add("dragging");
+      }
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!parsedData) return;
+      if (isPanning) { view.tx = panStart.tx + (e.clientX - panStart.x); view.ty = panStart.ty + (e.clientY - panStart.y); applyViewTransform(); return; }
+      const p = screenToDxf(e.clientX, e.clientY);
+      const r = userState.v8Recipe;
+      const orig = getRecipeOriginRaw();
+      const sc = r.scale > 0
+        ? `(${((p.x - orig.x) * r.scale).toFixed(1)}, ${((p.y - orig.y) * r.scale).toFixed(1)}) ${r.unit}`
+        : "縮尺未確定";
+      hudCoords.textContent = `図面: (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) | 実寸: ${sc}`;
+    });
+    window.addEventListener("mouseup", () => { if (isPanning) { isPanning = false; svgContainer.classList.remove("dragging"); } });
+
+    dxfSvg.addEventListener("click", (e) => {
+      if (!parsedData) return;
+      if (mode === "calibX" || mode === "calibY") {
+        const sn = findNearestSnap(screenToDxf(e.clientX, e.clientY));
+        calibPts.push(sn.pt); renderOverlays();
+        if (calibPts.length < 2) { setStatus("1点目取得。もう片方の端をクリックしてください。"); return; }
+        const actual = parseFloat(document.getElementById("inpXyActual").value);
+        const res = calcScaleFromTwoPoints(calibPts[0], calibPts[1], actual);
+        if (!res.ok) { alert(res.error); calibPts = []; renderOverlays(); return; }
+        if (mode === "calibX") xyMeas.kx = actual / Math.max(res.dx, 1e-6);
+        else xyMeas.ky = actual / Math.max(res.dy, 1e-6);
+        document.getElementById("xy-check-result").textContent = calcScaleXYCheck(xyMeas.kx, xyMeas.ky, 1.0).message;
+        mode = "inspect"; calibPts = []; svgContainer.classList.remove("mode-select");
+        modeIndicator.textContent = "2D: バルーンクリックで詳細表示";
+        renderOverlays();
+        return;
+      }
+      const hit = e.target.closest("[data-autoid]");
+      if (hit) focusAndOpenPopover(hit.dataset.autoid);
+    });
+
+    document.getElementById("btnFitView").addEventListener("click", () => parsedData && zoomToBBox(getCurrentVisibleBBox(), 28));
+    document.getElementById("btnToggleBg").addEventListener("click", () => { isLightBg = !isLightBg; svgContainer.classList.toggle("light-bg", isLightBg); renderDxfToSvg(); });
+    chkShowText.addEventListener("change", applyFiltersToSvg);
+    chkShowPoint.addEventListener("change", applyFiltersToSvg);
+    chkShowAutoOverlay.addEventListener("change", renderAutoOverlays);
+    chkShowSmallLoops.addEventListener("change", renderAutoOverlays);
+
+    // --- Admin Drawer ---
+    function renderAuditPanel() {
+      const d = parsedData;
+      document.getElementById("audit-file-info").innerHTML = `
+        <div class="k">ファイル</div><div>${escapeHtml(d.sourceFile.name)}</div>
+        <div class="k">SHA-256</div><div style="font-family:Consolas,monospace;font-size:10px">${escapeHtml(d.sourceFile.sha256.slice(0, 24))}...</div>
+        <div class="k">DXF版 / 文字</div><div>${escapeHtml(d.sourceFile.acadVer)} / ${escapeHtml(d.encoding.used)}</div>
+        <div class="k">DXF単位</div><div>${escapeHtml(d.unit.label)}</div>
+      `;
+      document.getElementById("audit-reconcile-body").innerHTML = d.reconciliation.map((r) => `
+        <tr><td>${escapeHtml(r.type)}</td><td class="num">${r.rawCount}</td><td class="num">${r.parserCount ?? "N/A"}</td><td><span class="${r.status === "MATCH" ? "badge-ok" : "badge-warn"}">${escapeHtml(r.status)}</span></td></tr>
+      `).join("");
+      document.getElementById("audit-issue-count").textContent = `${d.issues.length}件`;
+      document.getElementById("audit-issues-list").innerHTML = d.issues.map((iss) => `
+        <div style="border-bottom:1px solid #2e3440;padding:3px 0;font-size:11px;"><strong>${escapeHtml(iss.code)}</strong>: ${escapeHtml(iss.message)}</div>
+      `).join("");
+    }
+
+    function renderFiltersPanel() {
+      if (!parsedData) return;
+      const lEl = document.getElementById("layers-list");
+      lEl.innerHTML = [...parsedData.layers].sort((a, b) => a.name.localeCompare(b.name, "ja")).map((l) => `
+        <label class="filter-item"><input type="checkbox" class="chk-layer" data-layer="${escapeHtml(l.name)}" ${visibleLayers.has(l.name) ? "checked" : ""} /><span class="ellipsis">${escapeHtml(l.name)}</span><span class="num">${l.count}</span></label>
+      `).join("");
+      lEl.querySelectorAll(".chk-layer").forEach((c) => c.addEventListener("change", () => { if (c.checked) visibleLayers.add(c.dataset.layer); else visibleLayers.delete(c.dataset.layer); applyFiltersToSvg(); }));
+
+      const cEl = document.getElementById("colors-list");
+      cEl.innerHTML = (parsedData.colors || []).map((c) => `
+        <label class="filter-item"><input type="checkbox" class="chk-color" data-color="${c.colorIndex}" ${visibleColors.has(String(c.colorIndex)) ? "checked" : ""} /><span class="swatch" style="background:${aciToHex(c.colorIndex)}"></span><span class="ellipsis">ACI ${c.colorIndex}</span><span class="num">${c.count}</span></label>
+      `).join("");
+      cEl.querySelectorAll(".chk-color").forEach((c) => c.addEventListener("change", () => { if (c.checked) visibleColors.add(c.dataset.color); else visibleColors.delete(c.dataset.color); applyFiltersToSvg(); }));
+
+      const ltEl = document.getElementById("linetypes-list");
+      ltEl.innerHTML = (parsedData.linetypes || []).map((lt) => `
+        <label class="filter-item"><input type="checkbox" class="chk-lt" data-lt="${escapeHtml(lt.linetype)}" ${visibleLinetypes.has(lt.linetype) ? "checked" : ""} /><span class="ellipsis">${escapeHtml(lt.linetype)}</span><span class="num">${lt.count}</span></label>
+      `).join("");
+      ltEl.querySelectorAll(".chk-lt").forEach((c) => c.addEventListener("change", () => { if (c.checked) visibleLinetypes.add(c.dataset.lt); else visibleLinetypes.delete(c.dataset.lt); applyFiltersToSvg(); }));
+    }
+
+    document.getElementById("btnLayersAllOn").addEventListener("click", () => { parsedData?.layers.forEach((l) => visibleLayers.add(l.name)); renderFiltersPanel(); applyFiltersToSvg(); });
+    document.getElementById("btnLayersAllOff").addEventListener("click", () => { visibleLayers.clear(); renderFiltersPanel(); applyFiltersToSvg(); });
+    document.getElementById("btnColorsAllOn").addEventListener("click", () => { parsedData?.colors?.forEach((c) => visibleColors.add(String(c.colorIndex))); renderFiltersPanel(); applyFiltersToSvg(); });
+    document.getElementById("btnColorsAllOff").addEventListener("click", () => { visibleColors.clear(); renderFiltersPanel(); applyFiltersToSvg(); });
+    document.getElementById("btnLtAllOn").addEventListener("click", () => { parsedData?.linetypes?.forEach((lt) => visibleLinetypes.add(lt.linetype)); renderFiltersPanel(); applyFiltersToSvg(); });
+    document.getElementById("btnLtContinuousOnly").addEventListener("click", () => { visibleLinetypes = new Set(["CONTINUOUS"]); renderFiltersPanel(); applyFiltersToSvg(); });
+
+    function renderFlangeMasterTable() {
+      const ver = userState.flangeMaster.filter((m) => m.verifiedStatus === "VERIFIED").length;
+      document.getElementById("flange-master-count").textContent = `${ver}/${userState.flangeMaster.length}件`;
+      document.getElementById("flange-master-tbody").innerHTML = userState.flangeMaster.map((m) => `
+        <tr><td>${escapeHtml(m.standard)}</td><td>${escapeHtml(m.rating)}</td><td>${escapeHtml(m.nominalSize)}</td><td>${escapeHtml(m.facing)}</td><td class="num">${m.od}</td><td class="num">${m.pcd}</td><td class="num">${m.boltCount}-Φ${m.boltHoleDia}</td><td><span class="${m.verifiedStatus === "VERIFIED" ? "badge-ok" : "badge-warn"}">${escapeHtml(m.verifiedStatus)}</span></td></tr>
+      `).join("");
+    }
+    document.getElementById("btnExportFlangeCsv").addEventListener("click", () => {
+      const blob = new Blob([exportFlangeMasterCsvString(userState.flangeMaster)], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a"); a.href = url; a.download = "flange_master_template.csv"; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    document.getElementById("btnImportFlangeMaster").addEventListener("click", () => flangeCsvInput.click());
+    flangeCsvInput.addEventListener("change", async () => {
+      const f = flangeCsvInput.files?.[0]; flangeCsvInput.value = "";
+      if (!f) return;
+      try {
+        const txt = await f.text();
+        const imp = f.name.toLowerCase().endsWith(".json") ? JSON.parse(txt) : parseFlangeMasterCsv(txt);
+        const map = new Map(userState.flangeMaster.map((m) => [m.id, m]));
+        for (const r of imp) map.set(r.id, r);
+        userState.flangeMaster = Array.from(map.values());
+        renderFlangeMasterTable(); renderRecipeUI();
+        setStatus(`規格マスターへ ${imp.length} 件取込完了。`);
+      } catch (err) { alert(`規格マスター読込エラー: ${err?.message || err}`); }
+    });
+
+    selAutoOrigin.addEventListener("change", markCadDirty);
+    document.getElementById("btnCalibX").addEventListener("click", () => { mode = "calibX"; calibPts = []; adminDrawer.classList.remove("open"); modeIndicator.textContent = "2D: X方向2点クリック"; svgContainer.classList.add("mode-select"); });
+    document.getElementById("btnCalibY").addEventListener("click", () => { mode = "calibY"; calibPts = []; adminDrawer.classList.remove("open"); modeIndicator.textContent = "2D: Y方向2点クリック"; svgContainer.classList.add("mode-select"); });
+
+    document.getElementById("btnSaveProject").addEventListener("click", () => exportProjectJson(parsedData, userState));
+    document.getElementById("btnLoadProject").addEventListener("click", () => projectFileInput.click());
+    projectFileInput.addEventListener("change", async () => {
+      const f = projectFileInput.files?.[0]; projectFileInput.value = "";
+      if (!f) return;
+      try {
+        const obj = JSON.parse(await f.text());
+        if (obj.v8Recipe) {
+          userState.v8Recipe = obj.v8Recipe;
+          renderRecipeUI(); markCadDirty();
+          setStatus(`プロジェクト '${f.name}' を復元しました。`);
+        }
+      } catch (err) { alert(`PJ読込エラー: ${err?.message || err}`); }
+    });
+
+    document.getElementById("btnExpCsv").addEventListener("click", () => parsedData && exportEntitiesCsv(parsedData));
+    document.getElementById("btnExpJson").addEventListener("click", () => parsedData && exportAuditJson(parsedData, userState, null));
+    document.getElementById("btnExpHtml").addEventListener("click", () => {
+      if (!parsedData) return;
+      const g = evaluateV8Gates();
+      exportAuditHtml(parsedData, userState, { allowed: g.verifiedOk, reason: g.verifiedOk ? "確定STEP可能" : "仮定モデル/未確認あり" }, null);
+    });
+
+    renderFlangeMasterTable();
+    renderRecipeUI();
+    initClipboardBridge();
+  </script>
+</body>
+</html>

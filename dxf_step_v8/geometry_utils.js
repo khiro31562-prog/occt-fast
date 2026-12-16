@@ -1,0 +1,2065 @@
+// geometry_utils.js — 縮尺検証(X/Y独立)・閉ループ検証・投影図クラスタリング・外形整合・寸法/表抽出
+// すべての数値計算は前提条件と適用範囲を明示した上で実行する（無断補完・自動補正なし）
+
+export const UNIT_TO_MM = {
+  mm: 1.0,
+  cm: 10.0,
+  m: 1000.0,
+  inch: 25.4
+};
+
+export function dist2D(a, b) {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  return Math.hypot(dx, dy);
+}
+
+/**
+ * 2点キャリブレーションによる縮尺係数 k の算出
+ * 前提条件: XY等倍の直交投影ビュー内であること
+ * 適用範囲: 単一尺度で描かれた領域内
+ */
+export function calcScaleFromTwoPoints(p1, p2, actualLength) {
+  if (!p1 || !p2) return { ok: false, error: "2点が未指定です。" };
+  const rawDist = dist2D(p1, p2);
+  if (!(rawDist > 0)) return { ok: false, error: "2点の図面距離が0です。" };
+  if (!(actualLength > 0) || !Number.isFinite(actualLength)) {
+    return { ok: false, error: "実寸には正の数値を入力してください。" };
+  }
+  return {
+    ok: true,
+    rawDist,
+    dx: Math.abs(p2.x - p1.x),
+    dy: Math.abs(p2.y - p1.y),
+    scale: actualLength / rawDist
+  };
+}
+
+/**
+ * X/Y 独立スケール検証（Non-Scale監査）
+ * 計算式: δ(%) = |kx - ky| / max(kx, ky) * 100
+ * 前提条件: 同一ビュー内の水平基準寸法(X)と垂直基準寸法(Y)がそれぞれ正の図面距離・実寸を持つこと
+ * 適用範囲: 直交投影ビュー内の等倍性確認。許容差(tolPercent)が空欄/nullの場合は合否判定を行わず数値のみ返す。
+ */
+export function calcScaleXYCheck(kx, ky, tolPercent = null) {
+  if (!(kx > 0) || !(ky > 0) || !Number.isFinite(kx) || !Number.isFinite(ky)) {
+    return {
+      ready: false,
+      status: "INCOMPLETE",
+      diffPercent: null,
+      ratio: null,
+      message: "X方向・Y方向の両方のスケール測定が完了していません。"
+    };
+  }
+  const maxK = Math.max(kx, ky);
+  const diffPercent = (Math.abs(kx - ky) / maxK) * 100;
+  const ratio = kx / ky;
+
+  if (tolPercent === null || tolPercent === undefined || !Number.isFinite(tolPercent) || tolPercent < 0) {
+    return {
+      ready: true,
+      status: "MEASURED_NO_THRESHOLD",
+      diffPercent,
+      ratio,
+      message: `X/Y比率差 δ=${diffPercent.toFixed(3)}% (kx=${kx.toFixed(6)}, ky=${ky.toFixed(6)}, 比=${ratio.toFixed(5)}) ※許容差未指定のため合否判定なし`
+    };
+  }
+
+  const passed = diffPercent <= tolPercent;
+  return {
+    ready: true,
+    status: passed ? "UNIFORM_OK" : "NON_UNIFORM_WARN",
+    diffPercent,
+    ratio,
+    passed,
+    tolPercent,
+    message: passed
+      ? `等倍性OK: δ=${diffPercent.toFixed(3)}% <= 許容差 ${tolPercent}% (kx=${kx.toFixed(6)}, ky=${ky.toFixed(6)})`
+      : `非等倍警告(Non-Scale疑い): δ=${diffPercent.toFixed(3)}% > 許容差 ${tolPercent}% (kx=${kx.toFixed(6)}, ky=${ky.toFixed(6)})。等倍前提の変換は寸法誤差を生じます。`
+  };
+}
+
+/**
+ * Polylineのbulge値を円弧パラメータへ変換
+ */
+export function bulgeToArc(p1, p2, bulge) {
+  const chord = dist2D(p1, p2);
+  if (chord <= 1e-12) return null;
+  const theta = 4 * Math.atan(bulge);
+  const sinHalf = Math.sin(theta / 2);
+  if (Math.abs(sinHalf) < 1e-12) return null;
+  const radius = Math.abs(chord / (2 * sinHalf));
+  const mx = (p1.x + p2.x) / 2;
+  const my = (p1.y + p2.y) / 2;
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const nx = -dy / chord;
+  const ny = dx / chord;
+  const h = (chord / 2) * (1 / Math.tan(theta / 2));
+  const cx = mx + nx * h;
+  const cy = my + ny * h;
+  const startAngleDeg = (Math.atan2(p1.y - cy, p1.x - cx) * 180) / Math.PI;
+  const endAngleDeg = (Math.atan2(p2.y - cy, p2.x - cx) * 180) / Math.PI;
+  return {
+    center: { x: cx, y: cy },
+    radius,
+    startAngleDeg: (startAngleDeg + 360) % 360,
+    endAngleDeg: (endAngleDeg + 360) % 360,
+    cw: bulge < 0
+  };
+}
+
+/**
+ * ARCセグメント上の正確な中点を算出
+ */
+export function computeArcMidPoint(arcSeg) {
+  const startDeg = arcSeg.startAngleDeg;
+  const endDeg = arcSeg.endAngleDeg;
+  const delta = arcSeg.cw
+    ? -(((startDeg - endDeg) % 360 + 360) % 360)
+    : (((endDeg - startDeg) % 360 + 360) % 360);
+  const midRad = ((startDeg + delta / 2) * Math.PI) / 180;
+  return {
+    x: arcSeg.center.x + arcSeg.radius * Math.cos(midRad),
+    y: arcSeg.center.y + arcSeg.radius * Math.sin(midRad)
+  };
+}
+
+/**
+ * 単一エンティティの2D軸平行バウンディングボックスを算出
+ */
+export function getEntityBBox(ent) {
+  if (!ent) return null;
+  if (ent.bbox && Number.isFinite(ent.bbox.minX)) return ent.bbox;
+  const g = ent.geometry;
+  if (!g) return null;
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const add = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  };
+
+  if (ent.rawType === "LINE" && g.start && g.end) {
+    add(g.start.x, g.start.y);
+    add(g.end.x, g.end.y);
+  } else if (ent.rawType === "CIRCLE" && g.center && g.radius > 0) {
+    add(g.center.x - g.radius, g.center.y - g.radius);
+    add(g.center.x + g.radius, g.center.y + g.radius);
+  } else if (ent.rawType === "ARC" && g.center && g.radius > 0) {
+    const a1 = (g.startAngleDeg * Math.PI) / 180;
+    const a2 = (g.endAngleDeg * Math.PI) / 180;
+    add(g.center.x + g.radius * Math.cos(a1), g.center.y + g.radius * Math.sin(a1));
+    add(g.center.x + g.radius * Math.cos(a2), g.center.y + g.radius * Math.sin(a2));
+    // 円弧が通過する軸極値(0, 90, 180, 270度)も考慮
+    const s = ((g.startAngleDeg % 360) + 360) % 360;
+    const e = ((g.endAngleDeg % 360) + 360) % 360;
+    const span = ((e - s) % 360 + 360) % 360;
+    for (const deg of [0, 90, 180, 270]) {
+      const off = ((deg - s) % 360 + 360) % 360;
+      if (off <= span + 1e-6) {
+        const rad = (deg * Math.PI) / 180;
+        add(g.center.x + g.radius * Math.cos(rad), g.center.y + g.radius * Math.sin(rad));
+      }
+    }
+  } else if ((ent.rawType === "LWPOLYLINE" || ent.rawType === "POLYLINE") && Array.isArray(g.vertices)) {
+    for (const v of g.vertices) add(v.x, v.y);
+  } else if (ent.rawType === "SPLINE" && Array.isArray(g.controlPoints)) {
+    for (const v of g.controlPoints) add(v.x, v.y);
+  } else if (g.position) {
+    add(g.position.x, g.position.y);
+  }
+
+  if (!Number.isFinite(minX)) return null;
+  return { minX, minY, maxX, maxY };
+}
+
+/**
+ * エンティティから線分・円弧セグメント配列を抽出（閉ループ構築用）
+ */
+export function extractPrimitivesFromEntity(ent) {
+  const prims = [];
+  if (!ent || !ent.geometry) return prims;
+  const g = ent.geometry;
+  const t = ent.rawType;
+
+  if (t === "LINE" && g.start && g.end) {
+    if (dist2D(g.start, g.end) > 1e-12) {
+      prims.push({
+        entityId: ent.entityId,
+        type: "LINE",
+        start: { x: g.start.x, y: g.start.y },
+        end: { x: g.end.x, y: g.end.y }
+      });
+    }
+  } else if (t === "ARC" && g.center && Number.isFinite(g.radius) && g.radius > 0) {
+    const a1 = (g.startAngleDeg * Math.PI) / 180;
+    const a2 = (g.endAngleDeg * Math.PI) / 180;
+    const arcObj = {
+      entityId: ent.entityId,
+      type: "ARC",
+      center: { x: g.center.x, y: g.center.y },
+      radius: g.radius,
+      startAngleDeg: g.startAngleDeg,
+      endAngleDeg: g.endAngleDeg,
+      cw: false,
+      start: {
+        x: g.center.x + g.radius * Math.cos(a1),
+        y: g.center.y + g.radius * Math.sin(a1)
+      },
+      end: {
+        x: g.center.x + g.radius * Math.cos(a2),
+        y: g.center.y + g.radius * Math.sin(a2)
+      }
+    };
+    arcObj.mid = computeArcMidPoint(arcObj);
+    prims.push(arcObj);
+  } else if ((t === "LWPOLYLINE" || t === "POLYLINE") && Array.isArray(g.vertices) && g.vertices.length >= 2) {
+    const verts = g.vertices;
+    const count = g.closed ? verts.length : verts.length - 1;
+    for (let i = 0; i < count; i++) {
+      const p1 = verts[i];
+      const p2 = verts[(i + 1) % verts.length];
+      if (dist2D(p1, p2) <= 1e-12) continue;
+      if (p1.bulge && Math.abs(p1.bulge) > 1e-9) {
+        const arc = bulgeToArc(p1, p2, p1.bulge);
+        if (arc) {
+          const arcObj = {
+            entityId: ent.entityId,
+            type: "ARC",
+            center: arc.center,
+            radius: arc.radius,
+            startAngleDeg: arc.startAngleDeg,
+            endAngleDeg: arc.endAngleDeg,
+            cw: arc.cw,
+            start: { x: p1.x, y: p1.y },
+            end: { x: p2.x, y: p2.y }
+          };
+          arcObj.mid = computeArcMidPoint(arcObj);
+          prims.push(arcObj);
+          continue;
+        }
+      }
+      prims.push({
+        entityId: ent.entityId,
+        type: "LINE",
+        start: { x: p1.x, y: p1.y },
+        end: { x: p2.x, y: p2.y }
+      });
+    }
+  }
+  return prims;
+}
+
+/**
+ * エンティティから特徴点（端点・中心点・POINT位置）を取得（スナップ用）
+ */
+export function getSnapPoints(ent) {
+  const pts = [];
+  if (!ent || !ent.geometry) return pts;
+  const g = ent.geometry;
+  const t = ent.rawType;
+
+  if (t === "LINE" && g.start && g.end) {
+    pts.push({ x: g.start.x, y: g.start.y, kind: "端点" });
+    pts.push({ x: g.end.x, y: g.end.y, kind: "端点" });
+    pts.push({ x: (g.start.x + g.end.x) / 2, y: (g.start.y + g.end.y) / 2, kind: "中点" });
+  } else if (t === "CIRCLE" && g.center) {
+    pts.push({ x: g.center.x, y: g.center.y, kind: "円中心" });
+    if (g.radius > 0) {
+      pts.push({ x: g.center.x + g.radius, y: g.center.y, kind: "四半円点" });
+      pts.push({ x: g.center.x - g.radius, y: g.center.y, kind: "四半円点" });
+      pts.push({ x: g.center.x, y: g.center.y + g.radius, kind: "四半円点" });
+      pts.push({ x: g.center.x, y: g.center.y - g.radius, kind: "四半円点" });
+    }
+  } else if (t === "ARC" && g.center && g.radius > 0) {
+    pts.push({ x: g.center.x, y: g.center.y, kind: "円弧中心" });
+    const a1 = (g.startAngleDeg * Math.PI) / 180;
+    const a2 = (g.endAngleDeg * Math.PI) / 180;
+    pts.push({ x: g.center.x + g.radius * Math.cos(a1), y: g.center.y + g.radius * Math.sin(a1), kind: "円弧端点" });
+    pts.push({ x: g.center.x + g.radius * Math.cos(a2), y: g.center.y + g.radius * Math.sin(a2), kind: "円弧端点" });
+  } else if ((t === "LWPOLYLINE" || t === "POLYLINE") && Array.isArray(g.vertices)) {
+    for (const v of g.vertices) pts.push({ x: v.x, y: v.y, kind: "頂点" });
+  } else if (t === "POINT" && g.position) {
+    pts.push({ x: g.position.x, y: g.position.y, kind: "POINT" });
+  }
+  return pts;
+}
+
+/**
+ * 選択エンティティ群に対して許容誤差 eps で重複除去・端点スナップ・閉ループ検証を実行
+ */
+export function validateAndBuildLoop(selectedEntities, eps) {
+  if (!Number.isFinite(eps) || eps < 0) {
+    return {
+      valid: false,
+      status: "INVALID_TOLERANCE",
+      message: "許容誤差 ε は0以上の数値を明示指定してください。",
+      primitives: [],
+      duplicatesRemoved: 0,
+      openEndpoints: [],
+      branchEndpoints: [],
+      orderedLoops: []
+    };
+  }
+
+  if (selectedEntities.length === 1 && selectedEntities[0].rawType === "CIRCLE") {
+    const c = selectedEntities[0];
+    const item = {
+      entityId: c.entityId,
+      type: "CIRCLE",
+      center: { x: c.geometry.center.x, y: c.geometry.center.y },
+      radius: c.geometry.radius
+    };
+    return {
+      valid: true,
+      status: "CLOSED_CIRCLE",
+      message: "単一の円（閉じた輪郭）として有効です。",
+      primitives: [item],
+      duplicatesRemoved: 0,
+      openEndpoints: [],
+      branchEndpoints: [],
+      orderedLoops: [[item]]
+    };
+  }
+
+  const rawPrims = [];
+  for (const ent of selectedEntities) {
+    rawPrims.push(...extractPrimitivesFromEntity(ent));
+  }
+
+  if (rawPrims.length === 0) {
+    return {
+      valid: false,
+      status: "NO_PRIMITIVES",
+      message: "輪郭構築に使用できる LINE / ARC / POLYLINE が選択されていません。",
+      primitives: [],
+      duplicatesRemoved: 0,
+      openEndpoints: [],
+      branchEndpoints: [],
+      orderedLoops: []
+    };
+  }
+
+  const uniquePrims = [];
+  let duplicatesRemoved = 0;
+
+  for (const p of rawPrims) {
+    let isDup = false;
+    for (const q of uniquePrims) {
+      if (p.type !== q.type) continue;
+      const sameDir = dist2D(p.start, q.start) <= eps && dist2D(p.end, q.end) <= eps;
+      const revDir = dist2D(p.start, q.end) <= eps && dist2D(p.end, q.start) <= eps;
+      if (!sameDir && !revDir) continue;
+      if (p.type === "ARC") {
+        if (dist2D(p.center, q.center) <= eps && Math.abs(p.radius - q.radius) <= eps) {
+          isDup = true;
+          break;
+        }
+      } else {
+        isDup = true;
+        break;
+      }
+    }
+    if (isDup) duplicatesRemoved++;
+    else uniquePrims.push(p);
+  }
+
+  const nodes = [];
+  function getOrCreateNode(pt, primIndex, endName) {
+    for (let i = 0; i < nodes.length; i++) {
+      if (dist2D(nodes[i], pt) <= eps) {
+        nodes[i].refs.push({ primIndex, endName });
+        return i;
+      }
+    }
+    const idx = nodes.length;
+    nodes.push({ x: pt.x, y: pt.y, refs: [{ primIndex, endName }] });
+    return idx;
+  }
+
+  const primNodes = uniquePrims.map((p, idx) => {
+    const nStart = getOrCreateNode(p.start, idx, "start");
+    const nEnd = getOrCreateNode(p.end, idx, "end");
+    return { nStart, nEnd, prim: p };
+  });
+
+  const openEndpoints = [];
+  const branchEndpoints = [];
+  for (const n of nodes) {
+    if (n.refs.length === 1) openEndpoints.push({ x: n.x, y: n.y, degree: 1 });
+    else if (n.refs.length > 2) branchEndpoints.push({ x: n.x, y: n.y, degree: n.refs.length });
+  }
+
+  if (openEndpoints.length > 0 || branchEndpoints.length > 0) {
+    const reasons = [];
+    if (openEndpoints.length > 0) reasons.push(`未閉合の端点: ${openEndpoints.length} 箇所`);
+    if (branchEndpoints.length > 0) reasons.push(`分岐（3本以上の合流）: ${branchEndpoints.length} 箇所`);
+    return {
+      valid: false,
+      status: "OPEN_OR_BRANCHED",
+      message: `閉ループ未成立（${reasons.join(" / ")}）。許容誤差 ε=${eps} での検証結果です。`,
+      primitives: uniquePrims,
+      duplicatesRemoved,
+      openEndpoints,
+      branchEndpoints,
+      orderedLoops: []
+    };
+  }
+
+  const visited = new Set();
+  const orderedLoops = [];
+
+  for (let i = 0; i < primNodes.length; i++) {
+    if (visited.has(i)) continue;
+    const loop = [];
+    let currPrimIdx = i;
+    let currFromNode = primNodes[i].nStart;
+    let currToNode = primNodes[i].nEnd;
+    const startNode = currFromNode;
+
+    let guard = 0;
+    while (guard++ <= primNodes.length + 2) {
+      visited.add(currPrimIdx);
+      const item = primNodes[currPrimIdx];
+      const reversed = item.nStart !== currFromNode;
+      loop.push({
+        ...item.prim,
+        reversed,
+        snappedStart: { x: nodes[currFromNode].x, y: nodes[currFromNode].y },
+        snappedEnd: { x: nodes[currToNode].x, y: nodes[currToNode].y }
+      });
+
+      if (currToNode === startNode) break;
+      const nextRef = nodes[currToNode].refs.find((r) => !visited.has(r.primIndex));
+      if (!nextRef) break;
+      currPrimIdx = nextRef.primIndex;
+      const nextItem = primNodes[currPrimIdx];
+      currFromNode = currToNode;
+      currToNode = nextItem.nStart === currFromNode ? nextItem.nEnd : nextItem.nStart;
+    }
+    orderedLoops.push(loop);
+  }
+
+  return {
+    valid: orderedLoops.length === 1,
+    status: orderedLoops.length === 1 ? "CLOSED_OK" : "MULTI_LOOP",
+    message:
+      orderedLoops.length === 1
+        ? `閉ループ成立（セグメント数: ${uniquePrims.length}, 重複除外: ${duplicatesRemoved}, 許容誤差 ε=${eps}）`
+        : `独立した閉ループが ${orderedLoops.length} 個検出されました（1パーツにつき1輪郭を選択してください）。`,
+    primitives: uniquePrims,
+    duplicatesRemoved,
+    openEndpoints: [],
+    branchEndpoints: [],
+    orderedLoops
+  };
+}
+
+/**
+ * 1本クリックから許容差 eps 以内で連結する表示中要素をBFS自動追跡
+ */
+export function autoChainEntities(seedEntity, candidateEntities, eps) {
+  if (!Number.isFinite(eps) || eps < 0) return [seedEntity.entityId];
+  const seedPrims = extractPrimitivesFromEntity(seedEntity);
+  if (seedPrims.length === 0) return [seedEntity.entityId];
+
+  const entries = [];
+  for (const ent of candidateEntities) {
+    const prims = extractPrimitivesFromEntity(ent);
+    if (prims.length === 0) continue;
+    const endpoints = [];
+    for (const p of prims) endpoints.push(p.start, p.end);
+    entries.push({ entityId: ent.entityId, endpoints });
+  }
+
+  const visited = new Set([seedEntity.entityId]);
+  const queue = [];
+  const seedEntry = entries.find((e) => e.entityId === seedEntity.entityId);
+  if (seedEntry) queue.push(seedEntry);
+
+  while (queue.length > 0) {
+    const curr = queue.shift();
+    for (const other of entries) {
+      if (visited.has(other.entityId)) continue;
+      let connected = false;
+      for (const pA of curr.endpoints) {
+        for (const pB of other.endpoints) {
+          if (dist2D(pA, pB) <= eps) {
+            connected = true;
+            break;
+          }
+        }
+        if (connected) break;
+      }
+      if (connected) {
+        visited.add(other.entityId);
+        queue.push(other);
+      }
+    }
+  }
+  return Array.from(visited);
+}
+
+/**
+ * 回転体（Revolve）の半断面検証
+ * 前提条件: 軸は長さ>0のLINEであること。全頂点が軸の片側（|距離| <= eps は許容）に存在すること。
+ */
+export function validateRevolveHalfSection(loopResult, axisEntity, eps) {
+  if (!axisEntity || axisEntity.rawType !== "LINE" || !axisEntity.geometry?.start || !axisEntity.geometry?.end) {
+    return { valid: false, message: "回転軸として有効な LINE 要素が未選択です。" };
+  }
+  const p1 = axisEntity.geometry.start;
+  const p2 = axisEntity.geometry.end;
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const len = Math.hypot(dx, dy);
+  if (len <= 1e-12) {
+    return { valid: false, message: "選択された回転軸の長さが0です。" };
+  }
+
+  const signedDist = (pt) => ((pt.x - p1.x) * (-dy) + (pt.y - p1.y) * dx) / len;
+  const samplePts = [];
+  for (const prim of loopResult.primitives || []) {
+    if (prim.type === "LINE") {
+      samplePts.push(prim.start, prim.end);
+    } else if (prim.type === "ARC") {
+      samplePts.push(prim.start, prim.end);
+      let delta = ((prim.endAngleDeg - prim.startAngleDeg) % 360 + 360) % 360;
+      if (prim.cw) delta = -(((prim.startAngleDeg - prim.endAngleDeg) % 360 + 360) % 360);
+      for (let k = 1; k < 8; k++) {
+        const ang = ((prim.startAngleDeg + (delta * k) / 8) * Math.PI) / 180;
+        samplePts.push({
+          x: prim.center.x + prim.radius * Math.cos(ang),
+          y: prim.center.y + prim.radius * Math.sin(ang)
+        });
+      }
+    } else if (prim.type === "CIRCLE") {
+      for (let k = 0; k < 16; k++) {
+        const ang = (2 * Math.PI * k) / 16;
+        samplePts.push({
+          x: prim.center.x + prim.radius * Math.cos(ang),
+          y: prim.center.y + prim.radius * Math.sin(ang)
+        });
+      }
+    }
+  }
+
+  let hasPos = false;
+  let hasNeg = false;
+  let maxDist = 0;
+  for (const pt of samplePts) {
+    const d = signedDist(pt);
+    if (Math.abs(d) > maxDist) maxDist = Math.abs(d);
+    if (d > eps) hasPos = true;
+    if (d < -eps) hasNeg = true;
+  }
+
+  if (hasPos && hasNeg) {
+    return {
+      valid: false,
+      message: "エラー: 選択された断面が回転軸をまたいでいます。回転体には片側（半断面）のみを選択してください。"
+    };
+  }
+  if (!hasPos && !hasNeg) {
+    return {
+      valid: false,
+      message: "エラー: 断面の全頂点が回転軸上にあります（回転半径0）。"
+    };
+  }
+  return {
+    valid: true,
+    side: hasPos ? "POSITIVE" : "NEGATIVE",
+    maxRadiusRaw: maxDist,
+    message: `半断面チェックOK（軸の片側のみ、最大図面半径=${maxDist.toFixed(4)}）`
+  };
+}
+
+/**
+ * 【B1】表示中幾何要素のBBoxをマージン m で膨張・Union-Findクラスタリングしてビュー候補枠を自動検出
+ * 前提条件: 図枠・表題欄のレイヤーが事前にOFFになっていること。
+ * 適用範囲: 異なる投影図間に 2*m 以上の余白があること。役割(role)は自動で確定せず常に CANDIDATE を返す。
+ */
+export function detectViewClusters(visibleEntities, margin, minEntityCount = 5) {
+  if (!Number.isFinite(margin) || margin < 0) return [];
+  const geomTypes = new Set(["LINE", "ARC", "CIRCLE", "LWPOLYLINE", "POLYLINE", "SPLINE"]);
+  const items = [];
+  for (const ent of visibleEntities) {
+    if (!geomTypes.has(ent.rawType)) continue;
+    const b = getEntityBBox(ent);
+    if (!b) continue;
+    items.push({
+      ent,
+      minX: b.minX - margin,
+      minY: b.minY - margin,
+      maxX: b.maxX + margin,
+      maxY: b.maxY + margin,
+      rawBox: b
+    });
+  }
+  const n = items.length;
+  if (n === 0) return [];
+
+  // Union-Find
+  const parent = new Int32Array(n);
+  for (let i = 0; i < n; i++) parent[i] = i;
+  const find = (x) => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const unite = (a, b) => {
+    const ra = find(a), rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+
+  // X座標ソートによるスイープライン交差判定（O(n log n) 近くで高速動作）
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => items[a].minX - items[b].minX);
+  for (let i = 0; i < n; i++) {
+    const idxA = order[i];
+    const A = items[idxA];
+    for (let j = i + 1; j < n; j++) {
+      const idxB = order[j];
+      const B = items[idxB];
+      if (B.minX > A.maxX) break;
+      if (A.maxY >= B.minY && B.maxY >= A.minY) {
+        unite(idxA, idxB);
+      }
+    }
+  }
+
+  const groups = new Map();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    let g = groups.get(r);
+    if (!g) {
+      g = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, count: 0 };
+      groups.set(r, g);
+    }
+    const rb = items[i].rawBox;
+    if (rb.minX < g.minX) g.minX = rb.minX;
+    if (rb.minY < g.minY) g.minY = rb.minY;
+    if (rb.maxX > g.maxX) g.maxX = rb.maxX;
+    if (rb.maxY > g.maxY) g.maxY = rb.maxY;
+    g.count++;
+  }
+
+  // 見出し候補テキストを近傍（上端＋margin*2以内）から収集（あくまで参考ヒント、role自動確定はしない）
+  const textEnts = visibleEntities.filter((e) => (e.rawType === "TEXT" || e.rawType === "MTEXT") && e.geometry?.position && e.text?.value);
+  const titleHintsRe = /(平面図|正面図|側面図|上面図|底面図|背面図|断面|一覧|仕様|詳細|PLAN|FRONT|SIDE|SECTION|ELEVATION)/i;
+
+  const clusters = [];
+  for (const g of groups.values()) {
+    if (g.count < minEntityCount) continue;
+    const width = g.maxX - g.minX;
+    const height = g.maxY - g.minY;
+    const pad = Math.max(margin * 1.5, 8);
+    const nearbyHints = [];
+    for (const te of textEnts) {
+      const p = te.geometry.position;
+      if (p.x >= g.minX - pad && p.x <= g.maxX + pad && p.y >= g.minY - pad && p.y <= g.maxY + pad * 2.5) {
+        const val = te.text.value.trim();
+        if (titleHintsRe.test(val) && !nearbyHints.includes(val)) {
+          nearbyHints.push(val);
+        }
+      }
+    }
+    clusters.push({
+      bbox: { minX: g.minX, minY: g.minY, maxX: g.maxX, maxY: g.maxY, width, height },
+      entityCount: g.count,
+      area: width * height,
+      titleHints: nearbyHints.slice(0, 3)
+    });
+  }
+
+  clusters.sort((a, b) => b.area - a.area);
+  return clusters;
+}
+
+/**
+ * 指定ビュー枠内にある幾何要素の実寸バウンディングボックスを算出（mm換算）
+ */
+export function computeViewGeometryBoundsMm(viewDef, entities, filterFn) {
+  if (!viewDef || !viewDef.bbox || !viewDef.unit || !(viewDef.scale > 0)) return null;
+  const mmFactor = UNIT_TO_MM[viewDef.unit];
+  if (!mmFactor) return null;
+
+  const vb = viewDef.bbox;
+  const geomTypes = new Set(["LINE", "ARC", "CIRCLE", "LWPOLYLINE", "POLYLINE"]);
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let count = 0;
+
+  for (const ent of entities) {
+    if (!geomTypes.has(ent.rawType)) continue;
+    if (filterFn && !filterFn(ent)) continue;
+    const eb = getEntityBBox(ent);
+    if (!eb) continue;
+    // 要素の中心がビュー枠内にあるものを対象
+    const cx = (eb.minX + eb.maxX) / 2;
+    const cy = (eb.minY + eb.maxY) / 2;
+    if (cx < vb.minX || cx > vb.maxX || cy < vb.minY || cy > vb.maxY) continue;
+
+    if (eb.minX < minX) minX = eb.minX;
+    if (eb.minY < minY) minY = eb.minY;
+    if (eb.maxX > maxX) maxX = eb.maxX;
+    if (eb.maxY > maxY) maxY = eb.maxY;
+    count++;
+  }
+
+  if (count === 0 || !Number.isFinite(minX)) return null;
+  const kMm = viewDef.scale * mmFactor;
+  return {
+    count,
+    rawWidth: maxX - minX,
+    rawHeight: maxY - minY,
+    widthMm: (maxX - minX) * kMm,
+    heightMm: (maxY - minY) * kMm
+  };
+}
+
+/**
+ * 【B2】複数ビュー間の外形寸法整合チェック（XY平面 / XZ正面 / YZ側面）
+ * 計算式: ΔW = |W_XY - W_XZ|, ΔD = |D_XY - D_YZ|, ΔH = |H_XZ - H_YZ|
+ * 前提条件: 各ビューの単位・縮尺が確定し、直交投影であること。自動補正は行わない。
+ */
+export function checkMultiViewConsistency(views, entities, filterFn, toleranceMm = null) {
+  const byRole = { XY: null, XZ: null, YZ: null };
+  for (const v of views) {
+    if ((v.role === "XY" || v.role === "XZ" || v.role === "YZ") && !byRole[v.role]) {
+      byRole[v.role] = v;
+    }
+  }
+
+  const bounds = {
+    XY: byRole.XY ? computeViewGeometryBoundsMm(byRole.XY, entities, filterFn) : null,
+    XZ: byRole.XZ ? computeViewGeometryBoundsMm(byRole.XZ, entities, filterFn) : null,
+    YZ: byRole.YZ ? computeViewGeometryBoundsMm(byRole.YZ, entities, filterFn) : null
+  };
+
+  const pairs = [
+    {
+      key: "W",
+      label: "幅 W (XY水平 vs XZ水平)",
+      v1Name: byRole.XY?.name || "XY未確定",
+      v2Name: byRole.XZ?.name || "XZ未確定",
+      val1: bounds.XY ? bounds.XY.widthMm : null,
+      val2: bounds.XZ ? bounds.XZ.widthMm : null
+    },
+    {
+      key: "D",
+      label: "奥行 D (XY垂直 vs YZ水平)",
+      v1Name: byRole.XY?.name || "XY未確定",
+      v2Name: byRole.YZ?.name || "YZ未確定",
+      val1: bounds.XY ? bounds.XY.heightMm : null,
+      val2: bounds.YZ ? bounds.YZ.widthMm : null
+    },
+    {
+      key: "H",
+      label: "高さ H (XZ垂直 vs YZ垂直)",
+      v1Name: byRole.XZ?.name || "XZ未確定",
+      v2Name: byRole.YZ?.name || "YZ未確定",
+      val1: bounds.XZ ? bounds.XZ.heightMm : null,
+      val2: bounds.YZ ? bounds.YZ.heightMm : null
+    }
+  ];
+
+  const results = pairs.map((p) => {
+    if (p.val1 === null || p.val2 === null) {
+      return { ...p, diffMm: null, status: "UNAVAILABLE" };
+    }
+    const diffMm = Math.abs(p.val1 - p.val2);
+    if (toleranceMm === null || toleranceMm === undefined || !Number.isFinite(toleranceMm) || toleranceMm < 0) {
+      return { ...p, diffMm, status: "MEASURED" };
+    }
+    return { ...p, diffMm, status: diffMm <= toleranceMm ? "PASS" : "FAIL" };
+  });
+
+  return { bounds, results };
+}
+
+/**
+ * 【B3】指定ビュー枠内（パディング込み）の TEXT/MTEXT から寸法・口径候補を抽出（未確定フラグ付き）
+ */
+export function extractDimensionCandidates(viewDef, entities, pad = 10) {
+  if (!viewDef || !viewDef.bbox) return [];
+  const vb = viewDef.bbox;
+  const out = [];
+
+  for (const ent of entities) {
+    if ((ent.rawType !== "TEXT" && ent.rawType !== "MTEXT") || !ent.geometry?.position || !ent.text) continue;
+    const p = ent.geometry.position;
+    if (p.x < vb.minX - pad || p.x > vb.maxX + pad || p.y < vb.minY - pad || p.y > vb.maxY + pad) continue;
+
+    const rawText = ent.text.value.replace(/\\P/g, " ").replace(/\{|\}/g, "").trim();
+    if (!rawText) continue;
+
+    // 数値・口径パターンの簡易分類（あくまで候補抽出、意味的対応は未確定）
+    const numOnlyMatch = rawText.replace(/,/g, "").match(/^([+-]?\d+(?:\.\d+)?)$/);
+    const diaMatch = rawText.match(/[φΦ⌀∅]\s*(\d+(?:,\d{3})*(?:\.\d+)?)/);
+    const nominalMatch = rawText.match(/(\d+(?:\.\d+)?)\s*(A|B|mm)\b/i);
+    const threadMatch = rawText.match(/\bM(\d+(?:\.\d+)?)\b/);
+
+    let kind = "TEXT";
+    let numericValue = null;
+    if (numOnlyMatch) {
+      kind = "NUM";
+      numericValue = parseFloat(numOnlyMatch[1]);
+    } else if (diaMatch) {
+      kind = "DIA";
+      numericValue = parseFloat(diaMatch[1].replace(/,/g, ""));
+    } else if (nominalMatch) {
+      kind = "SPEC";
+      numericValue = parseFloat(nominalMatch[1]);
+    } else if (threadMatch) {
+      kind = "BOLT";
+      numericValue = parseFloat(threadMatch[1]);
+    }
+
+    out.push({
+      entityId: ent.entityId,
+      layer: ent.layer,
+      rawText,
+      kind,
+      numericValue,
+      position: { x: p.x, y: p.y },
+      status: "UNCONFIRMED"
+    });
+  }
+
+  // 上→下、左→右で整列
+  out.sort((a, b) => (Math.abs(b.position.y - a.position.y) > 2 ? b.position.y - a.position.y : a.position.x - b.position.x));
+  return out;
+}
+
+/**
+ * 【B3】表領域（例: タンクノズル一覧表）内のTEXTを Y行クラスタ・X列順で構造化テーブル化
+ * 前提条件: 行ごとにY座標が dyTol 以上離れていること。セル結合や空セルの勝手な推測補完は行わない。
+ */
+export function parseTableRegionTexts(viewDef, entities, dyTol = 3.0) {
+  if (!viewDef || !viewDef.bbox || !(dyTol >= 0)) return { rows: [], totalTexts: 0 };
+  const vb = viewDef.bbox;
+  const items = [];
+
+  for (const ent of entities) {
+    if ((ent.rawType !== "TEXT" && ent.rawType !== "MTEXT") || !ent.geometry?.position || !ent.text) continue;
+    const p = ent.geometry.position;
+    if (p.x < vb.minX || p.x > vb.maxX || p.y < vb.minY || p.y > vb.maxY) continue;
+    const txt = ent.text.value.replace(/\\P/g, " ").replace(/\{|\}/g, "").trim();
+    if (!txt) continue;
+    items.push({ entityId: ent.entityId, text: txt, x: p.x, y: p.y });
+  }
+
+  // Y降順（上→下）にソートして dyTol 以内を同一行へグルーピング
+  items.sort((a, b) => b.y - a.y);
+  const rows = [];
+  for (const it of items) {
+    let placed = false;
+    for (const row of rows) {
+      if (Math.abs(row.refY - it.y) <= dyTol) {
+        row.cells.push(it);
+        // 基準Yは平均ではなく先頭または移動平均（ここでは平均Yで安定化）
+        row.refY = row.cells.reduce((acc, c) => acc + c.y, 0) / row.cells.length;
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      rows.push({ refY: it.y, cells: [it] });
+    }
+  }
+
+  rows.sort((a, b) => b.refY - a.refY);
+  for (const row of rows) {
+    row.cells.sort((a, b) => a.x - b.x);
+  }
+
+  return {
+    viewId: viewDef.id,
+    viewName: viewDef.name,
+    dyTol,
+    totalTexts: items.length,
+    rowCount: rows.length,
+    rows: rows.map((r, idx) => ({
+      rowIndex: idx + 1,
+      y: Number(r.refY.toFixed(3)),
+      cells: r.cells.map((c) => ({
+        entityId: c.entityId,
+        text: c.text,
+        x: Number(c.x.toFixed(3)),
+        y: Number(c.y.toFixed(3))
+      }))
+    }))
+  };
+}
+
+
+/**
+ * 【Phase 4】ワンクリック整理用のおすすめ除外候補を推定（あくまで候補、ユーザーが手動変更可）
+ */
+export function suggestSmartFilterDefaults(parsedData) {
+  const hideLayers = new Set();
+  const hideLinetypes = new Set();
+  const hideColors = new Set();
+  const reasons = [];
+
+  if (!parsedData) return { hideLayers, hideLinetypes, hideColors, reasons };
+
+  const totalW = Math.max(parsedData.bbox?.width || 1, 1);
+  const totalH = Math.max(parsedData.bbox?.height || 1, 1);
+  const frameNameRe = /(付図|図枠|表題|枠|TITLE|BORDER|FRAME|LOGO|HATCH)/i;
+
+  for (const l of parsedData.layers || []) {
+    if (frameNameRe.test(l.name)) {
+      hideLayers.add(l.name);
+      reasons.push(`レイヤー '${l.name}' (図枠/付図系名称)`);
+    }
+  }
+
+  const layerSpanCount = new Map();
+  for (const ent of parsedData.entities || []) {
+    if (ent.rawType !== "LINE" || !ent.geometry?.start || !ent.geometry?.end) continue;
+    const dx = Math.abs(ent.geometry.end.x - ent.geometry.start.x);
+    const dy = Math.abs(ent.geometry.end.y - ent.geometry.start.y);
+    if (dx >= totalW * 0.88 || dy >= totalH * 0.88) {
+      layerSpanCount.set(ent.layer, (layerSpanCount.get(ent.layer) || 0) + 1);
+    }
+  }
+  for (const l of parsedData.layers || []) {
+    if (l.count <= 20 && (layerSpanCount.get(l.name) || 0) >= 2 && !hideLayers.has(l.name)) {
+      hideLayers.add(l.name);
+      reasons.push(`レイヤー '${l.name}' (図面外周枠と推定)`);
+    }
+  }
+
+  for (const lt of parsedData.linetypes || []) {
+    if (lt.linetype !== "CONTINUOUS") {
+      hideLinetypes.add(lt.linetype);
+    }
+  }
+
+  return { hideLayers, hideLinetypes, hideColors, reasons };
+}
+
+/**
+ * 【Phase 4】表示中の線分・円弧・ポリライン・円から、
+ *   [1] 完全閉ループ (L1, L2...) : 単純閉ループ(次数=2) ＋ 分岐あり成分の2-core外周サイクル
+ *   [2] 単一円 (C1, C2...)       : CIRCLE要素
+ *   [3] 未閉合・要確認 (U1, U2...) : 閉ループを形成しない線分群（未閉合端点座標付き）
+ * を自動検出する。
+ *
+ * 前提条件: 端点スナップ許容誤差 eps >= 0（図面座標系・ユーザー明示指定）
+ * 適用範囲: 図枠・寸法線・ハッチングが非表示になっている状態で最大の検出精度を発揮する
+ */
+export function detectAutoLoopsAndCircles(visibleEntities, eps = 0.05, includeBranchedOuter = true) {
+  const result = {
+    eps,
+    loops: [],
+    circles: [],
+    unclosed: [],
+    stats: { simpleCount: 0, outerBoundaryCount: 0, circleCount: 0, unclosedCount: 0 }
+  };
+  if (!Number.isFinite(eps) || eps < 0 || !Array.isArray(visibleEntities)) return result;
+
+  const prims = [];
+  const rawCircles = [];
+
+  for (const ent of visibleEntities) {
+    if (ent.rawType === "CIRCLE" && ent.geometry?.center && ent.geometry?.radius > 0) {
+      rawCircles.push(ent);
+    } else if (["LINE", "ARC", "LWPOLYLINE", "POLYLINE"].includes(ent.rawType)) {
+      prims.push(...extractPrimitivesFromEntity(ent));
+    }
+  }
+
+  rawCircles.sort((a, b) => (b.geometry.radius - a.geometry.radius) || (a.geometry.center.x - b.geometry.center.x));
+  rawCircles.forEach((ent, idx) => {
+    const c = ent.geometry.center;
+    const r = ent.geometry.radius;
+    result.circles.push({
+      id: `C${idx + 1}`,
+      kind: "CIRCLE",
+      entityIds: [ent.entityId],
+      center: { x: c.x, y: c.y },
+      radiusRaw: r,
+      diameterRaw: r * 2,
+      bbox: { minX: c.x - r, minY: c.y - r, maxX: c.x + r, maxY: c.y + r, width: r * 2, height: r * 2 },
+      layer: ent.layer,
+      color: ent.effectiveColor,
+      loop: [{
+        entityId: ent.entityId,
+        type: "CIRCLE",
+        center: { x: c.x, y: c.y },
+        radius: r
+      }]
+    });
+  });
+  result.stats.circleCount = result.circles.length;
+
+  if (prims.length === 0) return result;
+
+  const nodes = [];
+  function getOrCreateNode(pt) {
+    for (let i = 0; i < nodes.length; i++) {
+      if (dist2D(nodes[i], pt) <= eps) return i;
+    }
+    const idx = nodes.length;
+    nodes.push({ x: pt.x, y: pt.y });
+    return idx;
+  }
+
+  const edges = [];
+  const seenEdge = new Set();
+  for (const p of prims) {
+    const u = getOrCreateNode(p.start);
+    const v = getOrCreateNode(p.end);
+    if (u === v) continue;
+    const key = p.type === "ARC"
+      ? `${Math.min(u, v)}_${Math.max(u, v)}_ARC_${Math.round(p.radius * 100)}`
+      : `${Math.min(u, v)}_${Math.max(u, v)}_LINE`;
+    if (seenEdge.has(key)) continue;
+    seenEdge.add(key);
+    edges.push({ u, v, prim: p });
+  }
+
+  const adj = Array.from({ length: nodes.length }, () => []);
+  edges.forEach((e, ei) => {
+    adj[e.u].push({ nb: e.v, ei });
+    adj[e.v].push({ nb: e.u, ei });
+  });
+
+  const visitedEdge = new Uint8Array(edges.length);
+  const detectedLoopEntries = [];
+  const unclosedEntries = [];
+
+  function normAngle(rad) {
+    const twoPi = Math.PI * 2;
+    return ((rad % twoPi) + twoPi) % twoPi;
+  }
+
+  function traceOuterBoundary(coreNodesSet, coreAdj) {
+    const coreNodes = Array.from(coreNodesSet);
+    if (coreNodes.length < 3) return null;
+    let start = coreNodes[0];
+    for (const nn of coreNodes) {
+      if (
+        nodes[nn].x < nodes[start].x - 1e-9 ||
+        (Math.abs(nodes[nn].x - nodes[start].x) <= 1e-9 && nodes[nn].y < nodes[start].y)
+      ) {
+        start = nn;
+      }
+    }
+
+    const firstNbrs = coreAdj.get(start) || [];
+    if (firstNbrs.length < 2) return null;
+
+    let bestFirst = null;
+    let bestAng = Infinity;
+    for (const item of firstNbrs) {
+      const a = Math.atan2(nodes[item.nb].y - nodes[start].y, nodes[item.nb].x - nodes[start].x);
+      const key = normAngle(a + Math.PI / 2);
+      if (key < bestAng) {
+        bestAng = key;
+        bestFirst = item;
+      }
+    }
+    if (!bestFirst) return null;
+
+    const pathEdges = [bestFirst.ei];
+    let prev = start;
+    let curr = bestFirst.nb;
+    const visitedDir = new Set([`${start}_${bestFirst.ei}`]);
+    const maxSteps = coreNodes.length * 4 + 20;
+
+    for (let step = 0; step < maxSteps; step++) {
+      if (curr === start) return pathEdges;
+      const backAng = Math.atan2(nodes[prev].y - nodes[curr].y, nodes[prev].x - nodes[curr].x);
+      const nbrs = coreAdj.get(curr) || [];
+      if (nbrs.length === 0) return null;
+
+      let chosen = null;
+      let bestCcw = Infinity;
+      for (const item of nbrs) {
+        const a = Math.atan2(nodes[item.nb].y - nodes[curr].y, nodes[item.nb].x - nodes[curr].x);
+        let ccw = normAngle(a - backAng);
+        if (ccw < 1e-7) ccw = Math.PI * 2;
+        if (ccw < bestCcw) {
+          bestCcw = ccw;
+          chosen = item;
+        }
+      }
+      if (!chosen) return null;
+      const dKey = `${curr}_${chosen.ei}`;
+      if (visitedDir.has(dKey)) return null;
+      visitedDir.add(dKey);
+      pathEdges.push(chosen.ei);
+      prev = curr;
+      curr = chosen.nb;
+    }
+    return null;
+  }
+
+  function buildLoopRecordFromEdgeIndices(edgeIdxList, loopType) {
+    const entIdSet = new Set();
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+    for (const ei of edgeIdxList) {
+      const e = edges[ei];
+      entIdSet.add(e.prim.entityId);
+      for (const p of [nodes[e.u], nodes[e.v]]) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+      if (e.prim.type === "ARC" && e.prim.mid) {
+        const m = e.prim.mid;
+        if (m.x < minX) minX = m.x;
+        if (m.y < minY) minY = m.y;
+        if (m.x > maxX) maxX = m.x;
+        if (m.y > maxY) maxY = m.y;
+      }
+    }
+
+    const localAdj = new Map();
+    for (const ei of edgeIdxList) {
+      const e = edges[ei];
+      if (!localAdj.has(e.u)) localAdj.set(e.u, []);
+      if (!localAdj.has(e.v)) localAdj.set(e.v, []);
+      localAdj.get(e.u).push({ nb: e.v, ei });
+      localAdj.get(e.v).push({ nb: e.u, ei });
+    }
+    for (const arr of localAdj.values()) {
+      if (arr.length !== 2) return null;
+    }
+
+    const orderedLoop = [];
+    const used = new Set();
+    const startEdgeIdx = edgeIdxList[0];
+    let currFrom = edges[startEdgeIdx].u;
+    let currTo = edges[startEdgeIdx].v;
+    const startNode = currFrom;
+    let currEi = startEdgeIdx;
+
+    let guard = 0;
+    while (guard++ <= edgeIdxList.length + 2) {
+      used.add(currEi);
+      const e = edges[currEi];
+      const reversed = e.u !== currFrom;
+      orderedLoop.push({
+        ...e.prim,
+        reversed,
+        snappedStart: { x: nodes[currFrom].x, y: nodes[currFrom].y },
+        snappedEnd: { x: nodes[currTo].x, y: nodes[currTo].y }
+      });
+      if (currTo === startNode) break;
+      const next = (localAdj.get(currTo) || []).find((x) => !used.has(x.ei));
+      if (!next) return null;
+      currEi = next.ei;
+      currFrom = currTo;
+      currTo = next.nb;
+    }
+
+    if (orderedLoop.length < 3 || used.size !== edgeIdxList.length) return null;
+
+    const widthRaw = maxX - minX;
+    const heightRaw = maxY - minY;
+    let area2 = 0;
+    for (const seg of orderedLoop) {
+      area2 += seg.snappedStart.x * seg.snappedEnd.y - seg.snappedEnd.x * seg.snappedStart.y;
+    }
+    const areaRaw = Math.abs(area2) / 2;
+
+    return {
+      kind: "LOOP",
+      loopType,
+      entityIds: Array.from(entIdSet),
+      segmentCount: orderedLoop.length,
+      bbox: { minX, minY, maxX, maxY, width: widthRaw, height: heightRaw },
+      center: { x: (minX + maxX) / 2, y: (minY + maxY) / 2 },
+      widthRaw,
+      heightRaw,
+      areaRaw,
+      loop: orderedLoop
+    };
+  }
+
+  for (let ei = 0; ei < edges.length; ei++) {
+    if (visitedEdge[ei]) continue;
+    const compEdges = [];
+    const compNodes = new Set();
+    const q = [ei];
+    visitedEdge[ei] = 1;
+
+    while (q.length > 0) {
+      const ce = q.pop();
+      compEdges.push(ce);
+      const { u, v } = edges[ce];
+      compNodes.add(u);
+      compNodes.add(v);
+      for (const nn of [u, v]) {
+        for (const item of adj[nn]) {
+          if (!visitedEdge[item.ei]) {
+            visitedEdge[item.ei] = 1;
+            q.push(item.ei);
+          }
+        }
+      }
+    }
+
+    const degrees = Array.from(compNodes).map((nn) => adj[nn].length);
+    const allDeg2 = degrees.every((d) => d === 2);
+
+    if (allDeg2 && compEdges.length >= 3) {
+      const rec = buildLoopRecordFromEdgeIndices(compEdges, "SIMPLE_CLOSED");
+      if (rec) {
+        detectedLoopEntries.push(rec);
+        result.stats.simpleCount++;
+        continue;
+      }
+    }
+
+    let extractedOuter = false;
+    if (includeBranchedOuter && compEdges.length >= 3) {
+      const coreAdj = new Map();
+      const degMap = new Map();
+      for (const nn of compNodes) {
+        const list = adj[nn].map((x) => ({ ...x }));
+        coreAdj.set(nn, list);
+        degMap.set(nn, list.length);
+      }
+      const pruneQ = [];
+      for (const [nn, d] of degMap.entries()) {
+        if (d <= 1) pruneQ.push(nn);
+      }
+      const removedNodes = new Set();
+      while (pruneQ.length > 0) {
+        const nn = pruneQ.pop();
+        if (removedNodes.has(nn)) continue;
+        removedNodes.add(nn);
+        for (const item of coreAdj.get(nn) || []) {
+          if (removedNodes.has(item.nb)) continue;
+          const nd = (degMap.get(item.nb) || 0) - 1;
+          degMap.set(item.nb, nd);
+          if (nd <= 1) pruneQ.push(item.nb);
+        }
+      }
+
+      const activeCoreNodes = new Set();
+      const filteredAdj = new Map();
+      for (const nn of compNodes) {
+        if (removedNodes.has(nn)) continue;
+        const kept = (coreAdj.get(nn) || []).filter((x) => !removedNodes.has(x.nb));
+        if (kept.length >= 2) {
+          activeCoreNodes.add(nn);
+          filteredAdj.set(nn, kept);
+        }
+      }
+
+      if (activeCoreNodes.size >= 3) {
+        const obEdges = traceOuterBoundary(activeCoreNodes, filteredAdj);
+        if (obEdges && obEdges.length >= 3) {
+          const rec = buildLoopRecordFromEdgeIndices(obEdges, "OUTER_BOUNDARY");
+          if (rec) {
+            detectedLoopEntries.push(rec);
+            result.stats.outerBoundaryCount++;
+            extractedOuter = true;
+          }
+        }
+      }
+    }
+
+    if (!extractedOuter) {
+      const entIds = Array.from(new Set(compEdges.map((x) => edges[x].prim.entityId)));
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      const openEndpoints = [];
+      for (const nn of compNodes) {
+        const p = nodes[nn];
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+        if (adj[nn].length === 1) openEndpoints.push({ x: p.x, y: p.y });
+      }
+      unclosedEntries.push({
+        kind: "UNCLOSED",
+        entityIds: entIds,
+        segmentCount: compEdges.length,
+        openEndpoints,
+        bbox: { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY },
+        center: { x: (minX + maxX) / 2, y: (minY + maxY) / 2 },
+        widthRaw: maxX - minX,
+        heightRaw: maxY - minY
+      });
+    }
+  }
+
+  detectedLoopEntries.sort((a, b) => (b.areaRaw - a.areaRaw) || (b.widthRaw * b.heightRaw - a.widthRaw * a.heightRaw));
+  detectedLoopEntries.forEach((item, idx) => { item.id = `L${idx + 1}`; });
+  result.loops = detectedLoopEntries;
+
+  unclosedEntries.sort((a, b) => (b.segmentCount * (b.widthRaw + b.heightRaw)) - (a.segmentCount * (a.widthRaw + a.heightRaw)));
+  unclosedEntries.forEach((item, idx) => { item.id = `U${idx + 1}`; });
+  result.unclosed = unclosedEntries;
+  result.stats.unclosedCount = unclosedEntries.length;
+
+  return result;
+}
+
+/**
+ * 【Phase 4】表示中TEXTから代表的な寸法・高さ数値の候補ボタン一覧を重複除去して抽出
+ */
+export function extractQuickNumericCandidates(entities) {
+  const map = new Map();
+  for (const ent of entities || []) {
+    if ((ent.rawType !== "TEXT" && ent.rawType !== "MTEXT") || !ent.text?.value) continue;
+    const raw = ent.text.value.replace(/\\P/g, " ").replace(/\{|\}/g, "").trim();
+    if (!raw) continue;
+
+    const matches = [];
+    const cleanNum = raw.replace(/,/g, "");
+    if (/^\d+(?:\.\d+)?$/.test(cleanNum)) {
+      matches.push({ val: parseFloat(cleanNum), label: raw });
+    } else {
+      const hMatch = raw.match(/(?:H|高さ|長さ|幅)\s*[=:：]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)/i);
+      if (hMatch) matches.push({ val: parseFloat(hMatch[1].replace(/,/g, "")), label: raw.slice(0, 18) });
+      const dMatch = raw.match(/[φΦ⌀]\s*(\d+(?:,\d{3})*(?:\.\d+)?)/);
+      if (dMatch) matches.push({ val: parseFloat(dMatch[1].replace(/,/g, "")), label: raw.slice(0, 18) });
+    }
+
+    for (const m of matches) {
+      if (!Number.isFinite(m.val) || m.val <= 0 || m.val > 100000) continue;
+      const key = String(m.val);
+      if (!map.has(key)) {
+        map.set(key, { value: m.val, sourceText: m.label, count: 1, entityId: ent.entityId });
+      } else {
+        map.get(key).count++;
+      }
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => b.value - a.value)
+    .slice(0, 32);
+}
+
+
+
+/**
+ * 【V6】同心円およびフランジボルト穴リングを1つのノズル/円グループ (N1, N2...) へ統合
+ *
+ * 計算ロジック・前提条件:
+ *   1. 同心判定: 中心距離 d <= max(2*eps, 0.08 * R_parent) を同一中心リングとして統合。
+ *   2. ボルト穴リング判定: R_child <= 0.25 * R_parent かつ 0.45*R_parent <= d <= 0.96*R_parent の小円群のうち、
+ *      半径・中心距離がともに ±18% 以内で一致する小円が 4個以上 揃う場合のみ「フランジのボルト穴群」として統合する。
+ *   適用範囲: 溢れ防止槽(φ355等)の内部に置かれた異径の独立ノズル(100A/50A/32A等)は4個以上の等径リングを作らないため、
+ *            誤統合されず独立した N グループとして保持される。
+ */
+export function clusterNozzleCircles(rawCircles, eps = 0.05) {
+  if (!Array.isArray(rawCircles) || rawCircles.length === 0) return [];
+
+  // 【V7修正】重複作図された同一円（中心距離・半径差がともに許容差以内）を事前に1個へ統合し、ボルト穴の過剰カウント(例: 8穴→9穴)を防止
+  const uniqueCircles = [];
+  for (const c of rawCircles) {
+    const cc = c.geometry?.center;
+    const cr = c.geometry?.radius;
+    if (!cc || !(cr > 0)) continue;
+    let isDup = false;
+    for (const u of uniqueCircles) {
+      const tol = Math.max(eps * 2, Math.min(cr, u.geometry.radius) * 0.03);
+      if (dist2D(cc, u.geometry.center) <= tol && Math.abs(cr - u.geometry.radius) <= tol) {
+        isDup = true;
+        break;
+      }
+    }
+    if (!isDup) uniqueCircles.push(c);
+  }
+
+  const sorted = [...uniqueCircles].sort(
+    (a, b) => (b.geometry.radius - a.geometry.radius) || (a.geometry.center.x - b.geometry.center.x)
+  );
+  const used = new Uint8Array(sorted.length);
+  const groups = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    if (used[i]) continue;
+    used[i] = 1;
+    const parent = sorted[i];
+    const pc = parent.geometry.center;
+    const pr = parent.geometry.radius;
+
+    const concentric = [parent];
+    const candBolts = [];
+
+    for (let j = i + 1; j < sorted.length; j++) {
+      if (used[j]) continue;
+      const ch = sorted[j];
+      const cc = ch.geometry.center;
+      const cr = ch.geometry.radius;
+      const d = dist2D(pc, cc);
+
+      if (d <= Math.max(eps * 2, pr * 0.08)) {
+        used[j] = 1;
+        concentric.push(ch);
+      } else if (
+        cr <= pr * 0.25 &&
+        d >= pr * 0.45 &&
+        d <= pr * 0.96 &&
+        d + cr <= pr + Math.max(eps * 2, pr * 0.05)
+      ) {
+        candBolts.push({ j, ent: ch, d, r: cr });
+      }
+    }
+
+    // ボルト穴リング（4個以上のほぼ同径・同PCD円群）のみを親フランジへ吸収＋同一角度重複(5度以内)を除外
+    const bolts = [];
+    const localUsed = new Set();
+    for (let a = 0; a < candBolts.length; a++) {
+      if (localUsed.has(a)) continue;
+      const ca = candBolts[a];
+      const ring = [a];
+      for (let b = a + 1; b < candBolts.length; b++) {
+        if (localUsed.has(b)) continue;
+        const cb = candBolts[b];
+        if (
+          Math.abs(cb.r - ca.r) <= Math.max(eps, ca.r * 0.18) &&
+          Math.abs(cb.d - ca.d) <= Math.max(eps * 2, ca.d * 0.18)
+        ) {
+          ring.push(b);
+        }
+      }
+      if (ring.length >= 4) {
+        const seenAngles = [];
+        for (const k of ring) {
+          localUsed.add(k);
+          used[candBolts[k].j] = 1;
+          const bEnt = candBolts[k].ent;
+          const ang = ((Math.atan2(bEnt.geometry.center.y - pc.y, bEnt.geometry.center.x - pc.x) * 180) / Math.PI + 360) % 360;
+          const dupAng = seenAngles.some((ua) => Math.min(Math.abs(ang - ua), 360 - Math.abs(ang - ua)) < 5.0);
+          if (!dupAng) {
+            seenAngles.push(ang);
+            bolts.push(candBolts[k]);
+          }
+        }
+      }
+    }
+
+    const memberEnts = [...concentric, ...bolts.map((b) => b.ent)];
+    const boltHoleCount = bolts.length;
+    const pcdRaw = boltHoleCount > 0
+      ? (bolts.reduce((acc, b) => acc + b.d, 0) / boltHoleCount) * 2
+      : null;
+    const boltDiaRaw = boltHoleCount > 0
+      ? (bolts.reduce((acc, b) => acc + b.r, 0) / boltHoleCount) * 2
+      : null;
+
+    groups.push({
+      kind: "NOZZLE_GROUP",
+      center: { x: pc.x, y: pc.y },
+      radiusRaw: pr,
+      diameterRaw: pr * 2,
+      concentricCount: concentric.length,
+      boltHoleCount,
+      pcdRaw,
+      boltDiaRaw,
+      totalCircleCount: memberEnts.length,
+      entityIds: memberEnts.map((e) => e.entityId),
+      parentEntityId: parent.entityId,
+      layer: parent.layer,
+      color: parent.effectiveColor,
+      bbox: {
+        minX: pc.x - pr,
+        minY: pc.y - pr,
+        maxX: pc.x + pr,
+        maxY: pc.y + pr,
+        width: pr * 2,
+        height: pr * 2
+      },
+      loop: [{
+        entityId: parent.entityId,
+        type: "CIRCLE",
+        center: { x: pc.x, y: pc.y },
+        radius: pr
+      }]
+    });
+  }
+
+  groups.sort((a, b) => (b.boltHoleCount - a.boltHoleCount) || (b.diameterRaw - a.diameterRaw) || (a.center.x - b.center.x));
+  groups.forEach((g, idx) => { g.id = `N${idx + 1}`; });
+  return groups;
+}
+
+/**
+ * 【V8】複数の円弧 (ARC) から構成された円（ヒンジ等で一部切れたマンホール φ500 等）を検出する
+ * 計算ロジック・前提条件:
+ *   - 中心距離および半径差がともに tol = max(2*eps, 0.03*r) 以内の ARC を同一グループ化
+ *   - 全円弧の角度区間を 0°〜360° で統合し、合計被覆角が 270° 以上なら「円弧構成円」として採用
+ * 適用範囲: コーナーR (90°程度) は除外され、2分割/多分割されたマンホールやノズル円のみを抽出する
+ */
+export function extractArcComposedCircles(visibleEntities, eps = 0.05) {
+  const arcs = (visibleEntities || []).filter(
+    (e) => e.rawType === "ARC" && e.geometry?.center && e.geometry?.radius > 0
+  );
+  if (arcs.length < 2) return [];
+
+  const groups = [];
+  for (const arc of arcs) {
+    const c = arc.geometry.center;
+    const r = arc.geometry.radius;
+    let placed = false;
+    for (const g of groups) {
+      const tol = Math.max(eps * 2, Math.min(r, g.r) * 0.03);
+      if (dist2D(c, g.c) <= tol && Math.abs(r - g.r) <= tol) {
+        g.arcs.push(arc);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) groups.push({ c, r, arcs: [arc] });
+  }
+
+  const composed = [];
+  let seq = 1;
+  for (const g of groups) {
+    if (g.arcs.length < 2) continue;
+    const intervals = [];
+    for (const a of g.arcs) {
+      const s = ((a.geometry.startAngleDeg % 360) + 360) % 360;
+      const e = ((a.geometry.endAngleDeg % 360) + 360) % 360;
+      const span = ((e - s) % 360 + 360) % 360;
+      if (span < 1e-6) {
+        intervals.push([0, 360]);
+      } else if (s + span <= 360) {
+        intervals.push([s, s + span]);
+      } else {
+        intervals.push([s, 360]);
+        intervals.push([0, s + span - 360]);
+      }
+    }
+    intervals.sort((a, b) => a[0] - b[0]);
+    const merged = [intervals[0].slice()];
+    for (let i = 1; i < intervals.length; i++) {
+      const [s, e] = intervals[i];
+      if (s <= merged[merged.length - 1][1] + 1.5) {
+        merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], e);
+      } else {
+        merged.push([s, e]);
+      }
+    }
+    const coverageDeg = merged.reduce((acc, iv) => acc + (iv[1] - iv[0]), 0);
+    if (coverageDeg >= 270) {
+      composed.push({
+        entityId: `ARC_CIRCLE_${seq++}`,
+        rawType: "CIRCLE",
+        layer: g.arcs[0].layer,
+        effectiveColor: g.arcs[0].effectiveColor,
+        effectiveLinetype: g.arcs[0].effectiveLinetype,
+        isArcComposed: true,
+        coverageDeg: Number(coverageDeg.toFixed(1)),
+        memberArcIds: g.arcs.map((x) => x.entityId),
+        geometry: {
+          center: { x: g.c.x, y: g.c.y },
+          radius: g.r
+        }
+      });
+    }
+  }
+  return composed;
+}
+
+/**
+ * 【V8】DXF構造抽出（本体ループ L1〜 / ノズル円群 N1〜 [円弧構成円含む] / 表領域 T1〜）
+ */
+export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOuter = true) {
+  const base = detectAutoLoopsAndCircles(visibleEntities, eps, includeBranchedOuter);
+  const rawCircles = visibleEntities.filter(
+    (e) => e.rawType === "CIRCLE" && e.geometry?.center && e.geometry?.radius > 0
+  );
+  const arcCircles = extractArcComposedCircles(visibleEntities, eps);
+  const allCircles = [...rawCircles, ...arcCircles];
+
+  const visibleTexts = visibleEntities.filter(
+    (e) => (e.rawType === "TEXT" || e.rawType === "MTEXT") && e.geometry?.position && e.text?.value
+  );
+
+  // ノズル/円グループ N1, N2...（重複円除外＋ボルト穴リング統合＋円弧構成マンホール対応）
+  const nozzles = clusterNozzleCircles(allCircles, eps);
+  const arcCircleIdSet = new Set(arcCircles.map((a) => a.entityId));
+  for (const nz of nozzles) {
+    nz.isArcComposed = arcCircleIdSet.has(nz.parentEntityId);
+  }
+
+  // 表枠 T1, T2... と 本体ループ L1, L2... の堅牢分離
+  const tableHeaderRe = /(No\.|名称|仕様・規格|材質|タンク仕様|躯体寸法|内空寸法|容積：|容量：)/i;
+  const bodyLoops = [];
+  const tables = [];
+
+  for (const lp of base.loops) {
+    const b = lp.bbox;
+    const insideTextValues = [];
+    let insideNozzleCount = 0;
+    let insideFlangeCount = 0;
+
+    for (const te of visibleTexts) {
+      const p = te.geometry.position;
+      if (p.x >= b.minX && p.x <= b.maxX && p.y >= b.minY && p.y <= b.maxY) {
+        insideTextValues.push(te.text.value);
+      }
+    }
+    for (const nz of nozzles) {
+      if (nz.center.x >= b.minX && nz.center.x <= b.maxX && nz.center.y >= b.minY && nz.center.y <= b.maxY) {
+        insideNozzleCount++;
+        if (nz.boltHoleCount >= 4) insideFlangeCount++;
+      }
+    }
+
+    const rectRatio = (b.width * b.height) > 0 ? lp.areaRaw / (b.width * b.height) : 0;
+    const hasTableKeyword = insideTextValues.some((v) => tableHeaderRe.test(v));
+    const isTableFrame =
+      rectRatio >= 0.92 &&
+      insideFlangeCount === 0 &&
+      (
+        (hasTableKeyword && insideTextValues.length >= 4) ||
+        (lp.segmentCount === 4 && insideNozzleCount === 0 && insideTextValues.length >= 8) ||
+        (insideNozzleCount === 0 && insideTextValues.length >= 15)
+      );
+
+    if (isTableFrame) {
+      tables.push({
+        ...lp,
+        kind: "TABLE_FRAME",
+        insideTextCount: insideTextValues.length
+      });
+    } else {
+      bodyLoops.push({
+        ...lp,
+        insideTextCount: insideTextValues.length,
+        insideCircleCount: insideNozzleCount,
+        insideFlangeCount
+      });
+    }
+  }
+
+  // L1, L2... を「フランジ包含数 → ノズル包含数 → 面積」順で採番（常に平面図本体が L1 に来る）
+  bodyLoops.sort(
+    (a, b) =>
+      (b.insideFlangeCount - a.insideFlangeCount) ||
+      (b.insideCircleCount - a.insideCircleCount) ||
+      (b.areaRaw - a.areaRaw)
+  );
+  bodyLoops.forEach((lp, idx) => { lp.id = `L${idx + 1}`; });
+
+  tables.sort((a, b) => (b.insideTextCount - a.insideTextCount) || (b.areaRaw - a.areaRaw));
+  tables.forEach((tb, idx) => {
+    tb.id = `T${idx + 1}`;
+    tb.parsedTable = parseTableRegionTexts(
+      { id: tb.id, name: tb.id, bbox: tb.bbox },
+      visibleTexts,
+      3.0
+    );
+  });
+
+  // 各ノズルグループの近傍テキストを参考ヒントとして抽出
+  for (const nz of nozzles) {
+    const pad = Math.max(nz.radiusRaw * 2.0, 14);
+    const near = [];
+    for (const te of visibleTexts) {
+      const p = te.geometry.position;
+      const d = dist2D(nz.center, p);
+      if (d <= pad) {
+        const val = te.text.value.replace(/\\P/g, " ").replace(/\{|\}/g, "").trim();
+        if (val && val.length <= 12) near.push({ text: val, d });
+      }
+    }
+    near.sort((a, b) => a.d - b.d);
+    nz.nearbyLabels = near.slice(0, 3).map((x) => x.text);
+  }
+
+  return {
+    eps,
+    loops: bodyLoops,
+    nozzles,
+    tables,
+    circles: base.circles,
+    arcCircleCount: arcCircles.length,
+    unclosed: base.unclosed,
+    stats: {
+      loopCount: bodyLoops.length,
+      nozzleCount: nozzles.length,
+      rawCircleCount: rawCircles.length,
+      arcCircleCount: arcCircles.length,
+      tableCount: tables.length,
+      unclosedCount: base.unclosed.length
+    }
+  };
+}
+
+const CIRCLED_NUM_MAP = {
+  "①": "1", "②": "2", "③": "3", "④": "4", "⑤": "5",
+  "⑥": "6", "⑦": "7", "⑧": "8", "⑨": "9", "⑩": "10",
+  "⑪": "11", "⑫": "12", "⑬": "13", "⑭": "14", "⑮": "15",
+  "⑯": "16", "⑰": "17", "⑱": "18", "⑲": "19", "⑳": "20"
+};
+
+/**
+ * テキストから丸数字（①〜⑳）またはノズル番号（1〜30）を抽出
+ */
+export function extractNozzleTagNumber(rawText) {
+  const s = String(rawText || "").replace(/\\P/g, " ").replace(/\{|\}/g, "").trim();
+  if (!s) return null;
+  for (const [ch, num] of Object.entries(CIRCLED_NUM_MAP)) {
+    if (s.includes(ch)) return num;
+  }
+  const m = s.match(/^[\(\[（]?(\d{1,2})[\)\]）]?$/);
+  if (m) {
+    const v = parseInt(m[1], 10);
+    if (v >= 1 && v <= 30) return String(v);
+  }
+  return null;
+}
+
+/**
+ * 【V7】ワンクリック自動認識エンジン（仮定モデル生成）
+ *
+ * 計算ロジック・前提条件・適用範囲:
+ *   1. 平面図外周(planLoop): 内部にノズル円を含む最大面積の本体ループ（無ければ最大ループ）を選択。
+ *   2. 正面図外周(frontLoop): planLoop と図面幅(wRaw)が ±3% 以内で一致する別ループを探索。
+ *   3. 縮尺自動照合: 平面図近傍・仕様表の寸法数値候補に対し k = L_dim / wRaw を算出し、
+ *      hRaw * k も別の寸法数値と ±1.5% 以内で同時一致する交差検証済み倍率を優先採用。
+ *      ※前提: 対象ビューが XY等倍の直交投影であること。
+ *   4. 本体高さ自動抽出: 仕様表の「躯体/本体高さ」記載、または frontLoop.heightRaw * k と近傍寸法数値の一致から抽出。
+ *      ※根拠が見つからない場合は null（不明）とし、固定値を勝手に入れない。
+ *   5. フランジ・ノズル自動一括照合: planLoop 内の全ノズル円群(N1〜)について、最も近い番号TEXT(①〜⑳ / 1〜30)を
+ *      ユークリッド距離で探索し、ノズル一覧表(T1等)の該当行および VERIFIED フランジ規格マスターへ厳格照合する。
+ *      ※前提: 平面図上のノズルは天板上向き(+Z)取付の仮定モデル。突出長が図面に未記載のフランジは
+ *             仮定突出長 150mm (isAssumedProjection=true) として明示し、確認・変更可能とする。
+ */
+export function autoRecognizeV7Model(v6Struct, visibleTexts, flangeMaster, findFlangeSpecFn, parseNozzleSpecDraftFn) {
+  const out = {
+    isAssumedModel: true,
+    planLoop: null,
+    frontLoop: null,
+    unit: "mm",
+    unitBasis: "図面寸法表記から mm と仮定（未確定時は要確認）",
+    scale: null,
+    scaleBasis: "自動照合不可（手動または2点クリックで設定してください）",
+    bodyHeightMm: null,
+    bodyHeightBasis: "自動認識不可（図面数値チップから選択または手入力してください）",
+    footHeightMm: null,
+    nozzleTableId: null,
+    scheduleRows: [],
+    nozzleMatches: [],
+    warnings: []
+  };
+
+  if (!v6Struct || !Array.isArray(v6Struct.loops) || v6Struct.loops.length === 0) {
+    out.warnings.push("閉ループが1件も検出されませんでした。右上の「詳細・管理」→「フィルタ」で図枠や線種を確認してください。");
+    return out;
+  }
+
+  // 1. 平面図(planLoop) & 正面図(frontLoop) の自動選定
+  const loopsWithCircles = v6Struct.loops.filter((l) => (l.insideCircleCount || 0) > 0);
+  const planLoop = loopsWithCircles.length > 0 ? loopsWithCircles[0] : v6Struct.loops[0];
+  out.planLoop = planLoop;
+
+  const frontLoop = v6Struct.loops.find(
+    (l) =>
+      l.id !== planLoop.id &&
+      Math.abs(l.widthRaw - planLoop.widthRaw) / Math.max(planLoop.widthRaw, 1) <= 0.03 &&
+      Math.abs(l.center.y - planLoop.center.y) > planLoop.heightRaw * 0.5
+  ) || null;
+  out.frontLoop = frontLoop;
+
+  // 2. 図面全体・平面図近傍の数値テキストを収集
+  const allTexts = (visibleTexts || []).map((t) => ({
+    entityId: t.entityId,
+    raw: t.text.value.replace(/\\P/g, " ").replace(/\{|\}/g, "").trim(),
+    x: t.geometry?.position?.x ?? 0,
+    y: t.geometry?.position?.y ?? 0
+  })).filter((t) => t.raw !== "");
+
+  const planPad = Math.max(planLoop.widthRaw, planLoop.heightRaw) * 0.45;
+  const planDimNums = new Set();
+  const allDimNums = new Set();
+
+  for (const t of allTexts) {
+    const clean = t.raw.replace(/,/g, "");
+    const numMatches = [];
+    if (/^\d+(?:\.\d+)?$/.test(clean)) {
+      numMatches.push(parseFloat(clean));
+    } else {
+      const m1 = t.raw.match(/(?:長さ|幅|高さ|躯体|全高)\s*[：:=]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)/);
+      if (m1) numMatches.push(parseFloat(m1[1].replace(/,/g, "")));
+    }
+    for (const v of numMatches) {
+      if (!(v > 0) || v > 100000) continue;
+      allDimNums.add(v);
+      if (
+        t.x >= planLoop.bbox.minX - planPad &&
+        t.x <= planLoop.bbox.maxX + planPad &&
+        t.y >= planLoop.bbox.minY - planPad &&
+        t.y <= planLoop.bbox.maxY + planPad
+      ) {
+        planDimNums.add(v);
+      }
+    }
+  }
+
+  // 仕様表内の数値も追加
+  const specNums = [];
+  for (const tb of v6Struct.tables || []) {
+    for (const row of tb.parsedTable?.rows || []) {
+      const joined = row.cells.map((c) => c.text).join(" ");
+      const mLen = joined.match(/長さ\s*[：:=]\s*(\d+(?:,\d{3})*(?:\.\d+)?)/);
+      if (mLen) {
+        const v = parseFloat(mLen[1].replace(/,/g, ""));
+        planDimNums.add(v); allDimNums.add(v); specNums.push({ kind: "length", val: v, raw: joined });
+      }
+      const mWid = joined.match(/幅\s*[：:=]\s*(\d+(?:,\d{3})*(?:\.\d+)?)/);
+      if (mWid) {
+        const v = parseFloat(mWid[1].replace(/,/g, ""));
+        planDimNums.add(v); allDimNums.add(v); specNums.push({ kind: "width", val: v, raw: joined });
+      }
+      const mHei = joined.match(/高さ\s*[：:=]\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*\+\s*脚部\s*(\d+(?:,\d{3})*(?:\.\d+)?))?/);
+      if (mHei) {
+        const hv = parseFloat(mHei[1].replace(/,/g, ""));
+        allDimNums.add(hv);
+        specNums.push({ kind: "height", val: hv, foot: mHei[2] ? parseFloat(mHei[2].replace(/,/g, "")) : null, raw: joined });
+      }
+    }
+  }
+
+  // 3. 縮尺倍率 k の交差検証（幅 wRaw * k と 奥行 hRaw * k が同時に図面数値と一致）
+  const stdScales = [1, 2, 2.5, 3, 4, 5, 10, 12, 15, 20, 25, 30, 40, 50, 60, 75, 100, 150, 200];
+  const candNums = Array.from(planDimNums.size > 0 ? planDimNums : allDimNums).sort((a, b) => b - a);
+  let bestScale = null;
+
+  for (const wNum of candNums) {
+    const kRaw = wNum / planLoop.widthRaw;
+    if (!(kRaw >= 0.01 && kRaw <= 1000)) continue;
+    const predH = planLoop.heightRaw * kRaw;
+    let matchedH = null;
+    for (const hNum of candNums) {
+      if (hNum === wNum && Math.abs(planLoop.widthRaw - planLoop.heightRaw) > planLoop.widthRaw * 0.05) continue;
+      if (Math.abs(hNum - predH) / Math.max(hNum, 1) <= 0.015) {
+        matchedH = hNum;
+        break;
+      }
+    }
+    if (matchedH !== null) {
+      let kClean = Number(kRaw.toFixed(4));
+      for (const ss of stdScales) {
+        if (Math.abs(kRaw - ss) / ss <= 0.005) { kClean = ss; break; }
+      }
+      const errPct = (Math.abs(predH - matchedH) / Math.max(matchedH, 1)) * 100;
+      const score = 100 - errPct + (wNum >= 500 ? 10 : 0);
+      if (!bestScale || score > bestScale.score) {
+        bestScale = { scale: kClean, wDim: wNum, hDim: matchedH, score };
+      }
+    }
+  }
+
+  if (bestScale) {
+    out.scale = bestScale.scale;
+    out.scaleBasis = `自動交差照合: ${bestScale.wDim.toLocaleString()} ÷ ${planLoop.widthRaw.toFixed(1)} = ${bestScale.scale}倍（奥行 ${bestScale.hDim.toLocaleString()} も一致）`;
+  } else {
+    out.warnings.push("縮尺を自動照合できませんでした。縮尺倍率を入力するか「2点クリック校正」で確定してください。");
+  }
+
+  // 4. 本体高さの自動抽出（仕様表の躯体高さ または 正面図 frontLoop * scale）
+  // 仕様表に複数の「高さ」（内部寸法593.5 と 躯体寸法925）がある場合は、脚部付き または 最大の躯体高さを優先
+  const heightSpecs = specNums.filter((s) => s.kind === "height");
+  const bodySpecH = heightSpecs.find((s) => s.foot !== null) || (heightSpecs.length > 0 ? heightSpecs.sort((a, b) => b.val - a.val)[0] : null);
+
+  if (frontLoop && out.scale > 0) {
+    const predFrontH = frontLoop.heightRaw * out.scale;
+    // 図面内の数値で predFrontH と ±2% 以内で一致するものを探す
+    let matchedFrontH = null;
+    for (const num of allDimNums) {
+      if (Math.abs(num - predFrontH) / Math.max(num, 1) <= 0.02) {
+        matchedFrontH = num;
+        break;
+      }
+    }
+    if (matchedFrontH !== null) {
+      out.bodyHeightMm = matchedFrontH;
+      out.bodyHeightBasis = `正面図 ${frontLoop.id} (${frontLoop.heightRaw.toFixed(1)} × ${out.scale}倍) と寸法文字 ${matchedFrontH} が一致`;
+    } else if (bodySpecH) {
+      out.bodyHeightMm = bodySpecH.val;
+      out.bodyHeightBasis = `仕様表記載 (${bodySpecH.raw})`;
+    } else {
+      out.bodyHeightMm = Number(predFrontH.toFixed(1));
+      out.bodyHeightBasis = `正面図 ${frontLoop.id} の図面高 × ${out.scale}倍（仮定値・要目視確認）`;
+    }
+  } else if (bodySpecH) {
+    out.bodyHeightMm = bodySpecH.val;
+    out.bodyHeightBasis = `仕様表記載 (${bodySpecH.raw})`;
+  }
+  if (bodySpecH && bodySpecH.foot) {
+    out.footHeightMm = bodySpecH.foot;
+  }
+
+  // 5. ノズル一覧表（T1等）を自動特定して全行パース
+  let nozzleTable = null;
+  for (const tb of v6Struct.tables || []) {
+    const firstRowTxt = (tb.parsedTable?.rows?.[0]?.cells || []).map((c) => c.text).join(" ");
+    if (/No|名称|仕様|規格/i.test(firstRowTxt)) {
+      nozzleTable = tb;
+      break;
+    }
+  }
+  if (!nozzleTable && (v6Struct.tables?.length || 0) > 0) {
+    nozzleTable = v6Struct.tables[0];
+  }
+
+  const scheduleByTag = new Map();
+  if (nozzleTable && nozzleTable.parsedTable?.rows?.length >= 2) {
+    out.nozzleTableId = nozzleTable.id;
+    for (let i = 1; i < nozzleTable.parsedTable.rows.length; i++) {
+      const cells = nozzleTable.parsedTable.rows[i].cells;
+      if (!cells || cells.length < 2) continue;
+      const rawNo = String(cells[0]?.text || "").replace(/[^\d]/g, "");
+      if (!rawNo) continue;
+      const draft = parseNozzleSpecDraftFn(rawNo, cells[1]?.text || "", cells[2]?.text || "", cells[3]?.text || "");
+      out.scheduleRows.push(draft);
+      scheduleByTag.set(rawNo, draft);
+    }
+  }
+
+  // 6. 平面図(planLoop)内部のノズル円群(N1〜) と 近傍番号TEXT(①〜⑳/1〜30) を自動照合
+  const pb = planLoop.bbox;
+  const tagTextsInPlan = [];
+  for (const t of allTexts) {
+    if (t.x < pb.minX - 15 || t.x > pb.maxX + 15 || t.y < pb.minY - 15 || t.y > pb.maxY + 15) continue;
+    const tagNo = extractNozzleTagNumber(t.raw);
+    if (tagNo) tagTextsInPlan.push({ ...t, tagNo });
+  }
+
+  const nozzlesInPlan = (v6Struct.nozzles || []).filter(
+    (nz) => nz.center.x >= pb.minX - 2 && nz.center.x <= pb.maxX + 2 && nz.center.y >= pb.minY - 2 && nz.center.y <= pb.maxY + 2
+  );
+
+  for (const nz of nozzlesInPlan) {
+    // 最も近い番号テキストを探索（探索半径: max(radius*3.2, 22)）
+    const maxDist = Math.max(nz.radiusRaw * 3.2, 22);
+    let bestTag = null;
+    let bestDist = maxDist;
+    for (const tt of tagTextsInPlan) {
+      const d = dist2D(nz.center, tt);
+      // フランジ(穴あり)ならフランジ行をわずかに優先、近いものを採用
+      if (d < bestDist) {
+        bestDist = d;
+        bestTag = tt;
+      }
+    }
+
+    const tagNo = bestTag ? bestTag.tagNo : "";
+    const sched = tagNo ? scheduleByTag.get(tagNo) : null;
+
+    if (sched && sched.kind === "FLANGE_NOZZLE") {
+      const spec = findFlangeSpecFn(flangeMaster, sched);
+      const isMatched = Boolean(spec && spec.verifiedStatus === "VERIFIED");
+      out.nozzleMatches.push({
+        id: `AUTO_NZ_${nz.id}`,
+        enabled: isMatched, // 規格一致フランジは既定ON！未登録は安全のためOFF
+        nozzleId: nz.id,
+        boltHoleCount: nz.boltHoleCount,
+        diameterRaw: nz.diameterRaw,
+        tagNo: sched.tagNo,
+        tagTextRaw: bestTag ? bestTag.raw : "",
+        tagDistRaw: bestTag ? Number(bestDist.toFixed(2)) : null,
+        name: sched.name,
+        rawSpecText: sched.rawSpecText,
+        kind: "FLANGE_NOZZLE",
+        standard: sched.standard,
+        rating: sched.rating,
+        nominalSize: sched.nominalSize,
+        facing: sched.facing,
+        hasBlindFlange: sched.hasBlindFlange,
+        flangeMasterId: isMatched ? spec.id : null,
+        sourceRef: isMatched ? spec.sourceRef : "",
+        matchStatus: isMatched ? "MASTER_MATCHED" : "MASTER_UNREGISTERED",
+        axisDir: "+Z",
+        zMode: "TOP_OF_BODY",
+        projectionLengthMm: sched.explicitHeightMm || 150,
+        isAssumedProjection: !sched.explicitHeightMm,
+        diameterMm: isMatched ? spec.od : (out.scale ? Number((nz.diameterRaw * out.scale).toFixed(1)) : null),
+        verifiedStatus: isMatched ? "MASTER_READY" : "UNREGISTERED"
+      });
+    } else if (sched) {
+      // ねじ込みノズル・溢れ防止槽・取付ボルト等（簡易円筒として任意ON/OFF可能）
+      const diaMm = sched.explicitDiaMm || (out.scale ? Number((nz.diameterRaw * out.scale).toFixed(1)) : null);
+      const projMm = sched.explicitHeightMm || 100;
+      const isBoxOrExplicit = Boolean(sched.explicitDiaMm || sched.explicitHeightMm);
+      out.nozzleMatches.push({
+        id: `AUTO_NZ_${nz.id}`,
+        enabled: isBoxOrExplicit, // 明記寸法(φ355 H=300, H=100等)があるものは既定ON、その他は任意
+        nozzleId: nz.id,
+        boltHoleCount: nz.boltHoleCount,
+        diameterRaw: nz.diameterRaw,
+        tagNo: sched.tagNo,
+        tagTextRaw: bestTag ? bestTag.raw : "",
+        tagDistRaw: bestTag ? Number(bestDist.toFixed(2)) : null,
+        name: sched.name,
+        rawSpecText: sched.rawSpecText,
+        kind: sched.kind,
+        standard: "",
+        rating: "",
+        nominalSize: sched.nominalSize || "",
+        facing: "",
+        hasBlindFlange: false,
+        flangeMasterId: null,
+        sourceRef: `表 ${out.nozzleTableId || ""} No.${sched.tagNo} (${sched.rawSpecText})`,
+        matchStatus: "SIMPLE_CYLINDER",
+        axisDir: "+Z",
+        zMode: "TOP_OF_BODY",
+        projectionLengthMm: projMm,
+        isAssumedProjection: !sched.explicitHeightMm,
+        diameterMm: diaMm,
+        verifiedStatus: "ASSUMED_SIMPLE"
+      });
+    } else {
+      // 表と自動紐付けできなかった円（特にボルト穴付きなら要確認として必ず表示）
+      out.nozzleMatches.push({
+        id: `AUTO_NZ_${nz.id}`,
+        enabled: false,
+        nozzleId: nz.id,
+        boltHoleCount: nz.boltHoleCount,
+        diameterRaw: nz.diameterRaw,
+        tagNo: tagNo || "",
+        tagTextRaw: bestTag ? bestTag.raw : "",
+        tagDistRaw: bestTag ? Number(bestDist.toFixed(2)) : null,
+        name: nz.boltHoleCount >= 4 ? `未紐付フランジ (${nz.id})` : `未紐付円 (${nz.id})`,
+        rawSpecText: "表番号の自動紐付け未確定",
+        kind: nz.boltHoleCount >= 4 ? "FLANGE_NOZZLE" : "OTHER",
+        standard: "",
+        rating: "",
+        nominalSize: "",
+        facing: "",
+        hasBlindFlange: false,
+        flangeMasterId: null,
+        sourceRef: "",
+        matchStatus: "UNMATCHED",
+        axisDir: "+Z",
+        zMode: "TOP_OF_BODY",
+        projectionLengthMm: 150,
+        isAssumedProjection: true,
+        diameterMm: out.scale ? Number((nz.diameterRaw * out.scale).toFixed(1)) : null,
+        verifiedStatus: "UNVERIFIED"
+      });
+    }
+  }
+
+  // 見やすくソート: 規格一致フランジ → 簡易円筒(表一致) → 未登録/未紐付（番号順）
+  const orderRank = { MASTER_MATCHED: 0, SIMPLE_CYLINDER: 1, MASTER_UNREGISTERED: 2, UNMATCHED: 3 };
+  out.nozzleMatches.sort(
+    (a, b) =>
+      (orderRank[a.matchStatus] - orderRank[b.matchStatus]) ||
+      ((parseInt(a.tagNo, 10) || 999) - (parseInt(b.tagNo, 10) || 999))
+  );
+
+  return out;
+}

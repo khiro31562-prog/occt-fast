@@ -1,0 +1,2 @@
+# dxf_step_v8 は改行コードを変換しない（start_v8.bat は CRLF のまま保つ）
+dxf_step_v8/** -text
