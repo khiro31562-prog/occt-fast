@@ -207,12 +207,28 @@ export function traceSegmentsOnCanvas(ctx, segs, toCanvas, pxPerUnit, usesSnappe
  * DXF文字列の正規化（表示・AI送信用）。
  * - %%c → φ, %%d → °, %%p → ±, %%u / %%o（下線・上線の切替）は除去, %%nnn は文字コード
  * - \U+XXXX は該当文字へ
+ * - \M+nXXXX（古いAutoCADの多バイト文字表記。n=1 は Shift_JIS）は該当文字へ。復号できないものは原文のまま残す
  * - MTEXT のみ: \P（改行）→ 空白、\A1; \C1; \f...; \H...; \W...; \Q...; \T...; \p...; 等の書式コードと { } を除去、
  *               \S上^下; の分数は「上/下」へ
  */
+const MBCS_ESCAPE_ENCODINGS = { 1: "shift_jis", 2: "big5", 3: "euc-kr", 5: "gbk" };
+const mbcsDecoders = {};
+function decodeMbcsEscape(n, hex) {
+  const enc = MBCS_ESCAPE_ENCODINGS[n];
+  if (!enc || typeof TextDecoder === "undefined") return null;
+  try {
+    if (!mbcsDecoders[enc]) mbcsDecoders[enc] = new TextDecoder(enc, { fatal: true });
+    const v = parseInt(hex, 16);
+    return mbcsDecoders[enc].decode(new Uint8Array([(v >> 8) & 0xff, v & 0xff]));
+  } catch (_) {
+    return null;
+  }
+}
+
 export function normalizeDxfText(raw, isMText = false) {
   let t = String(raw ?? "");
   t = t.replace(/\\U\+([0-9A-Fa-f]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  t = t.replace(/\\M\+([1-5])([0-9A-Fa-f]{4})/g, (m, n, h) => decodeMbcsEscape(n, h) ?? m);
   if (isMText) {
     const KEEP_BS = "\u0001", KEEP_LB = "\u0002", KEEP_RB = "\u0003";
     t = t.replace(/\\\\/g, KEEP_BS).replace(/\\\{/g, KEEP_LB).replace(/\\\}/g, KEEP_RB);

@@ -29,9 +29,17 @@ dxf_step_v8_dev/
 | `tests/e2e_dxf_reading.js` | DXF 読み取り（V8.3 の修正 #10〜#23）、マスター取込、HTML 注入が無いこと |
 | `tests/e2e_flange_master.js` | 拡充したマスターで 3D 生成し、STEP 上のフランジ寸法を出典の値と照合 |
 | `tests/e2e_blind_flange.js` | 閉止フランジの厚さ（登録済み・未登録・利用者入力・CSV 登録）と、確定 STEP の停止条件、STEP 上の形状 |
+| `tests/e2e_cad_like_dxf.js` | CAD が出す形に近い DXF（`fixtures/cad/`）の読み取り。DXF の版 7 種で同じ結果になること、非表示レイヤーに配置したブロックの中身・属性が画面にも AI 用データにも出ないこと、引出線・マルチ引出線・`\M+` 表記 |
 
 画面テストは合成 DXF（`fixtures/`）を使う。実際の DXF、Windows、Edge、クリップボード、社内 Copilot は対象外
 （`docs/実機確認チェックリスト.md` で人が確認する）。
+
+`fixtures/cad/*.dxf` は DXF ライブラリ ezdxf（1.4.5）で作った、CAD の出力に近い構造の DXF。リポジトリに入れてあるので
+テストの実行に ezdxf は要らない。作り直すときだけ `pip install ezdxf` して `python3 fixtures/make_cad_like_dxf.py` を実行する。
+見えてはいけない文字には `SECRET` を含めてあり、テストはこの文字列が画面・AI 用データに出ないことを確認する。
+実際の CAD が書き出した DXF そのものではない（CAD ごとの癖までは再現していない）。
+
+GitHub に push すると、`.github/workflows/dxf-step-v8-tests.yml` が `run_tests.sh` を自動で実行する。
 
 ## 規格マスターの値の出どころ（master/）
 
@@ -61,7 +69,7 @@ wermac.org は自動取得を待機ページで止めることがある。その
 `extracted.json` はリポジトリに入れてあるので、資料が無くても 3〜5 は実行できる。
 資料の版が変わると表の位置や体裁が変わり、`extract.py` の読み取りが失敗することがある（その場合は止まる）。
 
-突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_6.txt` に書いてある。
+突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_7.txt` に書いてある。
 
 ## 照合シートの作り直し（docs/）
 
@@ -75,5 +83,5 @@ python3 -I docs/make_check_sheet.py     # docs/規格マスター照合シート
 `dxf_step_v8` を `dxf_step_v8_<版>` という名前でコピーして zip にする（これまでの zip と同じ形）。
 
 ```bash
-cp -r dxf_step_v8 /tmp/dxf_step_v8_6 && (cd /tmp && zip -qr dxf_step_v8_6.zip dxf_step_v8_6 -x '*/__pycache__/*')
+cp -r dxf_step_v8 /tmp/dxf_step_v8_7 && (cd /tmp && zip -qr dxf_step_v8_7.zip dxf_step_v8_7 -x '*/__pycache__/*')
 ```

@@ -796,6 +796,8 @@
     function isEntityVisibleByFilters(ent) {
       if (!ent) return false;
       if (!visibleLayers.has(ent.layer)) return false;
+      // ブロックの配置元（INSERT）のレイヤーが非表示なら、中身（別レイヤーの図形・属性文字を含む）も非表示として扱う
+      if (ent.ownerLayers && ent.ownerLayers.some((l) => !visibleLayers.has(l))) return false;
       if (!visibleColors.has(String(ent.effectiveColor))) return false;
       if (!visibleLinetypes.has(ent.effectiveLinetype)) return false;
       if (ent.rawType === "POINT" && !chkShowPoint.checked) return false;
@@ -1356,7 +1358,7 @@
       const eps = parseFloat(document.getElementById("inpAutoEps").value);
       // 寸法線・引出線（DIMENSION由来の図形）は輪郭検出に使わない（寸法文字は表・近傍ラベル用に残す）
       const visibleEnts = parsedData.entities.filter((e) =>
-        isEntityVisibleByFilters(e) && !(e.fromDimension && e.rawType !== "TEXT" && e.rawType !== "MTEXT"));
+        isEntityVisibleByFilters(e) && !((e.fromDimension || e.annotationOnly) && e.rawType !== "TEXT" && e.rawType !== "MTEXT"));
       v6Struct = detectV6Structure(visibleEnts, Number.isFinite(eps) ? eps : 0.05, true);
 
       userState.extractedTables = {};
@@ -2028,7 +2030,7 @@
         if (rendered >= 100000 || !ent.geometry) { ent.renderStatus = "skipped"; skipped++; continue; }
         const g = ent.geometry;
         const stroke = aciToHex(ent.effectiveColor, isLightBg);
-        const common = `data-id="${escapeHtml(ent.entityId)}" data-layer="${escapeHtml(ent.layer)}" data-color="${ent.effectiveColor}" data-lt="${escapeHtml(ent.effectiveLinetype)}" data-rtype="${escapeHtml(ent.rawType)}"`;
+        const common = `data-id="${escapeHtml(ent.entityId)}" data-layer="${escapeHtml(ent.layer)}" data-color="${ent.effectiveColor}" data-lt="${escapeHtml(ent.effectiveLinetype)}" data-rtype="${escapeHtml(ent.rawType)}"${ent.ownerLayers && ent.ownerLayers.length ? ` data-owners="${escapeHtml(JSON.stringify(ent.ownerLayers))}"` : ""}`;
         let dash = "";
         const lt = ent.effectiveLinetype || "";
         if (lt.includes("CENTER")) dash = ' stroke-dasharray="10 3 2 3"';
@@ -2074,6 +2076,9 @@
       const sp = chkShowPoint.checked, st = chkShowText.checked;
       svgEntitiesRoot.querySelectorAll("[data-id]").forEach((el) => {
         let vis = visibleLayers.has(el.dataset.layer) && visibleColors.has(el.dataset.color) && visibleLinetypes.has(el.dataset.lt);
+        if (vis && el.dataset.owners) {
+          try { if (JSON.parse(el.dataset.owners).some((l) => !visibleLayers.has(l))) vis = false; } catch (_) { vis = false; }
+        }
         if (el.dataset.rtype === "POINT" && !sp) vis = false;
         if ((el.dataset.rtype === "TEXT" || el.dataset.rtype === "MTEXT") && !st) vis = false;
         el.style.display = vis ? "" : "none";

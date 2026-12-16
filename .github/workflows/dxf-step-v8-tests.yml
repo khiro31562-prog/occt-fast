@@ -1,0 +1,46 @@
+# dxf_step_v8 のテスト（dxf_step_v8_dev/run_tests.sh）を push のたびに実行する。
+# 単体テスト（Node.js）と、Chromium での画面テスト。外部への通信が無いことの確認も含む。
+name: dxf_step_v8 tests
+
+on:
+  push:
+    paths:
+      - "dxf_step_v8/**"
+      - "dxf_step_v8_dev/**"
+      - ".github/workflows/dxf-step-v8-tests.yml"
+  pull_request:
+    paths:
+      - "dxf_step_v8/**"
+      - "dxf_step_v8_dev/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Playwright（Chromium）を入れる
+        working-directory: dxf_step_v8_dev
+        run: |
+          npm init -y > /dev/null
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: テストを実行
+        working-directory: dxf_step_v8_dev
+        run: ./run_tests.sh
+      - name: 失敗時にログを保存
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: dxf_step_v8_dev/out/*.log

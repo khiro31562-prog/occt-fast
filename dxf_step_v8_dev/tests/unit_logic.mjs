@@ -16,6 +16,11 @@ eq("#19 文字の正規化",
   [n("\\A1;{\\fMS Gothic|b0|i0|c128|p49;①}", true), n("%%c355", false), n("H=100%%d %%p0.5", false), n("L1\\Pline2 \\H2.5x;big \\S1^2; \\{x\\}", true), n("C:\\Path", false), n("\\U+03C6500", false)],
   ["①", "φ355", "H=100° ±0.5", "L1 line2 big 1/2 {x}", "C:\\Path", "φ500"]);
 
+// --- V8.7 \M+nXXXX（古い AutoCAD の多バイト文字表記。n=1 は Shift_JIS）
+eq("V8.7 \\M+1XXXX を Shift_JIS として復号（復号できないものは原文のまま）",
+  [n("\\M+1835E\\M+18393\\M+1834E", false), n("\\M+18370\\M+18343 100A", true), n("\\M+1FFFF", false), n("\\M+9835E", false)],
+  ["タンク", "パイ 100A", "\\M+1FFFF", "\\M+9835E"]);
+
 // --- #17 #18 円弧を含む輪郭
 const arcs = [0, 120, 240].map((a, i) => ({ entityId: "A" + i, rawType: "ARC", geometry: { center: { x: 0, y: 0 }, radius: 50, startAngleDeg: a, endAngleDeg: a + 120 } }));
 let r = G.detectAutoLoopsAndCircles(arcs, 0.05);

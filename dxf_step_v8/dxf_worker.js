@@ -3,7 +3,7 @@
 
 import { normalizeDxfText } from "./geometry_utils.js";
 
-const APP_VERSION = "V8.6.0";
+const APP_VERSION = "V8.7.0";
 const DXF_PARSER_CDN = "./vendor/dxf-parser.js"; // 同梱（外部通信なし）
 const DXF_PARSER_VERSION = "dxf-parser@1.1.2";
 
@@ -44,6 +44,14 @@ async function computeSha256Hex(arrayBuffer) {
     return `計算不可（${err?.message || String(err)}）`;
   }
 }
+
+// dxf-parser 1.1.2 が要素として読む種別（vendor/dxf-parser.js の ForEntityName の一覧）。
+// これ以外（ATTRIB・LEADER・MULTILEADER・HATCH 等）は dxf-parser 側が常に 0 件になるため、
+// 件数照合で「不一致」と誤警告しない。
+const DXF_PARSER_ENTITY_TYPES = new Set([
+  "3DFACE", "ARC", "ATTDEF", "CIRCLE", "DIMENSION", "ELLIPSE", "INSERT", "LINE", "LWPOLYLINE",
+  "MTEXT", "POINT", "POLYLINE", "SOLID", "SPLINE", "TEXT", "VERTEX"
+]);
 
 function detectBinaryDxf(uint8) {
   // AutoCAD Binary DXF starts with "AutoCAD Binary DXF\r\n\x1a\x00"
@@ -235,6 +243,10 @@ function scanRawDxf(text) {
   // ENTITIES state
   let currentEnt = null;
   let activePolyline = null; // POLYLINE + VERTEX + SEQEND 集約用
+  // INSERT の直後に続く ATTRIB（ブロック属性の値）を、その INSERT に結び付けるための参照。
+  // 属性は INSERT とは別レイヤー（多くは "0"）に置かれるため、結び付けないと
+  // 「非表示レイヤー上の表題欄ブロックの属性（客先名など）」が表示・AI用データへ出てしまう。
+  let activeInsert = null;
   let activePolylineGroups = null;
   let activeBlockPolyline = null; // BLOCKS内の POLYLINE 集約用
 
@@ -369,6 +381,12 @@ function scanRawDxf(text) {
       const str = firstStr(1) ?? "";
       // value は制御コード（%%c 等）を変換した表示・AI送信用の文字列。rawValue にDXF原文を保持する。
       ent.text = { value: normalizeDxfText(str, false), rawValue: str, height: h, rotationDeg: rot, semanticMapping: "未確定" };
+      if (t === "ATTRIB" || t === "ATTDEF") {
+        // 属性フラグ(70): 1=非表示, 2=定数。非表示属性はCAD画面に出ない情報なので、表示・AI用データへ出さない。
+        const aFlags = Math.round(firstNum(70) ?? 0);
+        ent.attribInvisible = (aFlags & 1) === 1;
+        ent.attribConstant = (aFlags & 2) === 2;
+      }
       if (x !== null && y !== null) {
         ent.geometry = { position: { x, y } };
         ent.parseStatus = "parsed";
@@ -495,10 +513,99 @@ function scanRawDxf(text) {
       } else {
         ent.parseStatus = "failed";
       }
+    } else if (t === "LEADER") {
+      // 引出線（線のみ。注記文字は別の MTEXT / TEXT 要素として存在する）。表示のみで輪郭検出には使わない。
+      const pts = [];
+      let cur = null;
+      for (const g of groups) {
+        if (g.code === 10) {
+          if (cur) pts.push(cur);
+          cur = { x: parseFloat(g.value), y: 0 };
+        } else if (g.code === 20 && cur) {
+          cur.y = parseFloat(g.value);
+        }
+      }
+      if (cur) pts.push(cur);
+      const ok = pts.filter((q) => Number.isFinite(q.x) && Number.isFinite(q.y));
+      if (ok.length >= 2) {
+        ent.geometry = { previewPath: ok };
+        ent.annotationOnly = true;
+        ent.parseStatus = "parsed";
+      } else {
+        ent.parseStatus = "failed";
+      }
+    } else if (t === "MULTILEADER" || t === "MLEADER") {
+      // マルチ引出線: 文字（または記号ブロックの属性文字）と引出線が1要素に入っている。
+      // 300 CONTEXT_DATA{ … 302 LEADER{ … 304 LEADER_LINE{ … 305 } … 303 } … 301 } の入れ子を走査する。
+      const ml = {
+        text: "", textPos: null, height: null, rotationDeg: 0, lines: [],
+        hasBlockContent: false, blockHandle: null, blockPos: null, blockScale: { x: 1, y: 1 }, blockRotationDeg: 0, blockAttribs: []
+      };
+      let lastAttdefHandle = null;
+      let depth = 0; // 0=外側, 1=CONTEXT_DATA, 2=LEADER, 3=LEADER_LINE
+      let seenContext = false;
+      let leaderEnd = null, curLine = null, curPt = null;
+      const pushPt = () => { if (curPt && curLine && Number.isFinite(curPt.x) && Number.isFinite(curPt.y)) curLine.push(curPt); curPt = null; };
+      for (const g of groups) {
+        const v = String(g.value).trim();
+        if (g.code === 300 && v.startsWith("CONTEXT_DATA")) { depth = 1; seenContext = true; continue; }
+        if (g.code === 301 && depth >= 1) { depth = 0; continue; }
+        if (g.code === 302 && depth === 1 && v.startsWith("LEADER")) { depth = 2; leaderEnd = null; continue; }
+        if (g.code === 303 && depth >= 2) { depth = 1; continue; }
+        if (g.code === 304 && depth === 2 && v.startsWith("LEADER_LINE")) { depth = 3; curLine = []; curPt = null; continue; }
+        if (g.code === 305 && depth === 3) {
+          pushPt();
+          if (leaderEnd && Number.isFinite(leaderEnd.x) && Number.isFinite(leaderEnd.y)) curLine.push(leaderEnd);
+          if (curLine.length >= 2) ml.lines.push(curLine);
+          curLine = null;
+          depth = 2;
+          continue;
+        }
+        const num = parseFloat(v);
+        if (depth === 1) {
+          if (g.code === 304) ml.text += g.value;
+          else if (g.code === 12) ml.textPos = { x: num, y: 0 };
+          else if (g.code === 22 && ml.textPos) ml.textPos.y = num;
+          else if (g.code === 41 && Number.isFinite(num)) ml.height = num;
+          else if (g.code === 42 && Number.isFinite(num)) ml.rotationDeg = (num * 180) / Math.PI;
+          else if (g.code === 15) ml.blockPos = { x: num, y: 0 };
+          else if (g.code === 25 && ml.blockPos) ml.blockPos.y = num;
+          else if (g.code === 296 && parseInt(v, 10) === 1) ml.hasBlockContent = true;
+          else if (g.code === 341) ml.blockHandle = v.toUpperCase();
+          else if (g.code === 16 && Number.isFinite(num)) ml.blockScale.x = num;
+          else if (g.code === 26 && Number.isFinite(num)) ml.blockScale.y = num;
+          else if (g.code === 46 && Number.isFinite(num)) ml.blockRotationDeg = (num * 180) / Math.PI;
+        } else if (depth === 2) {
+          if (g.code === 10) leaderEnd = { x: num, y: 0 };
+          else if (g.code === 20 && leaderEnd) leaderEnd.y = num;
+        } else if (depth === 3) {
+          if (g.code === 10) { pushPt(); curPt = { x: num, y: 0 }; }
+          else if (g.code === 20 && curPt) curPt.y = num;
+        } else if (seenContext && g.code === 330) {
+          lastAttdefHandle = v.toUpperCase(); // 続く 302 がどの属性定義(ATTDEF)の値かを示す
+        } else if (seenContext && g.code === 302) {
+          // CONTEXT_DATA の外側の 302 は記号ブロックの属性文字（風船の番号など）
+          if (v !== "") ml.blockAttribs.push({ attdefHandle: lastAttdefHandle, raw: g.value });
+          lastAttdefHandle = null;
+        }
+      }
+      ent.mleader = ml;
+      ent.annotationOnly = true;
+      if (ml.lines.length > 0) ent.geometry = { previewPath: ml.lines[0] };
+      ent.parseStatus = seenContext ? "parsed" : "failed";
     } else {
       ent.parseStatus = "unsupported";
     }
   }
+
+  // ATTRIB を配置元 INSERT へ結び付ける（レイヤー "0" は INSERT のレイヤーを継承。ownerLayers は表示判定用）
+  function linkAttribToInsert(att, ins) {
+    att.ownerInsertId = ins.entityId;
+    att.ownerLayers = [ins.layer];
+    if (att.layer === "0") att.layer = ins.layer;
+    if (ins.inPaperSpace) att.inPaperSpace = true;
+  }
+  let activeBlockInsert = null;
 
   let tempIdSeq = 1;
   function commitEntity() {
@@ -547,8 +654,11 @@ function scanRawDxf(text) {
     } else {
       activePolyline = null; // SEQENDの無いPOLYLINEへ後続要素の頂点が混ざらないようにする
       finalizeEntityGeometry(currentEnt);
+      if (t === "ATTRIB" && activeInsert) linkAttribToInsert(currentEnt, activeInsert);
       rawEntities.push(currentEnt);
     }
+    if (t === "INSERT") activeInsert = currentEnt;
+    else if (t !== "ATTRIB") activeInsert = null; // SEQEND・他の要素で属性の並びは終わる
 
     // rawGroupsの肥大化防止（先頭60ペアまで保持＋総数記録）
     if (currentEnt.rawGroups.length > 60) {
@@ -597,8 +707,11 @@ function scanRawDxf(text) {
       } else {
         activeBlockPolyline = null;
         finalizeEntityGeometry(currentBlockEnt);
+        if (bt === "ATTRIB" && activeBlockInsert) linkAttribToInsert(currentBlockEnt, activeBlockInsert);
         currentBlock.entities.push(currentBlockEnt);
       }
+      if (bt === "INSERT") activeBlockInsert = currentBlockEnt;
+      else if (bt !== "ATTRIB") activeBlockInsert = null;
     }
     currentBlockEnt = null;
   }
@@ -725,6 +838,7 @@ function scanRawDxf(text) {
       } else if (code === 0 && valTrim === "ENDBLK") {
         commitBlockEnt();
         activeBlockPolyline = null;
+        activeBlockInsert = null;
         if (currentBlock && currentBlock.name) {
           blocks[currentBlock.name] = currentBlock;
         }
@@ -748,6 +862,7 @@ function scanRawDxf(text) {
           else if (code === 10) currentBlock.basePoint.x = parseFloat(valTrim) || 0;
           else if (code === 20) currentBlock.basePoint.y = parseFloat(valTrim) || 0;
           else if (code === 30) currentBlock.basePoint.z = parseFloat(valTrim) || 0;
+          else if (code === 330 && !currentBlock.recordHandle) currentBlock.recordHandle = valTrim.toUpperCase(); // BLOCK_RECORD のハンドル（マルチ引出線の記号ブロック参照用）
         } else {
           if (code === 5) {
             currentBlockEnt.entityId = valTrim;
@@ -842,6 +957,12 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
   const expanded = [];
   const MAX_DEPTH = 8;
   const unsupportedAgg = new Map(); // `${block}|${type}` -> count（1件ずつ課題を出すと台帳が埋まるため集計）
+  let hiddenAttribCount = 0;
+  let mleaderBlockCount = 0;
+  const blockByRecordHandle = new Map();
+  for (const b of Object.values(blocks)) {
+    if (b.recordHandle) blockByRecordHandle.set(b.recordHandle, b);
+  }
 
   const isByBlockColor = (c) => c === 0;
   const isByBlockLt = (lt) => String(lt || "").toUpperCase() === "BYBLOCK";
@@ -871,6 +992,9 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
         linetype: isByBlockLt(child.linetype) ? (owner.linetype ?? null) : child.linetype,
         blockPath: nextPath,
         transformNote: noteTxt,
+        // 配置元（INSERT / DIMENSION）のレイヤーをさかのぼって保持する。
+        // いずれかが非表示なら、子要素が別レイヤーでも表示・AI用データへ出さない（index.html 側で判定）。
+        ownerLayers: [...(owner.ownerLayers || []), owner.layer, ...((child.ownerLayers || []).filter((l) => l !== "0"))],
         ...extra
       };
 
@@ -970,12 +1094,101 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
         });
       } else if (child.rawType === "POINT" && child.geometry?.position) {
         expanded.push({ ...base, geometry: { position: tp(child.geometry.position) }, parseStatus: "parsed" });
+      } else if (child.rawType === "ATTRIB" && child.attribConstant && !child.attribInvisible) {
+        // 定数属性は ATTDEF 側から展開する。重複させない
+      } else if (child.rawType === "ATTRIB" || (child.rawType === "ATTDEF" && child.attribConstant)) {
+        // ブロック内の入れ子 INSERT に付く属性値 / 定数属性（値がブロック定義側にあり、常に表示される）
+        if (child.attribInvisible) {
+          hiddenAttribCount++;
+        } else if (child.geometry?.position && child.text && String(child.text.value || "").trim() !== "") {
+          expanded.push({
+            ...base,
+            rawType: "TEXT",
+            derivedFrom: child.rawType,
+            geometry: { position: tp(child.geometry.position) },
+            text: {
+              ...child.text,
+              height: (child.text.height || 2.5) * Math.abs(info.scale.y),
+              rotationDeg: (child.text.rotationDeg || 0) + info.rotationDeg
+            },
+            parseStatus: "parsed"
+          });
+        }
       } else if (child.rawType === "ATTDEF") {
         // 属性定義（実際の値は INSERT に続く ATTRIB 側にある）は展開しない
+      } else if (child.rawType === "LEADER" && Array.isArray(child.geometry?.previewPath)) {
+        expanded.push({ ...base, geometry: { previewPath: child.geometry.previewPath.map(tp) }, parseStatus: "parsed" });
+      } else if ((child.rawType === "MULTILEADER" || child.rawType === "MLEADER") && child.mleader) {
+        emitMLeader(child, base, tp, Math.abs(info.scale.y), info.rotationDeg);
       } else {
         const key = `${info.blockName}|${child.rawType}`;
         unsupportedAgg.set(key, (unsupportedAgg.get(key) || 0) + 1);
       }
+    }
+  }
+
+  // マルチ引出線の文字と2本目以降の引出線を、通常の文字・線として出す（1本目は元要素の geometry.previewPath）
+  function emitMLeader(src, base, tp, scl, rotAdd) {
+    const ml = src.mleader;
+    const h = (ml.height && ml.height > 0 ? ml.height : dimTextHeight) * scl;
+    const common = { ...base, mleader: null, dimension: null, insertInfo: null, annotationOnly: true, parseStatus: "parsed" };
+    if (base !== src && ml.lines.length > 0) {
+      expanded.push({ ...common, geometry: { previewPath: ml.lines[0].map(tp) } });
+    }
+    for (let k = 1; k < ml.lines.length; k++) {
+      expanded.push({ ...common, entityId: `${base.entityId}::ML${k + 1}`, rawType: "LEADER", derivedFrom: "MULTILEADER", geometry: { previewPath: ml.lines[k].map(tp) } });
+    }
+    const label = normalizeDxfText(ml.text, true);
+    if (label !== "" && ml.textPos && Number.isFinite(ml.textPos.x) && Number.isFinite(ml.textPos.y)) {
+      expanded.push({
+        ...common,
+        entityId: `${base.entityId}::MLTEXT`,
+        rawType: "MTEXT",
+        derivedFrom: "MULTILEADER",
+        geometry: { position: tp(ml.textPos) },
+        text: { value: label, rawValue: ml.text, height: h, rotationDeg: ml.rotationDeg + rotAdd, semanticMapping: "未確定" }
+      });
+    }
+    if (!ml.hasBlockContent && ml.blockAttribs.length === 0) return;
+    // --- 記号ブロック付き（風船など）: ブロックの図形と属性文字を、配置位置・縮尺・回転に合わせて出す
+    const blk = ml.blockHandle ? blockByRecordHandle.get(ml.blockHandle) : null;
+    const bp = ml.blockPos && Number.isFinite(ml.blockPos.x) && Number.isFinite(ml.blockPos.y) ? ml.blockPos : null;
+    if (blk && bp) {
+      const info = { blockName: blk.name, position: tp(bp), scale: { x: ml.blockScale.x * scl, y: ml.blockScale.y * scl, z: 1 }, rotationDeg: ml.blockRotationDeg + rotAdd };
+      const owner = { entityId: `${base.entityId}::MLBLK`, rawType: "MULTILEADER", layer: base.layer, ownerLayers: base.ownerLayers, colorIndex: base.colorIndex, linetype: base.linetype };
+      emitBlockChildren(blk, info, owner, base.blockPath || [], 1, { annotationOnly: true });
+      ml.blockAttribs.forEach((a, k) => {
+        const def = blk.entities.find((c) => c.rawType === "ATTDEF" && String(c.entityId).toUpperCase() === a.attdefHandle);
+        const val = normalizeDxfText(a.raw, false);
+        if (val === "" || (def && def.attribInvisible)) return;
+        const local = def?.geometry?.position || { x: blk.basePoint.x, y: blk.basePoint.y - k * h * 1.5 };
+        expanded.push({
+          ...common,
+          entityId: `${base.entityId}::MLATTR${k + 1}`,
+          rawType: "TEXT",
+          derivedFrom: "MULTILEADER",
+          layer: def && def.layer !== "0" ? def.layer : base.layer,
+          ownerLayers: [...(base.ownerLayers || []), base.layer],
+          geometry: { position: transformPoint2D(local, blk.basePoint, info.scale, info.rotationDeg, info.position) },
+          text: { value: val, rawValue: a.raw, height: (def?.text?.height || h) * Math.abs(info.scale.y), rotationDeg: (def?.text?.rotationDeg || 0) + info.rotationDeg, semanticMapping: "未確定" }
+        });
+      });
+    } else {
+      // ブロック定義を特定できない場合は、属性文字だけを配置位置へ出す（記号の図形は出せない）
+      mleaderBlockCount++;
+      const at = bp || ml.textPos;
+      ml.blockAttribs.forEach((a, k) => {
+        const val = normalizeDxfText(a.raw, false);
+        if (val === "" || !at) return;
+        expanded.push({
+          ...common,
+          entityId: `${base.entityId}::MLATTR${k + 1}`,
+          rawType: "TEXT",
+          derivedFrom: "MULTILEADER",
+          geometry: { position: tp({ x: at.x, y: at.y - k * h * 1.5 }) },
+          text: { value: val, rawValue: a.raw, height: h, rotationDeg: rotAdd, semanticMapping: "未確定" }
+        });
+      });
     }
   }
 
@@ -1085,6 +1298,12 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
           });
         }
       }
+    } else if ((ent.rawType === "MULTILEADER" || ent.rawType === "MLEADER") && ent.mleader) {
+      emitMLeader(ent, ent, (q) => q, 1, 0);
+    } else if (ent.rawType === "ATTRIB" && ent.attribInvisible) {
+      hiddenAttribCount++;
+    } else if (ent.rawType === "ATTRIB" && ent.attribConstant) {
+      // 定数属性はブロック定義（ATTDEF）側から展開済み。重複させない
     } else if (ent.rawType === "ATTRIB" && ent.geometry?.position && ent.text && String(ent.text.value || "").trim() !== "") {
       // ブロック属性の値（ノズル番号タグ等）を通常の文字として扱えるようにする
       expanded.push({
@@ -1097,6 +1316,22 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
     }
   }
 
+  if (hiddenAttribCount > 0) {
+    issues.push({
+      code: "INVISIBLE_ATTRIB_EXCLUDED",
+      severity: "info",
+      message: `非表示設定のブロック属性 ${hiddenAttribCount} 件は、CAD画面に表示されない情報のため、表示・AI用データから除外しました。`,
+      entityId: null
+    });
+  }
+  if (mleaderBlockCount > 0) {
+    issues.push({
+      code: "MLEADER_BLOCK_CONTENT",
+      severity: "warn",
+      message: `記号ブロック付きのマルチ引出線 ${mleaderBlockCount} 件で、記号のブロック定義を特定できませんでした。引出線と属性文字は表示しますが、記号の図形（風船の円など）は表示されません。`,
+      entityId: null
+    });
+  }
   for (const [key, cnt] of unsupportedAgg) {
     const [bName, cType] = key.split("|");
     issues.push({
@@ -1228,6 +1463,11 @@ self.onmessage = async (e) => {
       } else if (dxfParserStatus === "failed") {
         status = "PARSER_UNAVAILABLE";
         note = "dxf-parser失敗のため比較不能";
+      } else if (parserCount === 0 && !DXF_PARSER_ENTITY_TYPES.has(t)) {
+        // dxf-parser が元々扱わない要素種別。件数の食い違いではないので警告にしない
+        //（このツールも読めない種別は、別途 UNSUPPORTED_ENTITY_TYPE として警告する）。
+        status = "RAW_SCANNER_ONLY";
+        note = `${DXF_PARSER_VERSION} が扱わない要素種別（独立走査器のみで集計）`;
       } else if (rawCount !== parserCount) {
         status = "MISMATCH";
         note = `件数不一致（原始:${rawCount} vs parser:${parserCount}）`;
