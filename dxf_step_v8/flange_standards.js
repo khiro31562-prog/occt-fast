@@ -3,8 +3,15 @@
 //   1. 未登録の規格・呼び径に対して近似値への自動補完を行わない（nullを返し未登録として停止）。
 //   2. 全レコードに出典(sourceRef)と検証状態(VERIFIED / UNVERIFIED)を保持する。
 //   3. 同梱データは、出典の寸法表から機械的に転記し、別資料と突き合わせて矛盾が無いことを確認したものだけ。
-//      （値を記憶や推測で書いたものは無い。突き合わせの範囲は各出典の説明と CHANGES_v8_5.txt を参照）
+//      （値を記憶や推測で書いたものは無い。突き合わせの範囲は各出典の説明と CHANGES_v8_6.txt を参照）
 //   4. 規格票そのものとの最終照合は利用者が行うこと。規格の改正にも注意すること。
+//
+// 閉止フランジ（ブラインドフランジ）の厚さは blindThickness に持つ（意味は thickness と同じ。JIS は座の高さを含む）。
+//   出典で確認できた規格だけ登録してあり、未登録（null）の規格では閉止板を「仮定」として扱い、確定 STEP を止める。
+//   - JIS 5K / 16K   : wermac.org の JIS 表の T1 列（"Thickness min of blind flange"）
+//   - JIS 10K / 20K  : 未登録（10K は同サイトの表に誤記が多く不採用、20K は資料を取得できず）
+//   - JPI 150 / 300  : 厚さ Q（表の見出し「厚さ(最小) 遊合形以外」。図にブラインド形あり）
+//   - ASME 150 / 300 : 厚さ T（出典ページの定義で、閉止フランジに当たる列は T）
 //
 // 厚さ(thickness)の意味は規格で異なるため、レコードごとに thicknessIncludesRf で明示する:
 //   - JIS B 2220      : 厚さ t は平面座の高さ f を「含む」（出典の図による）            → thicknessIncludesRf = true
@@ -13,8 +20,8 @@
 const NICHIAS = "ニチアス「ガスケット 寸法編」カタログ P02（2026年1月発行）https://nichias.co.jp/cms/nichias/pdf/catalog/P02.pdf";
 const SRC_JIS = {
   "5K": `${NICHIAS} p.156「JIS管フランジ寸法表 c. 5Kフランジの基準寸法」（JIS B 2220:2012）／照合: 同カタログ英語版 E04・wermac.org JIS 5K 表・座寸法表（全サイズ一致）`,
-  "10K": `${NICHIAS} p.157「JIS管フランジ寸法表 d. 10K並形フランジの基準寸法」（JIS B 2220:2012）／照合: 同カタログ英語版 E04（全項目一致）・wermac.org 座寸法表（g, f 一致）`,
-  "16K": `${NICHIAS} p.159「JIS管フランジ寸法表 f. 16Kフランジの基準寸法」（JIS B 2220:2012）／照合: 同カタログ英語版 E04（全項目一致）・wermac.org 座寸法表（g, f 一致）`,
+  "10K": `${NICHIAS} p.157「JIS管フランジ寸法表 d. 10K並形フランジの基準寸法」（JIS B 2220:2012）／照合: 同カタログ英語版 E04（全項目一致）・wermac.org 座寸法表（g, f 一致）。wermac.org JIS 10K 表とは 17 か所で不一致（同表の誤記とみられるが、規格票での確認を優先のこと）`,
+  "16K": `${NICHIAS} p.159「JIS管フランジ寸法表 f. 16Kフランジの基準寸法」（JIS B 2220:2012）／照合: 同カタログ英語版 E04（全項目一致）・wermac.org JIS 16K 表（外径・厚さ・中心円径・穴数・穴径が全サイズ一致）・同 座寸法表（g, f 一致）`,
   "20K": `${NICHIAS} p.160「JIS管フランジ寸法表 g. 20Kフランジの基準寸法」（JIS B 2220:2012）／照合: 同カタログ英語版 E04（全項目一致）・wermac.org 座寸法表（g, f 一致）`
 };
 const SRC_JPI = {
@@ -26,7 +33,16 @@ const SRC_ASME = {
   "300": "https://texasflange.com/products/flange-dims-weights/ansi-b16-5-forged-flanges/class-300/ （ASME B16.5 Class 300、inch 表の値×25.4 を 0.1mm に丸め）・RF 高さ 1.6mm(0.06in) は wermac.org の ASME B16.5 公差表の記載／照合: ニチアス P02 の JPI-7S-15 クラス300表（穴数一致、中心円径・厚さ・座径の差 0.2mm 以下。ASME の資料どうしの照合はできていない）"
 };
 
-function mkRec(standard, standardCode, edition, rating, nominalSize, facing, pipeOD, od, pcd, boltCount, boltHoleDia, boltSize, thickness, rfDia, rfHeight, thicknessIncludesRf, sourceRef) {
+// 閉止フランジ厚さの出典
+const WERMAC_T1 = (k) => `wermac.org「Dimensions JIS B2220 ${k} flanges」表の T1 列（Thickness min of blind flange） https://www.wermac.org/societies/jis_flg_dim_${k.toLowerCase()}.html ／同表の外径・厚さ・中心円径・穴数・穴径は 600A 以下の全サイズでニチアスの表と一致`;
+const SRC_BLIND = {
+  "JIS_5K": WERMAC_T1("5K"),
+  "JIS_16K": WERMAC_T1("16K"),
+  "JPI": "ニチアス カタログ P02 の JPI 管フランジ寸法表: 厚さ(最小) Q の「遊合形以外」の列（p.169 の図にブラインド形があり、厚さは Q）",
+  "ASME": "texasflange.com の Class 150 / 300 寸法表: ページ内の定義で、閉止フランジ(blind)に当たる厚さの列は T（遊合形 lap-joint だけが TJ）"
+};
+
+function mkRec(standard, standardCode, edition, rating, nominalSize, facing, pipeOD, od, pcd, boltCount, boltHoleDia, boltSize, thickness, rfDia, rfHeight, thicknessIncludesRf, sourceRef, blindThickness = null, blindSourceRef = "") {
   return {
     id: `${standard}_${rating}_${nominalSize}_${facing}`,
     standard,
@@ -46,6 +62,9 @@ function mkRec(standard, standardCode, edition, rating, nominalSize, facing, pip
     rfHeight: facing === "FF" ? 0 : rfHeight,
     thicknessIncludesRf: facing === "FF" ? false : Boolean(thicknessIncludesRf),
     sourceRef,
+    // 閉止フランジの厚さ（未登録は null。近い値で補わない）
+    blindThickness: blindThickness > 0 ? blindThickness : null,
+    blindSourceRef: blindThickness > 0 ? blindSourceRef : "",
     verifiedStatus: "VERIFIED"
   };
 }
@@ -256,6 +275,18 @@ const ASME_300_ROWS_INCH = [
   ["24", 24.00, 36.00, 2.69, 27.25, 32.00, 24, 1.63, "1-1/2in"]
 ];
 
+// JIS B 2220 呼び圧力 5K 閉止フランジの厚さ  {呼び径A: 厚さ}（wermac.org JIS 5K 表の T1 列。同表の他の列は 24 サイズすべてニチアスの表と一致）
+const JIS_5K_BLIND_T = { 10: 9, 15: 9, 20: 10, 25: 10, 32: 12, 40: 12, 50: 14, 65: 14, 80: 14, 90: 14, 100: 16, 125: 16, 150: 18, 175: 18, 200: 20, 225: 20, 250: 22, 300: 22, 350: 24, 400: 24, 450: 24, 500: 24, 550: 26, 600: 26 };
+
+// JIS 10K: wermac.org の表はニチアスの表と 17 か所で一致しないため、閉止フランジ厚さ T1 は採用しない（未登録）
+
+// JIS B 2220 呼び圧力 16K 閉止フランジの厚さ  {呼び径A: 厚さ}（wermac.org JIS 16K 表の T1 列。同表の他の列は 22 サイズすべてニチアスの表と一致）
+const JIS_16K_BLIND_T = { 10: 12, 15: 12, 20: 14, 25: 14, 32: 16, 40: 16, 50: 16, 65: 18, 80: 20, 90: 20, 100: 22, 125: 22, 150: 24, 200: 26, 250: 28, 300: 30, 350: 34, 400: 38, 450: 40, 500: 42, 550: 44, 600: 46 };
+
+// JIS 20K: 閉止フランジ厚さの資料なし（未登録）
+
+const JIS_BLIND_T = { "5K": JIS_5K_BLIND_T, "16K": JIS_16K_BLIND_T };
+
 const inchToMm = (v) => Math.round(v * 254) / 10;
 
 function buildInitialFlangeMaster() {
@@ -263,22 +294,24 @@ function buildInitialFlangeMaster() {
   // JIS B 2220: 全面座(FF) と 大平面座(RF) の両方を登録。厚さ t は座の高さ f を含む。
   for (const [rating, rows] of [["5K", JIS_5K_ROWS], ["10K", JIS_10K_ROWS], ["16K", JIS_16K_ROWS], ["20K", JIS_20K_ROWS]]) {
     for (const [a, pipeOD, D, t, f, g, C, n, h, bolt] of rows) {
-      out.push(mkRec("JIS", "JIS B 2220", "2012", rating, `${a}A`, "FF", pipeOD, D, C, n, h, bolt, t, 0, 0, false, SRC_JIS[rating]));
-      out.push(mkRec("JIS", "JIS B 2220", "2012", rating, `${a}A`, "RF", pipeOD, D, C, n, h, bolt, t, g, f, true, SRC_JIS[rating]));
+      const tb = JIS_BLIND_T[rating]?.[a] ?? null; // 閉止フランジの厚さ（資料の無い呼び圧力・呼び径は未登録）
+      const tbSrc = tb ? SRC_BLIND[`JIS_${rating}`] : "";
+      out.push(mkRec("JIS", "JIS B 2220", "2012", rating, `${a}A`, "FF", pipeOD, D, C, n, h, bolt, t, 0, 0, false, SRC_JIS[rating], tb, tbSrc));
+      out.push(mkRec("JIS", "JIS B 2220", "2012", rating, `${a}A`, "RF", pipeOD, D, C, n, h, bolt, t, g, f, true, SRC_JIS[rating], tb, tbSrc));
     }
   }
   // JPI-7S-15: 平面座(RF)。出典の表が A 呼称・B 呼称を併記しているので両方の呼称で登録（寸法は同じ行）。
   for (const [cls, rows] of [["150", JPI_150_ROWS], ["300", JPI_300_ROWS]]) {
     for (const [a, b, H, O, Q, R, C, N, d, bolt] of rows) {
       for (const size of [`${a}A`, `${b}B`]) {
-        out.push(mkRec("JPI", "JPI-7S-15", "2011", `${cls}#`, size, "RF", H, O, C, N, d, bolt, Q, R, 2, false, SRC_JPI[cls]));
+        out.push(mkRec("JPI", "JPI-7S-15", "2011", `${cls}#`, size, "RF", H, O, C, N, d, bolt, Q, R, 2, false, SRC_JPI[cls], Q, SRC_BLIND.JPI));
       }
     }
   }
   // ASME B16.5: 平面座(RF)。inch 表の値を mm に換算（×25.4、0.1mm 丸め）。
   for (const [cls, rows] of [["150", ASME_150_ROWS_INCH], ["300", ASME_300_ROWS_INCH]]) {
     for (const [nps, H, O, T, R, C, n, hole, bolt] of rows) {
-      out.push(mkRec("ASME", "ASME B16.5", "版の記載なし", `${cls}#`, `${nps}B`, "RF", inchToMm(H), inchToMm(O), inchToMm(C), n, inchToMm(hole), bolt, inchToMm(T), inchToMm(R), 1.6, false, SRC_ASME[cls]));
+      out.push(mkRec("ASME", "ASME B16.5", "版の記載なし", `${cls}#`, `${nps}B`, "RF", inchToMm(H), inchToMm(O), inchToMm(C), n, inchToMm(hole), bolt, inchToMm(T), inchToMm(R), 1.6, false, SRC_ASME[cls], inchToMm(T), SRC_BLIND.ASME));
     }
   }
   return out;
@@ -432,6 +465,8 @@ export const FLANGE_CSV_HEADERS = [
   "rfHeight",
   "thicknessIncludesRf",
   "sourceRef",
+  "blindThickness",
+  "blindSourceRef",
   "verifiedStatus"
 ];
 
@@ -452,6 +487,8 @@ export function exportFlangeMasterCsvString(master) {
  * - 規格キー（standard / rating / nominalSize / facing）は必須
  * - od / pcd / boltCount / boltHoleDia / thickness は正の数であること（空欄・0・非数は拒否）
  * - 出典 (sourceRef) が空欄の場合は強制的に UNVERIFIED とする
+ * - 閉止フランジの厚さ (blindThickness) は任意。空欄は「未登録」（null）で、近い値では補わない。
+ *   意味は thickness と同じ（thicknessIncludesRf=TRUE なら座の高さを含む）。出典 (blindSourceRef) が空欄なら sourceRef と同じ出典とみなす
  * 戻り値: { ok: true, record } または { ok: false, error }
  */
 export function normalizeFlangeMasterRecord(raw) {
@@ -485,6 +522,12 @@ export function normalizeFlangeMasterRecord(raw) {
   const thicknessIncludesRf = facing !== "FF" && tirRaw;
   if (thicknessIncludesRf && !(opt(raw.rfHeight) < thickness)) return { ok: false, error: `rfHeight (${opt(raw.rfHeight)}) が thickness (${thickness}) 以上です（thicknessIncludesRf=TRUE）` };
   const sourceRef = s(raw.sourceRef);
+  const btRaw = raw.blindThickness;
+  const btBlank = btRaw === null || btRaw === undefined || s(btRaw) === "";
+  const blindThickness = btBlank ? null : n(btRaw);
+  if (!btBlank && !(blindThickness > 0)) return { ok: false, error: `blindThickness (${s(btRaw)}) が正の数ではありません（未登録なら空欄にする）` };
+  if (blindThickness !== null && thicknessIncludesRf && !(opt(raw.rfHeight) < blindThickness)) return { ok: false, error: `rfHeight (${opt(raw.rfHeight)}) が blindThickness (${blindThickness}) 以上です（thicknessIncludesRf=TRUE）` };
+  const blindSourceRef = blindThickness === null ? "" : (s(raw.blindSourceRef) || sourceRef);
   const verifiedStatus = s(raw.verifiedStatus).toUpperCase() === "VERIFIED" && sourceRef !== "" ? "VERIFIED" : "UNVERIFIED";
   return {
     ok: true,
@@ -507,6 +550,8 @@ export function normalizeFlangeMasterRecord(raw) {
       rfHeight: facing === "FF" ? 0 : opt(raw.rfHeight),
       thicknessIncludesRf,
       sourceRef,
+      blindThickness,
+      blindSourceRef,
       verifiedStatus
     }
   };

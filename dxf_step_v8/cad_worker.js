@@ -398,7 +398,13 @@ function buildRevolveSolid(feat, mmFactor) {
  *   管台外径(pipeOD) + フランジ外径(od)・厚み(thickness) + RF段差(rfDia/rfHeight)
  *   ※ thicknessIncludesRf=true（JIS）のときは、厚み(thickness) の内側に RF 段差を取る（全厚 = thickness）。
  *      false（JPI / ASME）のときは、厚み(thickness) の上に RF 段差を足す（全厚 = thickness + rfHeight）。
- *   + 等配ボルト穴貫通(pcd, boltCount, boltHoleDia, 開始角θ0) + ブラインド蓋(hasBlindFlange)
+ *   + 等配ボルト穴貫通(pcd, boltCount, boltHoleDia, 開始角θ0) + 閉止フランジ(hasBlindFlange)
+ *   閉止フランジ（ブラインドフランジ）:
+ *     - 厚さは blindThickness（規格マスターの閉止フランジ厚さ、または利用者が規格票から入力した値）。
+ *       無い場合は thickness を使う。その場合は呼び出し側が「仮定」として表示し、確定 STEP を止める。
+ *     - 座が RF のときは、閉止フランジ側にも同じ径・高さの座を相手フランジ向きに付ける。
+ *       厚さの意味は thickness と同じ（thicknessIncludesRf=true なら全厚 = 厚さ、false なら全厚 = 厚さ + 座の高さ）。
+ *     - ガスケットの厚さは図面・規格マスターに無いため含めない（座面どうしを密着させる）。
  * 前提条件:
  *   - すべての寸法は VERIFIED 規格マスターから供給された正の値であること。
  *   - 軸方向は ±X / ±Y / ±Z の直交6方向。
@@ -456,13 +462,24 @@ function buildFlangeNozzleSolid(feat) {
     solid.delete(); rf.delete(); solid = f2;
   }
 
-  // 4. ブラインドフランジ（BF）
+  // 4. 閉止フランジ（ブラインドフランジ, BF）: [相手向きの座 rfDia × rfHeight] + [円盤 od × blindPlateT]
   let totalFlangeTopZ = flangeBaseZ + plateT + rfHeight;
   if (hasBlind) {
-    const bf = replicad.makeCylinder(od / 2, thickness, [0, 0, totalFlangeTopZ], [0, 0, 1]);
+    const blindT = Number(p.blindThickness) > 0 ? Number(p.blindThickness) : thickness;
+    const blindPlateT = rfInThickness ? blindT - rfHeight : blindT;
+    if (!(blindPlateT > 0)) {
+      throw new Error(`閉止フランジ寸法が不正です (厚さ=${blindT} が座の高さ f=${rfHeight} 以下)`);
+    }
+    if (rfDia > 0 && rfHeight > 0) {
+      const brf = replicad.makeCylinder(rfDia / 2, rfHeight, [0, 0, totalFlangeTopZ], [0, 0, 1]);
+      const f3a = solid.fuse(brf);
+      solid.delete(); brf.delete(); solid = f3a;
+      totalFlangeTopZ += rfHeight;
+    }
+    const bf = replicad.makeCylinder(od / 2, blindPlateT, [0, 0, totalFlangeTopZ], [0, 0, 1]);
     const f3 = solid.fuse(bf);
     solid.delete(); bf.delete(); solid = f3;
-    totalFlangeTopZ += thickness;
+    totalFlangeTopZ += blindPlateT;
   }
 
   // 5. 等配ボルト穴の貫通くり抜き

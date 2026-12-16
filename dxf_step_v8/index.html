@@ -829,6 +829,23 @@
      * 優先順: ① nozzleId (N#) の検出済み中心  ② レシピに明記された xMm / yMm
      * どちらも無い場合は ok:false を返す（黙って原点(0,0)へ置かない）。
      */
+    /**
+     * 閉止フランジ（BF）の厚さの決め方。近い値で黙って補わない:
+     *   1. 規格マスターに閉止フランジ厚さ (blindThickness) があればそれを使う（MASTER）
+     *   2. 無ければ、利用者が規格票を見て入力した値を使う（USER）
+     *   3. どちらも無ければ、フランジの厚さで仮に作り「仮定」と表示する。確定STEPは出せない（ASSUMED）
+     */
+    function resolveBlindThickness(f, sp) {
+      if (!f || !f.hasBlindFlange || !sp) return { need: false, ok: true, value: null, via: "NONE" };
+      if (Number(sp.blindThickness) > 0) return { need: true, ok: true, value: Number(sp.blindThickness), via: "MASTER" };
+      const u = Number(f.blindThicknessMm);
+      const minT = sp.thicknessIncludesRf ? Number(sp.rfHeight) || 0 : 0;
+      if (f.blindThicknessMm !== null && f.blindThicknessMm !== undefined && f.blindThicknessMm !== "" && Number.isFinite(u) && u > minT) {
+        return { need: true, ok: true, value: u, via: "USER" };
+      }
+      return { need: true, ok: false, value: Number(sp.thickness), via: "ASSUMED" };
+    }
+
     function resolvePartXYMm(part) {
       const r = userState.v8Recipe;
       const nid = part.nozzleId || "";
@@ -1034,6 +1051,11 @@
         const sp = findFlangeSpec(userState.flangeMaster, f);
         return !(sp && sp.verifiedStatus === "VERIFIED");
       });
+      // 閉止フランジ厚さが未登録・未入力のフランジ（閉止板を仮の厚さで作っている）
+      const blindUnresolved = activeFlanges.filter((f) => {
+        const sp = findFlangeSpec(userState.flangeMaster, f);
+        return sp && sp.verifiedStatus === "VERIFIED" && !resolveBlindThickness(f, sp).ok;
+      });
       const assumedActiveCount =
         activeBodies.filter((b) => b.isAssumed).length +
         activeFlanges.filter((f) => f.isAssumed).length;
@@ -1046,7 +1068,7 @@
       btnSaveAssumedStep.disabled = !builtOk;
 
       // Gate 2: Verified Production STEP (Strict!)
-      const verifiedOk = builtOk && chkHumanApproved.checked && unregFlanges.length === 0 && assumedActiveCount === 0;
+      const verifiedOk = builtOk && chkHumanApproved.checked && unregFlanges.length === 0 && blindUnresolved.length === 0 && assumedActiveCount === 0;
       btnSaveVerifiedStep.disabled = !verifiedOk;
 
       // Dimensions Readout
@@ -1055,7 +1077,8 @@
         dimsReadoutBox.style.display = "block";
         dimsReadoutBox.innerHTML =
           `<strong>生成実寸:</strong> ${ob.width.toLocaleString()} × ${ob.depth.toLocaleString()} × ${ob.height.toLocaleString()} mm | ボディ: ${cadBuildState.bodyCount} | ` +
-          (assumedActiveCount > 0 ? `<span style="color:#fdba74">仮定モデル: ${assumedActiveCount}件</span>` : `<span style="color:#4ade80">仮定なし</span>`);
+          (assumedActiveCount > 0 ? `<span style="color:#fdba74">仮定モデル: ${assumedActiveCount}件</span>` : `<span style="color:#4ade80">仮定なし</span>`) +
+          (blindUnresolved.length > 0 ? ` | <span style="color:#fdba74">閉止板厚さ仮定: ${blindUnresolved.length}件</span>` : "");
       } else {
         dimsReadoutBox.style.display = "none";
       }
@@ -1081,6 +1104,10 @@
         nextActionBanner.classList.add("ready");
         nextActionBanner.textContent = "3D完成（確認用STEP保存可 / 規格未登録フランジあり）";
         pinnedGateNote.innerHTML = `<span class="badge-err">確定STEP禁止</span> 規格マスター未登録フランジが ${unregFlanges.length} 件あります（詳細・管理からCSV追加またはOFFにしてください）。`;
+      } else if (blindUnresolved.length > 0) {
+        nextActionBanner.classList.add("ready");
+        nextActionBanner.textContent = "3D完成（確認用STEP保存可 / 閉止板の厚さが未登録）";
+        pinnedGateNote.innerHTML = `<span class="badge-err">確定STEP禁止</span> 閉止フランジの厚さが規格マスターに無いフランジが ${blindUnresolved.length} 件あります（閉止板はフランジ厚さで仮に作成）。規格票の値を各フランジの「閉止板厚さ」に入力するか、規格マスターCSVの blindThickness 列に登録してください。`;
       } else if (assumedActiveCount > 0) {
         nextActionBanner.classList.add("ready");
         nextActionBanner.textContent = "3D完成！「確認/仮定 STEP保存」できます（確定STEPにするには仮定項目を確認済へ）";
@@ -1651,13 +1678,19 @@
           const masterOk = Boolean(sp && sp.verifiedStatus === "VERIFIED");
           const fPosRaw = resolvePartXYMm(f);
           const fPos = fPosRaw.pendingScale ? { ok: true } : fPosRaw;
-          const cls = (!masterOk || !fPos.ok || f.refStale) ? "error" : (f.isAssumed ? "assumed" : "confirmed");
+          const bt = masterOk ? resolveBlindThickness(f, sp) : { need: false, ok: true };
+          const cls = (!masterOk || !fPos.ok || f.refStale) ? "error" : ((f.isAssumed || !bt.ok) ? "assumed" : "confirmed");
+          const btBadge = !bt.need ? ""
+            : (bt.via === "MASTER" ? ` <span class="badge-ok" title="${escapeHtml(`出典: ${sp.blindSourceRef || sp.sourceRef || "なし"}`)}">閉止板 t${escapeHtml(String(bt.value))}</span>`
+              : (bt.via === "USER" ? ` <span class="badge-info" title="利用者が規格票を見て入力した値">閉止板 t${escapeHtml(String(bt.value))} (入力値)</span>`
+                : ` <span class="badge-assumed" title="規格マスターに閉止フランジの厚さがありません。フランジ厚さで仮に作ります。">閉止板 厚さ未登録→t${escapeHtml(String(bt.value))}で仮定 (確定STEP不可)</span>`));
+          const btThkHint = masterOk && sp.thicknessIncludesRf ? `座の高さ f=${sp.rfHeight} を含む厚さ` : "座の高さを含まない厚さ";
           const spBadge = (masterOk
             ? `<span class="badge-ok">規格一致 (OD${escapeHtml(String(sp.od))}/${escapeHtml(String(sp.boltCount))}穴)</span>`
             : `<span class="badge-err">規格未登録 (停止)</span>`) +
             (f.refStale ? ` <span class="badge-err">${escapeHtml(f.nozzleId)} が再抽出で変化 (停止)</span>`
               : (!fPos.ok ? ` <span class="badge-err">位置未解決 (停止)</span>`
-                : (fPos.via === "XY_FALLBACK" ? ` <span class="badge-warn">${escapeHtml(f.nozzleId)} 不明→xMm/yMm使用</span>` : "")));
+                : (fPos.via === "XY_FALLBACK" ? ` <span class="badge-warn">${escapeHtml(f.nozzleId)} 不明→xMm/yMm使用</span>` : ""))) + btBadge;
           return `
             <div class="item-row ${cls}">
               <div class="row" style="margin-bottom:4px;">
@@ -1682,6 +1715,15 @@
                   </select>
                 </label>
               </div>
+              <div class="row" style="margin-bottom:2px; gap:10px; flex-wrap:wrap;">
+                <label class="row" style="gap:4px;" title="閉止フランジ（ブラインドフランジ）を付ける。ガスケットの厚さは含めません（座面どうしを密着）。">
+                  <input type="checkbox" data-f-bf="${idx}" ${f.hasBlindFlange ? "checked" : ""} /> <span>閉止板 (BF)</span>
+                </label>
+                ${bt.need && bt.via !== "MASTER" ? `<label class="row" style="gap:4px;" title="規格マスターに閉止フランジの厚さが無いため、規格票（${escapeHtml(sp.standardCode || sp.standard)}）で確認した値を入力してください。${escapeHtml(btThkHint)}。空欄のままだとフランジ厚さ t=${escapeHtml(String(sp.thickness))} で仮に作り、確定STEPは保存できません。">
+                  <span>閉止板厚さ (mm)</span>
+                  <input type="number" data-f-bt="${idx}" value="${bt.via === "USER" ? escapeHtml(String(bt.value)) : ""}" placeholder="規格票の値" step="any" min="0" style="width:90px;" />
+                </label>` : ""}
+              </div>
               <div class="note">${escapeHtml(`${f.standard} ${f.rating} ${f.nominalSize} ${f.facing}${f.hasBlindFlange ? "/BF" : ""}`)}${f.reason ? ` — ${escapeHtml(f.reason)}` : ""}</div>
             </div>
           `;
@@ -1689,6 +1731,8 @@
 
         fEl.querySelectorAll("[data-f-chk]").forEach((el) => el.addEventListener("change", () => { r.flanges[+el.dataset.fChk].enabled = el.checked; renderRecipeUI(); markCadDirty(); }));
         fEl.querySelectorAll("[data-f-ass]").forEach((el) => el.addEventListener("click", () => { const f = r.flanges[+el.dataset.fAss]; f.isAssumed = !f.isAssumed; renderRecipeUI(); markCadDirty(); }));
+        fEl.querySelectorAll("[data-f-bf]").forEach((el) => el.addEventListener("change", () => { r.flanges[+el.dataset.fBf].hasBlindFlange = el.checked; renderRecipeUI(); markCadDirty(); }));
+        fEl.querySelectorAll("[data-f-bt]").forEach((el) => el.addEventListener("change", () => { const v = parseFloat(el.value); r.flanges[+el.dataset.fBt].blindThicknessMm = v > 0 ? v : null; renderRecipeUI(); markCadDirty(); }));
         fEl.querySelectorAll("[data-f-z]").forEach((el) => el.addEventListener("change", () => { r.flanges[+el.dataset.fZ].zBaseMm = parseFloat(el.value) || 0; markCadDirty(); }));
         fEl.querySelectorAll("[data-f-proj]").forEach((el) => el.addEventListener("change", () => { const v = parseFloat(el.value); if (v > 0) { r.flanges[+el.dataset.fProj].projectionLengthMm = v; markCadDirty(); } }));
         fEl.querySelectorAll("[data-f-dir]").forEach((el) => el.addEventListener("change", () => { r.flanges[+el.dataset.fDir].axisDir = el.value; markCadDirty(); }));
@@ -1818,9 +1862,13 @@
         }
         const pos = resolvePartXYMm(f);
         if (pos.via === "XY_FALLBACK") addCadLog(`[WARN] No.${f.tagNo} ${f.name}: ${f.nozzleId} がDXF検出結果に無いため、レシピ記載の xMm/yMm (${pos.x}, ${pos.y}) を使用します。`);
+        const bt = resolveBlindThickness(f, sp);
+        if (bt.need && bt.via === "ASSUMED") addCadLog(`[WARN] No.${f.tagNo} ${f.name}: 閉止フランジの厚さが規格マスター未登録のため、フランジ厚さ t=${bt.value} で仮に作成します（仮定モデル・確定STEP不可）。`);
+        if (bt.need && bt.via === "USER") addCadLog(`[INFO] No.${f.tagNo} ${f.name}: 閉止フランジの厚さは利用者入力値 ${bt.value} mm を使用します。`);
+        const fAssumed = Boolean(f.isAssumed) || (bt.need && !bt.ok);
         builtFeatures.push({
           id: f.id, name: `No.${f.tagNo}_${f.name} (${sp.standard} ${sp.rating} ${sp.nominalSize})`,
-          enabled: true, color: "#cbd5e1", isAssumed: Boolean(f.isAssumed),
+          enabled: true, color: "#cbd5e1", isAssumed: fAssumed,
           featureType: "FLANGE_NOZZLE", booleanOp: "ADD_SEPARATE", workPlane: "XY",
           unit: "mm", scale: 1, origin: { x: 0, y: 0 },
           offset: { x: pos.x, y: pos.y, z: Number(f.zBaseMm) || 0 },
@@ -1828,11 +1876,12 @@
             od: sp.od, pcd: sp.pcd, thickness: sp.thickness, boltCount: sp.boltCount,
             boltHoleDia: sp.boltHoleDia, pipeOD: sp.pipeOD, facing: sp.facing,
             rfDia: sp.rfDia, rfHeight: sp.rfHeight, thicknessIncludesRf: Boolean(sp.thicknessIncludesRf), hasBlindFlange: Boolean(f.hasBlindFlange),
+            blindThickness: bt.need ? bt.value : null,
             axisDir: f.axisDir || "+Z", projectionLengthMm: Number(f.projectionLengthMm) || 150,
             boltStartAngleDeg: null
           }
         });
-        if (f.isAssumed) assumedCount++;
+        if (fAssumed) assumedCount++;
       }
 
       if (builtFeatures.length === 0) {
@@ -2216,7 +2265,7 @@
       const ver = userState.flangeMaster.filter((m) => m.verifiedStatus === "VERIFIED").length;
       document.getElementById("flange-master-count").textContent = `${ver}/${userState.flangeMaster.length}件`;
       document.getElementById("flange-master-tbody").innerHTML = userState.flangeMaster.map((m) => `
-        <tr title="${escapeHtml(`厚さ ${m.thickness}${m.facing === "RF" ? `（座 φ${m.rfDia}×${m.rfHeight} を${m.thicknessIncludesRf ? "含む" : "含まない"}）` : ""} / 管外径 ${m.pipeOD} / ボルト ${m.boltSize || "-"} / 出典: ${m.sourceRef || "なし"}`)}"><td>${escapeHtml(m.standard)}</td><td>${escapeHtml(m.rating)}</td><td>${escapeHtml(m.nominalSize)}</td><td>${escapeHtml(m.facing)}</td><td class="num">${escapeHtml(String(m.od))}</td><td class="num">${escapeHtml(String(m.pcd))}</td><td class="num">${escapeHtml(String(m.boltCount))}-Φ${escapeHtml(String(m.boltHoleDia))}</td><td><span class="${m.verifiedStatus === "VERIFIED" ? "badge-ok" : "badge-warn"}">${escapeHtml(m.verifiedStatus)}</span></td></tr>
+        <tr title="${escapeHtml(`厚さ ${m.thickness}${m.facing === "RF" ? `（座 φ${m.rfDia}×${m.rfHeight} を${m.thicknessIncludesRf ? "含む" : "含まない"}）` : ""} / 閉止フランジ厚さ ${m.blindThickness > 0 ? m.blindThickness : "未登録"} / 管外径 ${m.pipeOD} / ボルト ${m.boltSize || "-"} / 出典: ${m.sourceRef || "なし"}${m.blindThickness > 0 && m.blindSourceRef && m.blindSourceRef !== m.sourceRef ? ` / 閉止フランジ厚さの出典: ${m.blindSourceRef}` : ""}`)}"><td>${escapeHtml(m.standard)}</td><td>${escapeHtml(m.rating)}</td><td>${escapeHtml(m.nominalSize)}</td><td>${escapeHtml(m.facing)}</td><td class="num">${escapeHtml(String(m.od))}</td><td class="num">${escapeHtml(String(m.pcd))}</td><td class="num">${escapeHtml(String(m.boltCount))}-Φ${escapeHtml(String(m.boltHoleDia))}</td><td><span class="${m.verifiedStatus === "VERIFIED" ? "badge-ok" : "badge-warn"}">${escapeHtml(m.verifiedStatus)}</span></td></tr>
       `).join("");
     }
     document.getElementById("btnExportFlangeCsv").addEventListener("click", () => {
@@ -2291,7 +2340,7 @@
           const numSig = (sg) => (sg && typeof sg === "object" && ["cx", "cy", "w", "h"].every((k) => Number.isFinite(Number(sg[k])))
             ? { kind: String(sg.kind || ""), cx: Number(sg.cx), cy: Number(sg.cy), w: Number(sg.w), h: Number(sg.h) } : null);
           rec.bodies.forEach((b, i) => { const src = pr.bodies[i] || {}; b.enabled = src.enabled !== false; b.refSig = numSig(src.refSig); });
-          rec.flanges.forEach((fl, i) => { const src = pr.flanges[i] || {}; fl.enabled = src.enabled !== false; fl.refSig = numSig(src.refSig); });
+          rec.flanges.forEach((fl, i) => { const src = pr.flanges[i] || {}; fl.enabled = src.enabled !== false; fl.refSig = numSig(src.refSig); fl.blindThicknessMm = Number(src.blindThicknessMm) > 0 ? Number(src.blindThicknessMm) : null; });
           rec.originSig = numSig(pr.originSig);
           userState.v8Recipe = rec;
           const staleCnt = checkRecipeRefSigs();
