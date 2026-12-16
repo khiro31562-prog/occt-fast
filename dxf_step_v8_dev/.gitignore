@@ -1,0 +1,6 @@
+# テストの出力（STEP・PNG・一時ファイル）
+out/
+# 出典資料（著作物のためリポジトリには入れない。README.md の手順で取得する）
+master/sources/
+__pycache__/
+node_modules/

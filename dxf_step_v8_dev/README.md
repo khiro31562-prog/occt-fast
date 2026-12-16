@@ -1,0 +1,72 @@
+# dxf_step_v8_dev — 開発用（テスト・規格マスターの照合ツール・確認用の資料）
+
+配布物は `../dxf_step_v8/`（zip にするのはこのフォルダだけ）。ここは配布しない。
+
+```
+dxf_step_v8_dev/
+  run_tests.sh        テストの一括実行
+  tests/              単体テスト（unit_*.mjs）と画面テスト（e2e_*.js）
+  fixtures/           テスト用の合成 DXF と、その作成スクリプト
+  master/             規格マスターの値を出典から読み取り、突き合わせるスクリプトと結果
+  docs/               実機確認チェックリスト、規格マスター照合シート（Excel）
+  out/                テストの出力（Git 管理外）
+```
+
+## テストの実行
+
+必要なもの: Node.js、Python 3、Playwright（`npm i playwright` と `npx playwright install chromium`）。
+
+```bash
+./run_tests.sh                       # ../dxf_step_v8 を対象に全テスト
+./run_tests.sh /path/to/展開したzip   # 配布物そのものを対象に画面テスト
+```
+
+| テスト | 内容 |
+|---|---|
+| `tests/unit_logic.mjs` | 文字の正規化、円弧を含む輪郭の検出・面積、件数上限の通知、AI 回答の読み取り |
+| `tests/unit_flange_master.mjs` | 同梱マスター 304 件を `master/extracted.json` と全項目照合。表記ゆれ、未登録の扱い、CSV 往復 |
+| `tests/e2e_recipe_gate.js` | レシピの検証と停止条件（V8.2 の修正 #1〜#9）、外部通信が無いこと |
+| `tests/e2e_dxf_reading.js` | DXF 読み取り（V8.3 の修正 #10〜#23）、マスター取込、HTML 注入が無いこと |
+| `tests/e2e_flange_master.js` | 拡充したマスターで 3D 生成し、STEP 上のフランジ寸法を出典の値と照合 |
+
+画面テストは合成 DXF（`fixtures/`）を使う。実際の DXF、Windows、Edge、クリップボード、社内 Copilot は対象外
+（`docs/実機確認チェックリスト.md` で人が確認する）。
+
+## 規格マスターの値の出どころ（master/）
+
+`../dxf_step_v8/flange_standards.js` の `*_ROWS` の値は、手入力ではなく次の手順で作っている。
+
+1. 出典の資料を `master/sources/` に置く（著作物なのでリポジトリには入れていない）
+
+   | ファイル名 | 取得元 |
+   |---|---|
+   | `p02.txt` | https://nichias.co.jp/cms/nichias/pdf/catalog/P02.pdf を `pdftotext -layout` で変換 |
+   | `e04.txt` | https://nichias.co.jp/cms/nichias/pdf/catalog/E04.pdf を `pdftotext -layout` で変換 |
+   | `wermac_5k.html` | https://www.wermac.org/societies/jis_flg_dim_5k.html |
+   | `wm_dimensions_weldneck_in_asme-b16-5.html` | https://www.wermac.org/flanges/dimensions_weldneck_in_asme-b16-5.html |
+   | `tx150.html` / `tx300.html` | https://texasflange.com/products/flange-dims-weights/ansi-b16-5-forged-flanges/class-150/ と class-300/ |
+
+2. `python3 -I master/extract.py` … 資料の表を読み取り `master/extracted.json` を作る
+3. `python3 -I master/crosscheck.py [旧版の flange_standards.js]` … 資料どうしを突き合わせる
+4. `python3 -I master/gen.py` … `out/rows.js`（`flange_standards.js` に貼る表）を作る
+5. `node tests/unit_flange_master.mjs` … 貼った結果を `extracted.json` と全件照合する
+
+`extracted.json` はリポジトリに入れてあるので、資料が無くても 3〜5 は実行できる。
+資料の版が変わると表の位置や体裁が変わり、`extract.py` の読み取りが失敗することがある（その場合は止まる）。
+
+突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_5.txt` に書いてある。
+
+## 照合シートの作り直し（docs/）
+
+```bash
+node docs/dump_master.mjs > out/master.json
+python3 -I docs/make_check_sheet.py     # docs/規格マスター照合シート.xlsx
+```
+
+## 配布用 zip の作り方
+
+`dxf_step_v8` を `dxf_step_v8_<版>` という名前でコピーして zip にする（これまでの zip と同じ形）。
+
+```bash
+cp -r dxf_step_v8 /tmp/dxf_step_v8_6 && (cd /tmp && zip -qr dxf_step_v8_6.zip dxf_step_v8_6 -x '*/__pycache__/*')
+```
