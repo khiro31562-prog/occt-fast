@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DXF → 3D STEP 変換ツール 取扱説明書</title>
+<style>
+  :root { --ink:#1f2937; --sub:#4b5563; --line:#d1d5db; --accent:#1d4ed8; --warn:#b45309; --ok:#15803d; --ng:#b91c1c; --bg:#f8fafc; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin:0; font-family:"Yu Gothic UI","Yu Gothic","Meiryo","Hiragino Sans","Noto Sans JP",sans-serif; color:var(--ink); background:#fff; font-size:16px; line-height:1.8; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 28px 80px; }
+  header.cover { background:#0f172a; color:#fff; padding:36px 0 30px; margin-bottom:8px; }
+  header.cover .wrap { padding-bottom:0; }
+  header.cover h1 { margin:0 0 6px; font-size:30px; letter-spacing:.02em; }
+  header.cover p { margin:0; color:#cbd5e1; font-size:15px; }
+  h2 { font-size:23px; margin:56px 0 14px; padding:8px 0 8px 14px; border-left:8px solid var(--accent); background:var(--bg); }
+  h3 { font-size:18px; margin:34px 0 8px; padding-bottom:4px; border-bottom:2px solid var(--line); }
+  h4 { font-size:16px; margin:22px 0 4px; }
+  p { margin:8px 0; }
+  a { color:var(--accent); }
+  ul, ol { margin:6px 0 10px; padding-left:1.6em; }
+  li { margin:3px 0; }
+  code, kbd { font-family:Consolas,"MS Gothic",monospace; background:#eef2f7; border:1px solid #dbe2ea; border-radius:4px; padding:0 5px; font-size:.92em; }
+  kbd { background:#fff; box-shadow:0 1px 0 #9ca3af; }
+  table { border-collapse:collapse; width:100%; margin:10px 0 16px; font-size:15px; }
+  th, td { border:1px solid var(--line); padding:7px 10px; vertical-align:top; text-align:left; }
+  th { background:#eef2f7; white-space:nowrap; }
+  figure { margin:14px 0 18px; }
+  figure img { display:block; max-width:100%; height:auto; border:1px solid #94a3b8; border-radius:6px; box-shadow:0 2px 8px rgba(15,23,42,.18); }
+  figure.narrow img { max-width:470px; }
+  figure.mid img { max-width:640px; }
+  figcaption { font-size:14px; color:var(--sub); margin-top:6px; }
+  .toc { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:12px 20px; columns:2; column-gap:36px; font-size:15px; }
+  .toc ol { margin:0; }
+  .flow { display:flex; gap:6px; margin:16px 0 6px; flex-wrap:wrap; }
+  .flow .box { flex:1 1 150px; background:#eff6ff; border:2px solid #93c5fd; border-radius:10px; padding:10px 12px; position:relative; }
+  .flow .box b { display:block; font-size:16px; color:#1e3a8a; }
+  .flow .box span { font-size:13.5px; color:var(--sub); line-height:1.5; display:block; }
+  .flow .box.human { background:#fff7ed; border-color:#fdba74; }
+  .flow .box.human b { color:#9a3412; }
+  .note, .warn, .ok { border-radius:8px; padding:10px 14px; margin:12px 0; border:1px solid; }
+  .note { background:#eff6ff; border-color:#bfdbfe; }
+  .warn { background:#fff7ed; border-color:#fdba74; }
+  .ok { background:#f0fdf4; border-color:#86efac; }
+  .warn b:first-child, .note b:first-child, .ok b:first-child { display:block; margin-bottom:2px; }
+  ol.legend { list-style:none; padding-left:0; counter-reset:lg; }
+  ol.legend > li { counter-increment:lg; position:relative; padding-left:36px; margin:6px 0; }
+  ol.legend > li::before { content:counter(lg); position:absolute; left:0; top:3px; width:24px; height:24px; border-radius:50%; background:#e11d48; color:#fff; font:bold 14px/24px Arial,sans-serif; text-align:center; }
+  ol.steps { counter-reset:st; list-style:none; padding-left:0; }
+  ol.steps > li { counter-increment:st; position:relative; padding-left:44px; margin:14px 0; }
+  ol.steps > li::before { content:counter(st); position:absolute; left:0; top:0; width:30px; height:30px; border-radius:6px; background:var(--accent); color:#fff; font:bold 17px/30px Arial,sans-serif; text-align:center; }
+  .btn { display:inline-block; border-radius:4px; padding:0 8px; font-weight:bold; font-size:.92em; color:#fff; background:#2563eb; white-space:nowrap; }
+  .btn.purple { background:#7c3aed; } .btn.orange { background:#c2410c; } .btn.green { background:#15803d; } .btn.gray { background:#475569; } .btn.red { background:#b91c1c; }
+  .tag { display:inline-block; border-radius:4px; padding:0 7px; font-size:.9em; font-weight:bold; border:1px solid; white-space:nowrap; }
+  .tag.l { color:#166534; border-color:#16a34a; background:#dcfce7; } .tag.n { color:#9a3412; border-color:#ea580c; background:#ffedd5; } .tag.t { color:#334155; border-color:#64748b; background:#e2e8f0; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:18px; align-items:start; }
+  .small { font-size:14px; color:var(--sub); }
+  footer { margin-top:60px; padding-top:14px; border-top:1px solid var(--line); font-size:13.5px; color:var(--sub); }
+  @media (max-width:760px) { .toc { columns:1; } .two { grid-template-columns:1fr; } }
+  @media print {
+    body { font-size:11.5pt; } .wrap { max-width:none; padding:0; } header.cover { background:#fff; color:#000; padding:0 0 8px; border-bottom:3px solid #000; } header.cover p { color:#333; }
+    h2 { break-before:page; } h2.first { break-before:auto; } h3, h4 { break-after:avoid; } figure, table, .note, .warn, .ok, ol.steps > li { break-inside:avoid; } a { color:inherit; text-decoration:none; }
+    figure img { box-shadow:none; }
+  }
+</style>
+</head>
+<body>
+<header class="cover"><div class="wrap">
+  <h1>DXF → 3D STEP 変換ツール 取扱説明書</h1>
+  <p>対象: {{version}}　／　2D の図面（DXF）から、タンクの 3D モデル（STEP）を作るツールの使い方</p>
+</div></header>
+<div class="wrap">
+
+<h2 class="first" id="flow">全体の流れ（最初にここだけ読む）</h2>
+<div class="flow">
+  <div class="box"><b>1. 起動する</b><span><code>start_v8.bat</code> をダブルクリック</span></div>
+  <div class="box"><b>2. 図面を開く</b><span>DXF を画面に入れる。図形に番号が付く</span></div>
+  <div class="box"><b>3. AI に渡す</b><span>指示文と番号付きの図を、Copilot か Claude に貼る</span></div>
+  <div class="box"><b>4. 回答を受け取る</b><span>AI の回答をコピーすると、3D ができる</span></div>
+  <div class="box human"><b>5. 人が確認して保存</b><span>寸法・規格・仮定を見てから STEP を保存</span></div>
+</div>
+<p>AI が決めるのは「どの図形を、何 mm の高さにするか」「どのノズルが、どの規格か」だけです。フランジの細かい寸法は、ツールに入っている規格の表から作ります。AI は間違えることがあるので、<b>5 の確認は必ず人が行います</b>。確認が済むまで、正式な STEP（確定 STEP）は保存できないようになっています。</p>
+
+<div class="toc"><ol>
+  <li><a href="#about">できること・できないこと</a></li>
+  <li><a href="#start">準備と起動・終了</a></li>
+  <li><a href="#screen">画面の見かた</a></li>
+  <li><a href="#practice">練習（同梱サンプルで一通り）</a></li>
+  <li><a href="#real">実際の図面での手順</a></li>
+  <li><a href="#check">人が確認するポイント</a></li>
+  <li><a href="#step">2 種類の STEP と保存できる条件</a></li>
+  <li><a href="#edit">レシピを手で直す</a></li>
+  <li><a href="#trouble">止まったとき・困ったとき</a></li>
+  <li><a href="#admin">「詳細・管理」の使い方</a></li>
+  <li><a href="#privacy">外に出る情報・出ない情報</a></li>
+  <li><a href="#words">用語集</a></li>
+</ol></div>
+
+<h2 id="about">1. できること・できないこと</h2>
+<div class="two">
+<div>
+<h4>できること</h4>
+<ul>
+  <li>平面図・正面図などが描かれた DXF を読み、閉じた輪郭・円・表を見つけて番号を付ける。</li>
+  <li>AI の回答（レシピ）から、本体・脚・マンホール・フランジ付きノズルを 3D にする。</li>
+  <li>フランジを、登録済みの規格（JIS / JPI / ASME）の寸法で作る。</li>
+  <li>STEP ファイルで保存する。ほかの 3D CAD で開ける。</li>
+</ul>
+</div>
+<div>
+<h4>できないこと・注意</h4>
+<ul>
+  <li>作れる形は 4 種類だけ: 輪郭の押し出し・直方体・円筒・フランジ付きノズル。鏡板や円すいなどの曲面は作れない。</li>
+  <li>DWG とバイナリ形式の DXF は読めない。CAD で「ASCII 形式の DXF」に保存し直す。</li>
+  <li>外部参照（XREF）の中身は読まない。</li>
+  <li>規格の表に無いフランジは、近い寸法で代用せず、止まる。</li>
+</ul>
+</div>
+</div>
+
+<h2 id="start">2. 準備と起動・終了</h2>
+<h3>必要なもの</h3>
+<table>
+  <tr><th>パソコン</th><td>Windows 11</td></tr>
+  <tr><th>Python</th><td>3.13 または 3.14（<code>C:\Windows\py.exe</code> から起動できること）。追加のインストールは不要。</td></tr>
+  <tr><th>ブラウザー</th><td>Microsoft Edge</td></tr>
+  <tr><th>ネット接続</th><td>ツール自体には不要。Copilot / Claude を使うときだけ必要。</td></tr>
+</table>
+<h3>起動</h3>
+<ol class="steps">
+  <li>zip ファイルを右クリックし、「すべて展開」で好きな場所に展開する。<br><span class="small">zip の中のファイルを直接ダブルクリックしても動きません。必ず展開します。</span></li>
+  <li>展開したフォルダーの <code>start_v8.bat</code> をダブルクリックする。</li>
+  <li>黒い窓（コマンド プロンプト）が出て、数秒後に Edge でツールの画面が開く。</li>
+  <li>画面右上が <b>「自動受信 ON」</b>（緑）になっていることを確かめる。</li>
+</ol>
+<div class="warn"><b>黒い窓は閉じない</b>黒い窓がツールの本体です。閉じると、AI の回答の自動受信と指示文のコピーが止まります。作業中は最小化しておきます。</div>
+<h3>終了</h3>
+<p>Edge のタブを閉じ、黒い窓を閉じます（<kbd>Ctrl</kbd>+<kbd>C</kbd> でも止まります）。作業の途中経過を残したいときは、閉じる前に <a href="#admin">「詳細・管理」→「検証・保存・ログ」→「PJ JSON保存」</a> で保存します。<b>保存せずにタブを閉じると、作業内容は消えます。</b></p>
+
+<h2 id="screen">3. 画面の見かた</h2>
+{{img:01_start|起動した直後の画面}}
+<ol class="legend">
+  <li><b>DXFを開く</b> — 図面ファイルを選ぶ。図面を画面中央へドラッグしても開ける。</li>
+  <li><b>案内</b> — 次に何をすればよいかが、いつもここに出る。迷ったらここを見る。</li>
+  <li><b>左の手順 1〜3</b> — 上から順に使う。1: AI に渡す、2: 回答を受け取る、3: レシピ（3D の組み立て内容）を確認する。</li>
+  <li><b>2D 画面</b> — 読み込んだ図面。番号の札が付く。</li>
+  <li><b>3D 画面</b> — できあがった 3D。左ドラッグで回す。</li>
+  <li><b>生成と保存</b> — 3D を作るボタン、目視確認のチェック、STEP を保存するボタン。いつも左下にある。</li>
+  <li><b>自動受信</b> — ON のとき、AI の回答を「コピー」するだけで読み込む。押すと ON / OFF が切り替わる。</li>
+  <li><b>表示の切り替え</b> — 2D だけ／2D と 3D／3D だけ。図面を大きく見たいときは「2Dのみ」。</li>
+  <li><b>詳細・管理</b> — レイヤーの表示、規格の表、保存、記録など。ふだんは開かなくてよい。</li>
+  <li><b>？ 使い方</b> — この説明書を開く。</li>
+</ol>
+<h3>マウスの使い方</h3>
+<table>
+  <tr><th></th><th>2D 画面</th><th>3D 画面</th></tr>
+  <tr><th>拡大・縮小</th><td>ホイールを回す</td><td>ホイールを回す</td></tr>
+  <tr><th>移動</th><td>右ボタン（またはホイール）を押したままドラッグ。図形の無い所なら左ドラッグでも動く。</td><td>右ボタンを押したままドラッグ</td></tr>
+  <tr><th>回転</th><td>—</td><td>左ボタンを押したままドラッグ</td></tr>
+  <tr><th>全体を表示</th><td>上の「2D全体」</td><td>上の「3D全体」</td></tr>
+  <tr><th>図形の情報</th><td>番号の札をクリック</td><td>—</td></tr>
+</table>
+
+<h2 id="practice">4. 練習（同梱サンプルで一通り）</h2>
+<p>展開したフォルダーの <code>sample</code> に、練習用の図面と、AI の回答の見本が入っています。AI を使わずに、最後の保存まで試せます。初めての方は、まずこれを 1 回通してください。Windows・Edge で正しく動くかの確認にもなります。</p>
+<table>
+  <tr><th><code>sample_tank.dxf</code></th><td>練習用の図面（架空の角形タンク。3000 × 1500 × 高さ 1200、脚 100、ノズル 3 本、マンホール 1 個）</td></tr>
+  <tr><th><code>sample_ai_answer.txt</code></th><td>この図面に対する AI の回答の見本</td></tr>
+</table>
+
+<ol class="steps">
+<li><b>図面を開く</b><br>
+  <span class="btn">DXFを開く</span> を押し、<code>sample\sample_tank.dxf</code> を選びます。図面が大きく見えるよう、右上の「2Dのみ」を押しておきます。
+  {{img:02_loaded|図面を開いた直後（2Dのみ表示）}}
+  <ol class="legend">
+    <li>見つかった数。<b>L</b> は閉じた輪郭、<b>N</b> は円（ノズル・マンホール）、<b>T</b> は表。</li>
+    <li>自動で外したもの。ここでは、レイヤー名が「図枠」の図形（外枠と表題欄）を外している。外したものは AI に渡らない。</li>
+    <li><span class="tag l">L1</span> など — 閉じた輪郭。平面図の外形が L1、正面図の本体が L2。</li>
+    <li><span class="tag n">N1(8穴)</span> など — 円のまとまり。( ) の中は、まわりにある小さい穴の数。</li>
+    <li><span class="tag t">T1</span> — 表。行と列を読み取って AI に渡す。</li>
+  </ol>
+</li>
+<li><b>番号の札をクリックしてみる</b><br>
+  札をクリックすると、その図形が大きく表示され、右上に寸法と近くの文字が出ます。「全体表示へ戻る」で元に戻ります。
+  {{img:03_balloon|N1 の札をクリックしたところ。図面上の径 210 と、近くの文字「A」が分かる|mid}}
+</li>
+<li><b>AI に渡すものを作る</b>（練習では作るだけで、AI には渡しません）
+  {{img:04_send|左の手順 1|narrow}}
+  <ol class="legend">
+    <li><span class="btn purple">① AI用プロンプトをコピー</span> — AI への指示文をクリップボードにコピーする。図形の番号・大きさ・図面の文字・表が入っている。</li>
+    <li><span class="btn">② ID付PNG保存</span> — 番号の札が付いた図を、画像ファイルとして保存する。</li>
+    <li><span class="btn gray">画像コピー</span> — 同じ画像をクリップボードにコピーする（保存せずに <kbd>Ctrl</kbd>+<kbd>V</kbd> で貼りたいとき）。</li>
+    <li>画像にする範囲。ふつうは「図面全体」。</li>
+  </ol>
+  {{img:05_idpng|② で保存される画像。AI はこの画像の番号を見て、図形を指定する|mid}}
+</li>
+<li><b>AI の回答を貼る</b><br>
+  <code>sample\sample_ai_answer.txt</code> をメモ帳で開き、<kbd>Ctrl</kbd>+<kbd>A</kbd>（全部選ぶ）→ <kbd>Ctrl</kbd>+<kbd>C</kbd>（コピー）します。<br>
+  「自動受信 ON」なら、コピーしただけで読み込まれます。読み込まれないときは、手順 2 の枠に <kbd>Ctrl</kbd>+<kbd>V</kbd> で貼り、<span class="btn">貼り付けた回答を読み込む</span> を押します。
+  {{img:06_receive|左の手順 2（手で貼ったところ）|narrow}}
+  <ol class="legend">
+    <li>自動受信の状態。緑なら、コピーするだけでよい。</li>
+    <li>チェックがあると、回答を読み込んだあと、自動で 3D を作る。</li>
+    <li>手で貼るときの枠。</li>
+    <li>貼った回答を読み込むボタン。</li>
+  </ol>
+</li>
+<li><b>3D ができる</b><br>
+  数秒〜数十秒で 3D ができます。右上を「2D+3D」に戻すと、図面と 3D を並べて見られます。
+  {{img:07_built|3D ができた画面}}
+  <ol class="legend">
+    <li>案内が緑になり、「3D完成」と出る。</li>
+    <li>3D。<b>オレンジ色</b>は「仮定モデル」（図面に書いていない数値を、AI が仮に決めた部品）。</li>
+    <li>できた 3D の全体寸法と、仮定の件数。図面の寸法と合っているかを見る。</li>
+    <li><span class="btn orange">確認/仮定 STEP保存</span> — もう保存できる。確認用。</li>
+    <li><span class="btn green">確定 STEP保存</span> — まだ押せない。仮定が残っているため。</li>
+  </ol>
+</li>
+<li><b>レシピを確認する</b><br>
+  左の手順 3 を下へスクロールして、内容を見ます。ここが、人の確認の中心です。
+  <div class="two">
+  <div>{{img:08_recipe|左の手順 3 の全体}}</div>
+  <div>
+  <ol class="legend">
+    <li><b>縮尺の根拠</b> — 図面の寸法 ÷ 図形の大きさ。ここが違うと、全部の寸法が違ってしまう。</li>
+    <li><b>仮定モデル</b> — 図面に無いため AI が仮に決めた項目。1 つずつ、妥当かを判断する。</li>
+    <li><b>未確認事項</b> — AI が図面から読み取れなかったこと。</li>
+    <li><b>本体など</b> — どの図形（L1 など）を、床からどの高さで、何 mm の高さにしたか。数値は直せる。</li>
+    <li><b>フランジ</b> — どの円（N1 など）に、どの規格・呼び径を付けたか。「規格一致」は、ツールの規格の表に同じものが有るという意味。</li>
+    <li><b>仮定を一括確定</b> — 仮定の項目を、まとめて「確定」に切り替える。<b>中身を確認してから</b>押す。</li>
+  </ol>
+  <p class="small">各行の「2D」ボタンを押すと、その部品のもとになった図形が 2D 画面で大きく表示されます。表の記号（A・B・C）と合っているかを確かめられます。</p>
+  </div>
+  </div>
+</li>
+<li><b>仮定を確定にして、確定 STEP を保存する</b><br>
+  練習では、仮定の 6 件（ノズルの突出長 150、脚の奥行位置、マンホールの肉厚）をそのまま認めることにします。
+  <table>
+    <tr><th style="width:44%">画面（左下）</th><th>すること</th></tr>
+    <tr><td>{{img:10_gate_assumed|}}</td><td><b>a.</b> 手順 3 の「仮定を一括確定」を押す（または各行のオレンジの「仮定モデル」ボタンを押して「確定」にする）。</td></tr>
+    <tr><td>{{img:10b_gate_rebuild|}}</td><td><b>b.</b> 内容を変えたので、保存ボタンが押せなくなる。<span class="btn">▶ 3Dモデルを生成 / 再生成</span> を押して作り直す。</td></tr>
+    <tr><td>{{img:10c_gate_check|}}</td><td><b>c.</b> 「仮定なし」になった。3D と数値をもう一度見て、「…目視確認しました」にチェックを入れる。</td></tr>
+    <tr><td>{{img:10d_gate_ok|}}</td><td><b>d.</b> <span class="btn green">確定 STEP保存</span> が押せるようになる。押すと <code>sample_tank_VERIFIED.step</code> が「ダウンロード」フォルダーに保存される。</td></tr>
+  </table>
+  <div class="ok"><b>ここまでできれば、練習は終わりです。</b>保存した STEP を、お使いの 3D CAD で開いて、寸法（3000 × 1500 × 1450）を確かめてみてください。</div>
+</li>
+</ol>
+
+<h2 id="real">5. 実際の図面での手順</h2>
+<p>練習と同じ流れです。違うのは、AI に実際に渡すことと、確認を本気で行うことです。</p>
+<ol class="steps">
+<li><b>図面を開き、送ってはいけないものが見えていないか確かめる</b>
+  <ul>
+    <li><b>2D 画面に見えている図形と文字だけが、AI に渡ります。</b>見えていないものは渡りません。</li>
+    <li>客先名・図番・表題欄・社名のロゴなどが画面に見えていたら、渡す前に消します。<a href="#admin">「詳細・管理」→「フィルタ」</a>で、そのレイヤーのチェックを外し、「この条件で再抽出」を押します。</li>
+    <li>ツールは、名前に「図枠」「表題」「TITLE」「FRAME」などを含むレイヤーと、CAD で非表示・フリーズにしてあるレイヤーを自動で外します。ただし、<b>自動の判定は完全ではありません。必ず目で確かめます。</b></li>
+    <li>逆に、タンクの外形が消えていないかも見ます。外形に L の札が付いていなければ、外形のレイヤーが外されています（<a href="#trouble">9 章</a>）。</li>
+  </ul>
+</li>
+<li><b>AI に渡す</b>
+  <ol>
+    <li><span class="btn purple">① AI用プロンプトをコピー</span> を押す。</li>
+    <li>Copilot（または Claude）の入力欄に <kbd>Ctrl</kbd>+<kbd>V</kbd> で貼る。</li>
+    <li><span class="btn">② ID付PNG保存</span> で保存した画像を、同じ入力欄に添付する（または「画像コピー」→ <kbd>Ctrl</kbd>+<kbd>V</kbd>）。</li>
+    <li>送信する。</li>
+  </ol>
+  <p class="small">図面が大きく、細かい所が画像でつぶれるときは、2D 画面で見せたい所を拡大し、範囲を「今ズーム中の範囲だけ」にして、もう 1 枚画像を作って追加で添付します。</p>
+</li>
+<li><b>回答を受け取る</b>
+  <ul>
+    <li>AI の回答の「コピー」ボタンを押します。自動受信が ON なら、それだけで読み込まれ、3D が作られます。</li>
+    <li>OFF のとき、または読み込まれないときは、回答を手順 2 の枠に貼り、「貼り付けた回答を読み込む」を押します。</li>
+    <li>すでにレシピがあるときに新しい回答を読み込むと、置き換えてよいかを聞かれます。手で直した内容は消えるので、注意して答えます。</li>
+  </ul>
+</li>
+<li><b>確認する</b>（<a href="#check">6 章</a>）。違う所は、手で直すか（<a href="#edit">8 章</a>）、AI に「◯◯が違う。直したレシピをもう一度出して」と頼んで、もう一度受け取ります。</li>
+<li><b>保存する</b>（<a href="#step">7 章</a>）。あとで続きをするなら、「PJ JSON保存」もしておきます。</li>
+</ol>
+
+<h2 id="check">6. 人が確認するポイント</h2>
+<p>AI の回答は、もっともらしく見えても間違っていることがあります。次の順に、図面と見比べます。</p>
+<table>
+  <tr><th>見る所</th><th>確かめること</th><th>よくある間違い</th></tr>
+  <tr><td>縮尺の根拠</td><td>図面に書いてある外形寸法 ÷ 図形の大きさ、になっているか。幅と奥行の両方で同じ値か。</td><td>外形ではなく、一部の寸法（ピッチなど）で割っている。</td></tr>
+  <tr><td>生成実寸（左下）</td><td>できた 3D の幅 × 奥行 × 高さが、図面の全体寸法と合うか。</td><td>高さに脚やノズルを入れ忘れる／二重に入れる。</td></tr>
+  <tr><td>本体・脚</td><td>使った輪郭（L 番号）が平面図の外形か。床からの高さ、本体の高さは図面どおりか。</td><td>正面図の輪郭を押し出している。脚の分だけ本体が浮いていない。</td></tr>
+  <tr><td>フランジの規格</td><td>規格・圧力・呼び径・座の形（FF / RF）が、図面のノズル表と同じか。</td><td>行を取り違える。10K を 5K にする。</td></tr>
+  <tr><td>フランジの位置</td><td>各行の「2D」を押し、表の記号と図の位置が合っているか。</td><td>となりのノズルと入れ替わる。</td></tr>
+  <tr><td>向き・取付の高さ</td><td>上向き（+Z）か横向きか。取付の高さは、天板の高さになっているか。</td><td>側面のノズルを上向きにする。</td></tr>
+  <tr><td>仮定モデル</td><td>仮に決めた数値（突出長など）を、そのまま使ってよいか。使えないなら、正しい値を入れる。</td><td>—</td></tr>
+  <tr><td>未確認事項</td><td>AI が読めなかったこと。必要なら図面を見て、手で足す。</td><td>—</td></tr>
+  <tr><td>3D の見た目</td><td>回して、抜け・重なり・向きの間違いが無いか。オレンジ（仮定）がどれか。</td><td>—</td></tr>
+</table>
+<div class="note"><b>ツールが自動で止めてくれること</b>規格の表に無いフランジ、存在しない番号（L9 など）を指した部品、位置の決まらない部品があると、3D を作らずに止まるか、確定 STEP を保存できなくします。ただし、<b>「表の行の取り違え」「高さの読み違い」のような間違いは、ツールには分かりません。</b>人が見ます。</div>
+
+<h2 id="step">7. 2 種類の STEP と保存できる条件</h2>
+<table>
+  <tr><th></th><th><span class="btn orange">確認/仮定 STEP保存</span></th><th><span class="btn green">確定 STEP保存</span></th></tr>
+  <tr><th>ファイル名</th><td><code>図面名_ASSUMED.step</code></td><td><code>図面名_VERIFIED.step</code></td></tr>
+  <tr><th>使い道</th><td>確認・打合せ用。仮定を含むことがある。</td><td>正式に使うもの。</td></tr>
+  <tr><th>保存できる条件</th><td>3D ができていること。</td><td>次の 4 つがすべてそろったとき。</td></tr>
+</table>
+<h3>確定 STEP の 4 つの条件</h3>
+<ol>
+  <li>ON になっているフランジが、すべて規格の表に登録されている（「規格一致」と出ている）。</li>
+  <li>閉止板（閉止フランジ）を付けたフランジは、その厚さが決まっている（表に有るか、手で入力してある）。</li>
+  <li>「仮定モデル」が 0 件（すべて「確定」に切り替えてある）。</li>
+  <li>最新の内容で 3D を作り直してあり、「…目視確認しました」にチェックが入っている。</li>
+</ol>
+<p>足りない条件は、左下の保存ボタンの下に、赤や橙の札つきで表示されます。</p>
+<div class="warn"><b>内容を変えたら、作り直す</b>レシピの数値や ON / OFF を変えると、3D と保存ボタンは古い内容のままになるため、保存できなくなります。<span class="btn">▶ 3Dモデルを生成 / 再生成</span> を押して作り直し、もう一度チェックを入れます。</div>
+
+<h2 id="edit">8. レシピを手で直す</h2>
+{{img:09_flange_row|フランジ 1 行の内容|mid}}
+<ol class="legend">
+  <li><b>ON / OFF</b> — チェックを外すと、その部品を 3D に入れない。</li>
+  <li><b>番号</b> — もとになった円（N1 など）。</li>
+  <li><b>規格の照合結果</b> — 緑の「規格一致」なら、規格の表に有る。( ) は外径と穴の数。赤の「規格未登録」なら止まる。</li>
+  <li><b>仮定モデル / 確定</b> — 押すたびに切り替わる。図面と照らして問題なければ「確定」にする。</li>
+  <li><b>2D</b> — もとの図形を 2D 画面で大きく表示する。</li>
+  <li><b>×</b> — この行を消す。<b>元に戻せない</b>ので、迷うときは ON / OFF のチェックを外すだけにする。</li>
+  <li><b>取付Z</b> — 取り付ける面の、床からの高さ（mm）。</li>
+  <li><b>突出長</b> — 取り付ける面から、フランジの面までの長さ（mm）。</li>
+  <li><b>向き</b> — ノズルの向き。+Z が上、−Z が下、±X・±Y が横。</li>
+  <li><b>閉止板 (BF)</b> — チェックすると、ふた（閉止フランジ）を付ける。ガスケットの厚さは含まない。</li>
+</ol>
+<h3>そのほかの操作</h3>
+<table>
+  <tr><th>したいこと</th><th>操作</th></tr>
+  <tr><td>部品を手で足す</td><td>2D 画面で、使いたい輪郭（L）か円（N）の札をクリックし、手順 3 の「+ 2D選択図形を追加」を押す。高さなどは仮の値で入るので、直す。足した部品は「仮定モデル」になる。</td></tr>
+  <tr><td>単位・縮尺を直す</td><td>手順 3 の「図面単位」「縮尺倍率 k」を直す。k は「実際の寸法 ÷ 図面上の長さ」。</td></tr>
+  <tr><td>閉止板の厚さを入れる</td><td>規格の表に厚さが無いときだけ、入力欄が出る。規格票で確認した値を入れる。</td></tr>
+  <tr><td>STEP の原点を変える</td><td>「詳細・管理」→「検証・保存・ログ」→「STEP 原点合わせ設定」。</td></tr>
+</table>
+<p>直したあとは、<span class="btn">▶ 3Dモデルを生成 / 再生成</span> を押します。</p>
+
+<h2 id="trouble">9. 止まったとき・困ったとき</h2>
+<p>このツールは、分からないことを推測で埋めずに止まります。止まったときは、案内（画面上）と、左下の保存ボタンの下の説明を読みます。</p>
+<div class="two">
+<div>{{img:12_flange_ng|止まる例。上: 規格の表に無い（JIS 30K）。下: 閉止板の厚さが表に無い}}</div>
+<div>{{img:12b_gate_ng|そのときの左下の表示}}</div>
+</div>
+<table>
+  <tr><th style="width:30%">表示・症状</th><th style="width:30%">原因</th><th>すること</th></tr>
+  <tr><td>「規格未登録 (停止)」「確定STEP禁止 規格マスター未登録フランジが…」</td><td>その規格・圧力・呼び径・座の組み合わせが、規格の表に無い。</td><td>図面の表記が正しいか確かめる。正しければ、規格票の値を CSV で登録する（<a href="#admin">10 章</a>）。今回は入れないなら、その行を OFF にする。</td></tr>
+  <tr><td>「閉止板 厚さ未登録」</td><td>閉止フランジの厚さが、規格の表に無い（同梱の表では JIS 10K が未登録）。</td><td>規格票で厚さを確かめ、その行の「閉止板厚さ」に入力する。</td></tr>
+  <tr><td>「3D化できない有効パーツ…」で 3D が作られない</td><td>存在しない番号を指している、位置や寸法が足りない、など。</td><td>手順 3 で赤く表示された行を直すか、OFF にする。AI に直させてもよい。</td></tr>
+  <tr><td>「…が再抽出で別の図形になりました」</td><td>レイヤーの表示を変えて再抽出したため、番号が振り直された。</td><td>その行の「2D」で図形を確かめ、AI にもう一度出してもらうか、手で足し直す。</td></tr>
+  <tr><td>回答を貼っても読み込まれない</td><td>回答の中に、レシピ（<code>```json</code> で始まる部分）が無い。または途中で切れている。</td><td>AI に「最後に v8_recipe の JSON を 1 つ出して」と頼む。回答全体をコピーする。</td></tr>
+  <tr><td>右上が「自動受信: OFF」、または「手動貼付モード」</td><td><code>start_v8.bat</code> から起動していない。または黒い窓を閉じた。</td><td>黒い窓があるか確かめる。無ければ <code>start_v8.bat</code> から起動し直す。手で貼れば、そのまま使える。</td></tr>
+  <tr><td>「バイナリDXF…」と出て開けない</td><td>バイナリ形式の DXF。</td><td>CAD で「ASCII 形式の DXF」（AutoCAD 2000〜2018 形式など）で保存し直す。</td></tr>
+  <tr><td>文字が化ける</td><td>文字コードの判定違い。</td><td>「詳細・管理」→「監査」→「文字コード」を Shift_JIS か UTF-8 に変え、「再解析」。</td></tr>
+  <tr><td>タンクの外形に L の札が付かない／外形が見えない</td><td>外形のレイヤーが、図枠とみなされて自動で外された。線がつながっておらず、閉じた輪郭になっていない。</td><td>「フィルタ」で外形のレイヤーにチェックを入れ、「この条件で再抽出」。それでも付かなければ、手順 1 の説明欄に出る「自動除外」の内容を確かめる。</td></tr>
+  <tr><td>図枠や表題欄が見えている</td><td>図枠が、外形と同じレイヤーに描かれている。レイヤー名から判定できなかった。</td><td>「フィルタ」でそのレイヤーを外す。同じレイヤーで分けられないときは、CAD 側で図枠を消した DXF を作る。</td></tr>
+  <tr><td>「外部参照（XREF）…含まれません」</td><td>別ファイルを参照している図面。</td><td>CAD で外部参照を「バインド」（結合）してから、DXF に保存し直す。</td></tr>
+  <tr><td>札が多すぎて見にくい</td><td>小さい輪郭が多い。</td><td>2D 画面の上の「色・ID」「微小図形ID」「文字」のチェックで表示を減らす。</td></tr>
+  <tr><td>「3D生成エラー… vendor フォルダ…」</td><td>zip の展開が不完全。</td><td>zip を展開し直し、<code>start_v8.bat</code> から起動し直す。</td></tr>
+  <tr><td>黒い窓に <code>[ERROR]</code> と出て、画面が開かない</td><td>Python が見つからない。または同じツールがすでに起動している（ポート 8773 が使用中）。</td><td>先に開いている黒い窓を閉じてから、起動し直す。Python の有無は、管理者に確認する。</td></tr>
+</table>
+
+<h2 id="admin">10. 「詳細・管理」の使い方</h2>
+<p>右上の「詳細・管理」を押すと、右側にパネルが出ます。上のタブで 4 つの画面を切り替えます。</p>
+<div class="two">
+<div>
+  <h3>フィルタ</h3>
+  {{img:14_admin_filters|}}
+  <p>レイヤー・色・線の種類ごとに、表示する／しないを選びます。チェックを外したものは、AI にも渡りません。変えたら、下の <span class="btn">この条件で再抽出</span> を押して、番号を付け直します。</p>
+</div>
+<div>
+  <h3>規格マスター</h3>
+  {{img:15_admin_master|}}
+  <p>フランジの規格の表です。同梱は 304 件。表に無い規格は、「テンプレートCSV出力」で書式を取り出し、規格票の値を記入して「CSV/JSON読込」で足します。<b>値は必ず規格票で確かめたものを入れます。</b></p>
+</div>
+<div>
+  <h3>検証・保存・ログ</h3>
+  {{img:16_admin_tools|}}
+  <ul>
+    <li><b>STEP 原点合わせ設定</b> — STEP の原点 (0,0,0) をどこにするか。</li>
+    <li><b>等倍検証</b> — 実際の寸法を入れ、図面上の 2 点をクリックして、縦と横の縮尺が同じかを確かめる。</li>
+    <li><b>PJ JSON保存 / 読込</b> — 作業中のレシピを保存・再開する。再開するときは、<b>先に同じ DXF を開いてから</b>読み込む。</li>
+    <li><b>3Dビルドログ</b> — 3D を作ったときの記録。エラーの内容もここに出る。</li>
+  </ul>
+</div>
+<div>
+  <h3>監査</h3>
+  {{img:13_admin_audit|}}
+  <ul>
+    <li><b>文字コード・再解析</b> — 文字が化けるときに使う。</li>
+    <li><b>欠落照合</b> — DXF の中の図形の数と、読み取れた数の比較。「MATCH」なら読み落とし無し。</li>
+    <li><b>課題台帳</b> — 読み込み中に見つかった注意点（読めない図形、外した図形など）。件数が 0 でないときは、内容を読む。</li>
+    <li><b>HTML報告・監査JSON・要素CSV</b> — 読み取り結果を記録として保存する。</li>
+  </ul>
+</div>
+</div>
+
+<h2 id="privacy">11. 外に出る情報・出ない情報</h2>
+<table>
+  <tr><th>外に出るもの<br><span class="small">（自分で AI に貼ったものだけ）</span></th><td>
+    <ul>
+      <li>指示文（プロンプト）: 画面に見えている図形の番号・大きさ・位置、見えている文字、表の中身、規格の表に有る規格名の一覧。</li>
+      <li>番号付きの画像: 画面に見えている図。</li>
+    </ul></td></tr>
+  <tr><th>外に出ないもの</th><td>
+    <ul>
+      <li>DXF ファイルそのもの。</li>
+      <li>非表示にしたレイヤーの図形と文字（図枠・表題欄・客先名など）。</li>
+      <li>CAD で「非表示」にされた図形、表示しない設定の属性、ペーパー空間の図形。</li>
+      <li>できあがった 3D と STEP。</li>
+    </ul></td></tr>
+</table>
+<p>ツールは、自分のパソコンの中（<code>127.0.0.1</code>）だけで動きます。ツールが自分からインターネットへ何かを送ることはありません。AI に渡るのは、<b>利用者が自分で貼り付けたものだけ</b>です。貼る前に、2D 画面に見えているものを確かめてください。</p>
+
+<h2 id="words">12. 用語集</h2>
+<table>
+  <tr><th>DXF</th><td>CAD の図面を、ほかのソフトと受け渡すためのファイル形式。</td></tr>
+  <tr><th>STEP</th><td>3D の形を、ほかの CAD と受け渡すためのファイル形式。</td></tr>
+  <tr><th>プロンプト</th><td>AI への指示文。</td></tr>
+  <tr><th>レシピ</th><td>3D の組み立て内容。「どの図形を、どの高さで、何 mm」「どの円に、どの規格のフランジ」を並べたもの。AI が作り、人が確認する。</td></tr>
+  <tr><th>L1・N1・T1</th><td>ツールが図形に付ける番号。L は閉じた輪郭、N は円のまとまり、T は表。図面を開くたびに付け直される。</td></tr>
+  <tr><th>仮定モデル</th><td>図面に書いていない数値を、仮に決めて作った部品。3D ではオレンジ色。</td></tr>
+  <tr><th>確定</th><td>人が図面と照らして、問題ないと判断した状態。</td></tr>
+  <tr><th>規格マスター</th><td>ツールに入っている、フランジの規格の寸法表。</td></tr>
+  <tr><th>縮尺倍率 k</th><td>実際の寸法 ÷ 図面上の長さ。実寸で描いた図面なら 1。</td></tr>
+  <tr><th>呼び径</th><td>配管の太さの呼び方。100A、4B など。</td></tr>
+  <tr><th>FF / RF</th><td>フランジの座の形。FF は全面座（平ら）、RF は平面座（中央が一段高い）。</td></tr>
+  <tr><th>閉止板（BF）</th><td>ノズルにふたをするフランジ（閉止フランジ、ブラインド フランジ）。</td></tr>
+  <tr><th>取付Z・突出長</th><td>取付Z は取り付ける面の床からの高さ。突出長は、その面からフランジの面までの長さ。</td></tr>
+  <tr><th>再抽出</th><td>表示するレイヤーなどを変えたあとで、輪郭・円・表を探し直し、番号を付け直すこと。</td></tr>
+</table>
+
+<footer>
+  <p>この説明書の画面写真は、開発用の環境（Linux の Chromium）で、同梱のサンプル図面を使って撮影しました。Windows の Edge では、文字の形が少し違って見えます。画面写真の「自動受信 ON」の表示は、<code>start_v8.bat</code> から起動したときの見え方を再現したものです。</p>
+  <p>規格マスターの値は、公開されている資料から転記したものです。正式に使う前に、規格票の原本と照合してください。</p>
+  <p>{{version}} ／ 作成日 {{date}}</p>
+</footer>
+</div>
+</body>
+</html>

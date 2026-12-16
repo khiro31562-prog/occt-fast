@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DXF → 3D STEP 変換ツール 画面の精査と改善案</title>
+<style>
+  :root { --ink:#1f2937; --sub:#4b5563; --line:#d1d5db; --accent:#1d4ed8; --bg:#f8fafc; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Yu Gothic UI","Yu Gothic","Meiryo","Hiragino Sans","Noto Sans JP",sans-serif; color:var(--ink); font-size:16px; line-height:1.8; background:#fff; }
+  .wrap { max-width:1040px; margin:0 auto; padding:0 28px 80px; }
+  header { background:#0f172a; color:#fff; padding:30px 0 24px; }
+  header h1 { margin:0 0 4px; font-size:27px; } header p { margin:0; color:#cbd5e1; font-size:15px; }
+  h2 { font-size:22px; margin:50px 0 12px; padding:7px 0 7px 14px; border-left:8px solid var(--accent); background:var(--bg); }
+  h3 { font-size:18px; margin:30px 0 8px; padding-bottom:4px; border-bottom:2px solid var(--line); }
+  p { margin:8px 0; } ul, ol { margin:6px 0 10px; padding-left:1.6em; } li { margin:3px 0; }
+  table { border-collapse:collapse; width:100%; margin:10px 0 16px; font-size:15px; }
+  th, td { border:1px solid var(--line); padding:7px 10px; vertical-align:top; text-align:left; }
+  th { background:#eef2f7; }
+  td.c, th.c { text-align:center; white-space:nowrap; }
+  figure { margin:12px 0 16px; } figure img { display:block; max-width:100%; height:auto; border:1px solid #94a3b8; border-radius:6px; box-shadow:0 2px 8px rgba(15,23,42,.18); }
+  figcaption { font-size:14px; color:var(--sub); margin-top:6px; }
+  .sum { background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:12px 18px; }
+  .lv { display:inline-block; border-radius:4px; padding:0 8px; font-weight:bold; font-size:.9em; color:#fff; white-space:nowrap; }
+  .lv.h { background:#b91c1c; } .lv.m { background:#c2410c; } .lv.l { background:#64748b; } .lv.d { background:#15803d; }
+  .id { font-weight:bold; white-space:nowrap; color:#1e3a8a; }
+  ol.legend { list-style:none; padding-left:0; counter-reset:lg; }
+  ol.legend > li { counter-increment:lg; position:relative; padding-left:36px; margin:6px 0; }
+  ol.legend > li::before { content:counter(lg); position:absolute; left:0; top:3px; width:24px; height:24px; border-radius:50%; background:#fde047; color:#111; border:2px solid #111; font:bold 13px/20px Arial,sans-serif; text-align:center; }
+  .small { font-size:14px; color:var(--sub); }
+  code { font-family:Consolas,"MS Gothic",monospace; background:#eef2f7; border:1px solid #dbe2ea; border-radius:4px; padding:0 5px; font-size:.92em; }
+  @media print { h2 { break-before:page; } h2.first { break-before:auto; } figure, table { break-inside:avoid; } header { background:#fff; color:#000; border-bottom:3px solid #000; } header p { color:#333; } }
+</style>
+</head>
+<body>
+<header><div class="wrap" style="padding-bottom:0">
+  <h1>画面の精査と改善案</h1>
+  <p>DXF → 3D STEP 変換ツール {{version}}　／　作成日 {{date}}</p>
+</div></header>
+<div class="wrap">
+
+<h2 class="first">1. 結論</h2>
+<div class="sum">
+<ul>
+  <li>流れ（図面 → AI → 回答 → 確認 → 保存）と、止まるべき所で止まる作りは良くできています。変える必要はありません。</li>
+  <li>使いにくさの中心は 3 つです。<b>①いちばん大事な「確認」の欄が、画面の下に押し出されて見えない。②確定 STEP が押せない理由が、小さい 1 文でしか分からない。③内部向けの言葉が多く、文字が小さい。</b></li>
+  <li>安全面で直したい所が 2 つあります。<b>「仮定を一括確定」が確認なしで全部を確定にすること</b>と、<b>AI に渡す内容を、渡す前に見られないこと</b>です。</li>
+  <li>直す順番を 3 段階で提案します（7 章）。第 1 弾だけでも、迷う場面はかなり減ります。</li>
+</ul>
+</div>
+
+<h2>2. 精査のしかた</h2>
+<ul>
+  <li>練習用の図面（<code>sample_tank.dxf</code>）で、図面を開く所から確定 STEP の保存まで、実際に操作しました。止まる場合（規格の表に無いフランジ、厚さの無い閉止フランジ）も試しました。</li>
+  <li>画面の大きさは、ノートパソコンで多い 1366 × 768 と、1920 × 1080 の 2 通りで見ました。</li>
+  <li>取扱説明書を書きながら、「説明に 2 文以上かかる所」「画面の言葉を言い換えないと伝わらない所」を、分かりにくい所として拾いました。</li>
+  <li>確認したのは開発用の環境（Linux の Chromium）です。<b>Windows の Edge・実際の図面・社内の Copilot では見ていません。</b>利用者に実際に触ってもらう確認もしていません。下の指摘は、私が操作して気付いた範囲です。</li>
+</ul>
+
+<h2>3. いまの画面の良い点（残す）</h2>
+<ul>
+  <li>画面の上に、次にすることが 1 文で出る。</li>
+  <li>左が手順 1 → 2 → 3、右が図面と 3D、という配置が素直。</li>
+  <li>図面に無い数値で作った部品が、3D でオレンジ色になる。</li>
+  <li>AI が出した理由・縮尺の根拠・仮定・未確認事項が、そのまま読める。</li>
+  <li>規格の表に無いものは代用せずに止まる。内容を変えると、作り直すまで保存できない。</li>
+  <li>手で直したレシピを、新しい回答で上書きする前に確認が出る。</li>
+</ul>
+
+<h2>4. 見つけた問題と案</h2>
+<p>重さの目安: <span class="lv h">大</span> 作業の誤りや手戻りにつながる　<span class="lv m">中</span> 迷う・時間がかかる　<span class="lv l">小</span> 気になる程度　<span class="lv d">済</span> 今回の版で対応済み</p>
+
+<h3>A. 流れ（今どこで、次に何をするか）</h3>
+<table>
+  <tr><th class="c">番号</th><th class="c">重さ</th><th style="width:36%">問題（見たこと）</th><th>案</th></tr>
+  <tr><td class="id">A1</td><td class="c"><span class="lv h">大</span></td>
+    <td>手順 1〜3 がいつも全部開いている。3D ができたあと、人がいちばん見るべき「3. レシピ確認」が下に押し出される。1366 × 768 では、スクロールしない状態で見えるのは見出しの約 43 px だけ（欄全体は約 1270 px）。</td>
+    <td>今の手順だけを開き、済んだ手順は 1 行に畳む（「✓ 1〜3 完了」）。確認の欄に、左側の高さのほとんどを使う。</td></tr>
+  <tr><td class="id">A2</td><td class="c"><span class="lv h">大</span></td>
+    <td>確定 STEP が押せない理由が、左下の 10 px の 1 文でしか出ない。条件は 4 つあるが、どれが済んでどれが残っているかを一覧できない。「目視確認しました」は、仮定が残っていてもチェックでき、入れても何も起きない。</td>
+    <td>「確定 STEP を保存する条件」を 4 行のチェック表にする（✓ / ×）。× の行を押すと、該当する部品へ移動する。目視確認のチェックは、ほかの 3 つが済んでから入れられるようにする。</td></tr>
+  <tr><td class="id">A3</td><td class="c"><span class="lv m">中</span></td>
+    <td>全体のどこまで進んだかが分からない。上の案内は、今の 1 文だけ。</td>
+    <td>画面の上に進み具合を出す（図面を開く → AI に渡す → 回答を受け取る → 確認する → 保存する）。</td></tr>
+  <tr><td class="id">A4</td><td class="c"><span class="lv m">中</span></td>
+    <td>「① プロンプトをコピー」「② PNG 保存」を済ませたかどうかが、ボタンの見た目に残らない。② には「保存」と「画像コピー」の 2 通りがあり、どちらか 1 つでよいことが伝わらない。</td>
+    <td>済んだボタンに ✓ を付ける。② は「画像を保存」「画像をコピー」を並べ、「どちらか 1 つ」と書く。</td></tr>
+  <tr><td class="id">A5</td><td class="c"><span class="lv h">大</span></td>
+    <td>AI に渡す指示文は、中身を見ないままコピーされる。何が入っているか（どの文字、どの表）を、渡す前に確かめる手段が無い。自動で外したレイヤーも、小さい 1 行でしか分からない。</td>
+    <td>「渡す内容を見る」を付ける。指示文に入る文字の一覧・画像・外したレイヤーを 1 画面で見せ、そこから「コピー」する。社外に出す前の確認が、画面の上でできる。</td></tr>
+</table>
+
+<h3>B. 画面の構成</h3>
+<table>
+  <tr><th class="c">番号</th><th class="c">重さ</th><th style="width:36%">問題（見たこと）</th><th>案</th></tr>
+  <tr><td class="id">B1</td><td class="c"><span class="lv h">大</span></td>
+    <td>図面を開いた直後、3D 画面はまだ空なのに、右半分を使っている。1366 × 768 では図面の幅が約 450 px しかなく、図面の文字が読めない。</td>
+    <td>3D ができるまでは図面だけを表示し、できたら自動で並べる。</td></tr>
+  <tr><td class="id">B2</td><td class="c"><span class="lv m">中</span></td>
+    <td>「2Dのみ」「2D+3D」を切り替えても、図面の大きさが合わせ直されない。毎回「2D全体」を押すことになる。</td>
+    <td>切り替えたら、図面を全体表示に合わせ直す。</td></tr>
+  <tr><td class="id">B3</td><td class="c"><span class="lv d">済</span></td>
+    <td>並べて表示したとき、3D が右にはみ出して切れていた。</td>
+    <td>3D 画面の縦横比に合わせて、全体が入るようにした（今回の版で修正）。</td></tr>
+  <tr><td class="id">B4</td><td class="c"><span class="lv m">中</span></td>
+    <td>レシピの行と、図面・3D がつながっていない。行の「2D」を押すと図面は拡大されるが、3D でどの部品かは分からない。3D の部品を押しても、何も起きない。</td>
+    <td>行を選ぶと、図面と 3D の両方でその部品を光らせる。3D の部品を押すと、その行へ移動する。</td></tr>
+  <tr><td class="id">B5</td><td class="c"><span class="lv l">小</span></td>
+    <td>番号の札を押すと図面が拡大され、× で閉じても拡大されたまま。元に戻すには「全体表示へ戻る」を押す必要がある。</td>
+    <td>× で閉じたら、押す前の表示に戻す。</td></tr>
+  <tr><td class="id">B6</td><td class="c"><span class="lv l">小</span></td>
+    <td>左下の欄に「3D で仮定をオレンジ強調表示する」のチェックがあり、保存ボタンの場所を取っている。</td>
+    <td>3D 画面の上の並びへ移す。</td></tr>
+</table>
+
+<h3>C. ことば・文字</h3>
+<table>
+  <tr><th class="c">番号</th><th class="c">重さ</th><th style="width:36%">問題（見たこと）</th><th>案</th></tr>
+  <tr><td class="id">C1</td><td class="c"><span class="lv h">大</span></td>
+    <td>作る側の言葉が、そのまま画面に出ている（「DXF圧縮パック」「WASM」「厳格規格マスター照合」「VERIFIED」「課題台帳」「PJ JSON」など）。</td>
+    <td>利用者の言葉に言い換える（6 章の表）。</td></tr>
+  <tr><td class="id">C2</td><td class="c"><span class="lv m">中</span></td>
+    <td>同じものに、呼び方がいくつもある。「確認/仮定 STEP」と「確認用STEP」。「確定」「確定済」「確認済」。</td>
+    <td>「確認用 STEP」「確定 STEP」、「仮定」「確定」にそろえる。</td></tr>
+  <tr><td class="id">C3</td><td class="c"><span class="lv h">大</span></td>
+    <td>文字が小さい。3D ができた画面で、文字のある 134 か所のうち 125 か所が 11 px 以下。止まった理由の説明は 10 px。行を消す × ボタンは約 20 × 19 px。</td>
+    <td>本文は 13 px 以上、大事な説明は 14 px 以上にする。押す物は 28 px 以上にする。「文字: 標準 / 大」の切り替えを付ける。</td></tr>
+  <tr><td class="id">C4</td><td class="c"><span class="lv m">中</span></td>
+    <td>エラーが、ブラウザーの小さい窓（OK を押すまで何もできない窓）で出る。閉じると、何と書いてあったかが残らない。</td>
+    <td>画面の上の案内の所に、「何が起きたか」「どうすればよいか」を出し、閉じるまで残す。</td></tr>
+  <tr><td class="id">C5</td><td class="c"><span class="lv l">小</span></td>
+    <td>暗い配色しか無い。印刷やプロジェクターでは見にくい。</td>
+    <td>明るい配色も選べるようにする。</td></tr>
+</table>
+
+<h3>D. まちがいを防ぐ</h3>
+<table>
+  <tr><th class="c">番号</th><th class="c">重さ</th><th style="width:36%">問題（見たこと）</th><th>案</th></tr>
+  <tr><td class="id">D1</td><td class="c"><span class="lv h">大</span></td>
+    <td>「仮定を一括確定」は、押すと確認なしで、全部の仮定が確定になる。小さいボタンで、押し間違えても気付きにくい。「図面に無い数値は、人が確認するまで仮定として扱う」という決まりと合わない。</td>
+    <td>押したら、仮定の項目を一覧で出し、「これらを確定にする」を押して初めて切り替わるようにする。記録（いつ、何件を確定にしたか）も残す。</td></tr>
+  <tr><td class="id">D2</td><td class="c"><span class="lv h">大</span></td>
+    <td>図面の円と、規格の表を比べていない。ツールは、図面の円の径（例: N1 は 210）と穴の数（8 個）を知っている。規格の表の外径（210）と穴の数（8 個）も知っている。しかし、両方が合っているかは表示していない。AI がノズル表の行を取り違えても、人が気付くしかない。</td>
+    <td>各フランジの行に、「図面の円と一致: 外径 210（表 210）／穴 8 個（表 8 個）」または「不一致」を出す。不一致は、止めずに目立たせる（図面が略図のこともあるため）。<br><span class="small">縮尺どおりに描かれた図面なら、行の取り違えにすぐ気付けます。効果の大きい追加です。</span></td></tr>
+  <tr><td class="id">D3</td><td class="c"><span class="lv m">中</span></td>
+    <td>タブを閉じると、作業が何も言わずに消える。保存（PJ JSON 保存）は、「詳細・管理」の 4 つ目のタブの中にある。</td>
+    <td>画面の上に「作業を保存」を出す。保存していない変更があるときは、閉じる前に確認を出す。</td></tr>
+  <tr><td class="id">D4</td><td class="c"><span class="lv m">中</span></td>
+    <td>行の × を押すと、確認なしで消え、元に戻せない。</td>
+    <td>「元に戻す」を付ける（直前の 1 回分でよい）。</td></tr>
+  <tr><td class="id">D5</td><td class="c"><span class="lv m">中</span></td>
+    <td>自動で外したレイヤーが、小さい 1 行でしか分からない。図枠の無い小さい図面では、タンクの外形が「図面の外枠」とみなされて外されることがある（以前の報告のとおり）。外されたことに気付きにくい。</td>
+    <td>図面を開いた直後に、「外したレイヤー: 図枠（5 図形）［戻す］」と、はっきり出す。輪郭が 1 つも見つからないときは、「外形が外されていないか」を案内する。</td></tr>
+</table>
+
+<h3>E. 入口</h3>
+<table>
+  <tr><th class="c">番号</th><th class="c">重さ</th><th style="width:36%">問題（見たこと）</th><th>案</th></tr>
+  <tr><td class="id">E1</td><td class="c"><span class="lv d">済</span></td>
+    <td>説明書が無く、画面から使い方を調べられなかった。試せる図面も無かった。</td>
+    <td>取扱説明書、「？ 使い方」ボタン、練習用の図面と回答の見本を入れた（今回の版）。</td></tr>
+  <tr><td class="id">E2</td><td class="c"><span class="lv l">小</span></td>
+    <td>初めて開いた人には、何も無い画面が出る。</td>
+    <td>図面を開く前の画面に、「練習用の図面で試す」ボタンを置く。</td></tr>
+</table>
+
+<h2>5. 改善後の画面のイメージ</h2>
+<p>A1・A2・A3・B4・C1〜C3・D2・D3 を入れた場合の、「確認する」段階の画面です。<b>絵であり、まだ作っていません。</b>色と配置は今の画面のままにして、並べ方と言葉だけを変えています。</p>
+{{img:07c_built_plain|いまの画面（1366 × 768、3D ができた直後）。左側は手順 1・2 で埋まり、確認する欄は見出ししか見えない}}
+{{img:mock_after|案（イメージ）。同じ大きさの画面}}
+<ol class="legend">
+  <li>進み具合。今どの段階かが分かる（A3）。</li>
+  <li>済んだ手順は 1 行に畳む。必要なら開ける（A1）。</li>
+  <li>図面の円と、規格の表の突き合わせ（D2）。</li>
+  <li>確定 STEP の条件を、✓ と × で一覧する。× から該当の行へ移動できる（A2）。</li>
+  <li>次にすることを、文で案内する。</li>
+  <li>「作業を保存」を、いつでも押せる所に置く（D3）。</li>
+  <li>選んだ行の部品を、図面と 3D の両方で強調する（B4）。</li>
+</ol>
+
+<h2>6. ことばの言い換え（案）</h2>
+<table>
+  <tr><th style="width:36%">いまの表示</th><th style="width:30%">案</th><th>理由</th></tr>
+  <tr><td>1. DXF圧縮パック → AIへ渡す</td><td>1. AI に渡す</td><td>「圧縮パック」は内部の仕組み。</td></tr>
+  <tr><td>図枠・破線を自動整理し、本体ループ(L#)・ノズル/マンホール(N#)・表(T#)を超軽量パック化します</td><td>図面を開くと、輪郭（L）・円（N）・表（T）に番号を付けます</td><td>することだけを書く。</td></tr>
+  <tr><td>① AI用プロンプトをコピー</td><td>① 指示文をコピー</td><td>「プロンプト」を知らない人もいる。</td></tr>
+  <tr><td>② ID付PNG保存</td><td>② 番号付きの図を保存</td><td>同上。</td></tr>
+  <tr><td>3. 3D組み立てレシピ確認（確定 / 仮定モデル）</td><td>3. 内容を確認する</td><td>短くする。</td></tr>
+  <tr><td>▶ 3Dモデルを生成 / 再生成 (WASM)</td><td>▶ 3D を作る／作り直す</td><td>「WASM」は内部の仕組み。</td></tr>
+  <tr><td>フランジ（厳格規格マスター照合）</td><td>フランジ（規格の表と照合）</td><td></td></tr>
+  <tr><td>規格一致 (OD210/8穴)</td><td>規格の表に有り（外径 210・穴 8 個）</td><td>「一致」は、図面と合っているという意味に読める。</td></tr>
+  <tr><td>確認/仮定 STEP保存</td><td>確認用 STEP を保存</td><td>呼び方を 1 つにする。</td></tr>
+  <tr><td>閉止板 (BF)</td><td>ふた（閉止フランジ）</td><td></td></tr>
+  <tr><td>詳細・管理（監査 / フィルタ / 規格マスター / 検証・保存・ログ）</td><td>設定・記録（読み取り結果 / 表示する図形 / 規格の表 / 保存・記録）</td><td>「監査」「検証」は意味が広すぎる。</td></tr>
+  <tr><td>課題台帳</td><td>読み取りの注意点</td><td></td></tr>
+  <tr><td>原始 / Parser / MATCH</td><td>ファイル内の数 / 読めた数 / 一致</td><td></td></tr>
+  <tr><td>VERIFIED</td><td>確認済</td><td></td></tr>
+  <tr><td>ACI色番号</td><td>色</td><td></td></tr>
+  <tr><td>ε</td><td>線のすき間の許容値</td><td></td></tr>
+  <tr><td>Non-Scale X/Y 等倍検証</td><td>縦と横の縮尺の確認</td><td></td></tr>
+  <tr><td>PJ JSON保存 / PJ JSON読込</td><td>作業を保存 / 作業を開く</td><td></td></tr>
+  <tr><td>コピー完了 (server.py)</td><td>コピーしました</td><td>ファイル名は利用者に関係ない。</td></tr>
+  <tr><td>3Dモデル生成中 (OpenCASCADE WASM)...</td><td>3D を作っています…</td><td></td></tr>
+</table>
+<p class="small">言葉を変えると、取扱説明書・実機確認チェックリスト・テストの文言も合わせて直す必要があります。まとめて 1 回で変えるのがよいです。</p>
+
+<h2>7. 進め方の提案</h2>
+<table>
+  <tr><th style="width:11%">段階</th><th style="width:43%">入れるもの</th><th style="width:12%" class="c">作業の量</th><th>ねらい</th></tr>
+  <tr><td><b>第 1 弾</b><br><span class="small">小さく、効果が大きい</span></td>
+    <td>A2 条件のチェック表<br>D1 一括確定の前に一覧で確認<br>B1・B2 図面だけ表示 → 自動で並べる、切り替え時に合わせ直す<br>D3 「作業を保存」を上に出す、閉じる前の確認<br>C2・C3 呼び方をそろえる、文字を大きくする</td>
+    <td class="c">小〜中</td><td>押せない理由が分かる。誤って確定にしない。図面が読める。作業が消えない。</td></tr>
+  <tr><td><b>第 2 弾</b><br><span class="small">流れを作り直す</span></td>
+    <td>A1・A3 手順を畳む、進み具合を出す<br>A5 渡す内容を見る画面<br>D2 図面の円と規格の表の突き合わせ<br>D5 外したレイヤーをはっきり出す<br>C1 言葉の言い換え（6 章）</td>
+    <td class="c">中〜大</td><td>確認の欄が広く使える。社外に出す前の確認が画面でできる。行の取り違えに気付ける。</td></tr>
+  <tr><td><b>第 3 弾</b><br><span class="small">あると助かる</span></td>
+    <td>B4 行と図面・3D の連動<br>D4 元に戻す<br>C4 エラーを画面内に出す<br>A4・B5・B6・C5・E2</td>
+    <td class="c">中</td><td>確認の手間が減る。</td></tr>
+</table>
+<p>どの段階でも、3D の形・規格の表・確定 STEP の条件そのものは変えません。変えるのは、見せ方と操作だけです。</p>
+<p class="small">画面を変えると、取扱説明書の画面写真は撮り直しになります。撮り直しは自動化してあります（<code>make_manual_shots.js</code> と <code>build_manual.py</code>）。</p>
+
+<h2>8. 今回の版（{{version}}）で入れたもの</h2>
+<ul>
+  <li>取扱説明書（<code>manual.html</code>。画面写真つき、1 ファイル）。</li>
+  <li>画面右上の「？ 使い方」ボタン（取扱説明書を別のタブで開く）。</li>
+  <li>練習用の図面と、AI の回答の見本（<code>sample</code> フォルダー）。</li>
+  <li>並べて表示したときに、3D が右にはみ出す不具合の修正（B3）。</li>
+</ul>
+<p>それ以外の案は、まだ入れていません。どれを入れるかを決めていただければ、進めます。</p>
+
+</div>
+</body>
+</html>

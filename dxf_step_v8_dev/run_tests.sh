@@ -34,6 +34,7 @@ run e2e_dxf_reading     node "$HERE/tests/e2e_dxf_reading.js" "$PORT"
 run e2e_flange_master   node "$HERE/tests/e2e_flange_master.js" "$PORT"
 run e2e_blind_flange    node "$HERE/tests/e2e_blind_flange.js" "$PORT"
 run e2e_cad_like_dxf    node "$HERE/tests/e2e_cad_like_dxf.js" "$PORT"
+run e2e_sample_manual   node "$HERE/tests/e2e_sample_manual.js" "$PORT" "$APP"
 
 if [ "$fail" = 0 ]; then echo "すべて通過"; else echo "失敗あり"; fi
 exit "$fail"

@@ -30,6 +30,7 @@ dxf_step_v8_dev/
 | `tests/e2e_flange_master.js` | 拡充したマスターで 3D 生成し、STEP 上のフランジ寸法を出典の値と照合 |
 | `tests/e2e_blind_flange.js` | 閉止フランジの厚さ（登録済み・未登録・利用者入力・CSV 登録）と、確定 STEP の停止条件、STEP 上の形状 |
 | `tests/e2e_cad_like_dxf.js` | CAD が出す形に近い DXF（`fixtures/cad/`）の読み取り。DXF の版 7 種で同じ結果になること、非表示レイヤーに配置したブロックの中身・属性や非表示フラグ付きの要素が画面にも AI 用データにも出ないこと、引出線・マルチ引出線・表オブジェクト・`\M+` 表記・文字コード宣言 |
+| `tests/e2e_sample_manual.js` | 同梱の練習用サンプルと取扱説明書。説明書の「練習」の手順どおりに操作して、書いてある結果（全体寸法、仮定の件数、確定 STEP の保存）になること。説明書が 1 ファイルで開けること、並列表示で 3D がはみ出さないこと |
 
 画面テストは合成 DXF（`fixtures/`）を使う。実際の DXF、Windows、Edge、クリップボード、社内 Copilot は対象外
 （`docs/実機確認チェックリスト.md` で人が確認する）。
@@ -42,7 +43,7 @@ dxf_step_v8_dev/
 V8.9 では、これとは別に、公開パッケージに含まれる実際の CAD・機器由来の DXF 38 個でも確認した
 （ezdxf 1.4.5 のソース配布物 `integration_tests/data/`、dxfgrabber 1.0.1、three-dxf 1.3.1 の試験用データ）。
 他者の著作物なのでリポジトリには入れていない。再確認するときは PyPI / npm から各パッケージのソースを取得し、
-DXF を取り出して 1 個ずつ画面に読み込ませる（結果は `../dxf_step_v8/CHANGES_v8_9.txt` の V8.9 の項）。
+DXF を取り出して 1 個ずつ画面に読み込ませる（結果は `../dxf_step_v8/CHANGES_v8_10.txt` の V8.9 の項）。
 
 GitHub に push すると、`.github/workflows/dxf-step-v8-tests.yml` が `run_tests.sh` を自動で実行する。
 
@@ -74,7 +75,7 @@ wermac.org は自動取得を待機ページで止めることがある。その
 `extracted.json` はリポジトリに入れてあるので、資料が無くても 3〜5 は実行できる。
 資料の版が変わると表の位置や体裁が変わり、`extract.py` の読み取りが失敗することがある（その場合は止まる）。
 
-突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_9.txt` に書いてある。
+突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_10.txt` に書いてある。
 
 ## 照合シートの作り直し（docs/）
 
@@ -83,10 +84,29 @@ node docs/dump_master.mjs > out/master.json
 python3 -I docs/make_check_sheet.py     # docs/規格マスター照合シート.xlsx
 ```
 
+## 取扱説明書と練習用サンプルの作り直し（docs/manual/）
+
+配布物の `../dxf_step_v8/manual.html` と `../dxf_step_v8/sample/` は、ここから作る。
+
+```bash
+# 練習用の図面（ezdxf が必要）
+python3 fixtures/make_sample_dxf.py
+# 画面写真を撮り直す（別の端末で  python3 ../dxf_step_v8/server.py 8773  を起動しておく）
+node docs/manual/make_manual_shots.js 8773 /tmp/shots
+# 説明書を作る（Pillow が必要。写真は減色して HTML に埋め込む）
+python3 docs/manual/build_manual.py /tmp/shots
+```
+
+- 本文は `docs/manual/manual_src.html`。`{{img:名前|説明|幅}}` が画面写真に置き換わる。
+- **画面の文言・配置を変えたら、写真を撮り直して作り直す。** 版の番号は `dxf_worker.js` の `APP_VERSION` から入る。
+- `sample/sample_ai_answer.txt` は手書き。図面を変えて番号（L1・N1 など）が変わったら、合わせて直す。
+- `docs/画面の精査と改善案.html` は、V8.10 の時点の画面を見て書いた資料（原稿は `docs/manual/uiux_src.html`）。
+  画面のイメージ図は絵で、作り直しの手順には入れていない。
+
 ## 配布用 zip の作り方
 
 `dxf_step_v8` を `dxf_step_v8_<版>` という名前でコピーして zip にする（これまでの zip と同じ形）。
 
 ```bash
-cp -r dxf_step_v8 /tmp/dxf_step_v8_9 && (cd /tmp && zip -qr dxf_step_v8_9.zip dxf_step_v8_9 -x '*/__pycache__/*')
+cp -r dxf_step_v8 /tmp/dxf_step_v8_10 && (cd /tmp && zip -qr dxf_step_v8_10.zip dxf_step_v8_10 -x '*/__pycache__/*')
 ```

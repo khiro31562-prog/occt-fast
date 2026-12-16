@@ -277,6 +277,7 @@
       <button id="btnLayoutSplit" class="mini-btn active-mode">2D+3D</button>
       <button id="btnLayout3D" class="mini-btn">3Dのみ</button>
       <button id="btnToggleAdmin" class="mini-btn">詳細・管理</button>
+      <button id="btnManual" class="mini-btn" title="取扱説明書を別のタブで開きます">？ 使い方</button>
     </div>
   </header>
 
@@ -1189,7 +1190,9 @@
       const center = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
       const maxDim = Math.max(size.x, size.y, size.z, 100);
-      const dist = maxDim * 1.75;
+      // 縦長の表示枠（2D+3D の並列表示など）では横がはみ出すため、縦横比に応じて離れる
+      const aspect = camera.aspect > 0 ? camera.aspect : 1;
+      const dist = maxDim * 1.75 * Math.min(3, Math.max(1, 1.15 / aspect));
       controls.target.copy(center);
       camera.position.set(center.x + dist * 0.75, center.y - dist * 0.85, center.z + dist * 0.65);
       camera.near = Math.max(0.1, maxDim / 1000);
@@ -1261,6 +1264,7 @@
     document.getElementById("btnLayoutSplit").addEventListener("click", () => setLayout("split"));
     document.getElementById("btnLayout3D").addEventListener("click", () => setLayout("3d"));
     document.getElementById("btnFit3D").addEventListener("click", fitCamera3D);
+    document.getElementById("btnManual").addEventListener("click", () => window.open("./manual.html", "_blank", "noopener"));
 
     // --- DXF File Loading ---
     document.getElementById("btnOpenFile").addEventListener("click", () => fileInput.click());
