@@ -511,7 +511,7 @@ export function normalizeFlangeMasterRecord(raw) {
   const bad = [];
   if (!(od > 0)) bad.push("od");
   if (!(pcd > 0)) bad.push("pcd");
-  if (!(boltCount >= 2) || !Number.isInteger(boltCount)) bad.push("boltCount");
+  if (!(boltCount >= 4) || !Number.isInteger(boltCount)) bad.push("boltCount");
   if (!(boltHoleDia > 0)) bad.push("boltHoleDia");
   if (!(thickness > 0)) bad.push("thickness");
   if (bad.length > 0) return { ok: false, error: `必須寸法が空欄または不正です (${bad.join(", ")})` };
@@ -530,7 +530,19 @@ export function normalizeFlangeMasterRecord(raw) {
   if (!btBlank && !(blindThickness > 0)) return { ok: false, error: `blindThickness (${s(btRaw)}) が正の数ではありません（未登録なら空欄にする）` };
   if (blindThickness !== null && thicknessIncludesRf && !(opt(raw.rfHeight) < blindThickness)) return { ok: false, error: `rfHeight (${opt(raw.rfHeight)}) が blindThickness (${blindThickness}) 以上です（thicknessIncludesRf=TRUE）` };
   const blindSourceRef = blindThickness === null ? "" : (s(raw.blindSourceRef) || sourceRef);
-  const verifiedStatus = s(raw.verifiedStatus).toUpperCase() === "VERIFIED" && sourceRef !== "" ? "VERIFIED" : "UNVERIFIED";
+  // 【安全】「確認済 (VERIFIED)」として使えるのは、3D を作るのに必要な寸法がすべて書かれ、出典があるレコードだけ。
+  //   足りない寸法をツール側で作らない（管の外径を外径の比で決める・座を省く、などをしない）。
+  const missing = [];
+  if (sourceRef === "") missing.push("出典 (sourceRef) が空欄");
+  if (!(pipeOD > 0)) missing.push("管の外径 (pipeOD) が空欄");
+  if (facing !== "FF" && facing !== "RF") missing.push(`座面 "${facing}" はこのツールでは作れません（FF / RF のみ）`);
+  if (facing !== "FF") {
+    if (!(opt(raw.rfDia) > 0) || !(opt(raw.rfHeight) > 0)) missing.push("座の径・高さ (rfDia / rfHeight) が空欄");
+    if (typeof raw.thicknessIncludesRf !== "boolean" && s(raw.thicknessIncludesRf) === "") missing.push("厚さが座の高さを含むか (thicknessIncludesRf) が空欄");
+  }
+  const declaredVerified = s(raw.verifiedStatus).toUpperCase() === "VERIFIED";
+  const verifiedStatus = declaredVerified && missing.length === 0 ? "VERIFIED" : "UNVERIFIED";
+  const unverifiedReason = verifiedStatus === "VERIFIED" ? "" : (declaredVerified ? missing.join(" / ") : "verifiedStatus 列が VERIFIED ではありません");
   return {
     ok: true,
     record: {
@@ -554,7 +566,8 @@ export function normalizeFlangeMasterRecord(raw) {
       sourceRef,
       blindThickness,
       blindSourceRef,
-      verifiedStatus
+      verifiedStatus,
+      ...(unverifiedReason ? { unverifiedReason } : {})
     }
   };
 }

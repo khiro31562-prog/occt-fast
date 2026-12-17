@@ -9,10 +9,11 @@ APP="$(cd "${1:-$HERE/../dxf_step_v8}" && pwd)"
 PORT="${2:-8791}"
 mkdir -p "$HERE/out"
 fail=0
+export PYTHONDONTWRITEBYTECODE=1
 run() { # 名前, コマンド...
   local name="$1"; shift
   local log="$HERE/out/${name}.log"
-  if "$@" > "$log" 2>&1; then st=OK; else st=NG; fail=1; fi
+  if "$@" > "$log" 2>&1 && ! grep -q '^FAIL' "$log"; then st=OK; else st=NG; fail=1; fi
   printf '%-4s %-22s PASS=%s FAIL=%s  (%s)\n' "$st" "$name" "$(grep -c '^PASS' "$log")" "$(grep -c '^FAIL' "$log")" "out/${name}.log"
   grep '^FAIL\|^NG \|^ERR\|^PAGEERROR' "$log" | cut -c1-200
 }
@@ -20,6 +21,9 @@ run() { # 名前, コマンド...
 echo "== 単体テスト（ブラウザ不要）"
 run unit_logic          node "$HERE/tests/unit_logic.mjs"
 run unit_flange_master  node "$HERE/tests/unit_flange_master.mjs"
+
+echo "== 意地悪試験: 黒い窓 (server.py) 側（Python 標準ライブラリのみ）"
+run server_adversarial python3 "$HERE/tests/server_adversarial.py" "$APP" "$((PORT + 1))"
 
 echo "== 画面テスト（Chromium） 対象: $APP"
 PYTHONDONTWRITEBYTECODE=1 python3 "$APP/server.py" "$PORT" > "$HERE/out/server.log" 2>&1 &
@@ -35,6 +39,9 @@ run e2e_flange_master   node "$HERE/tests/e2e_flange_master.js" "$PORT"
 run e2e_blind_flange    node "$HERE/tests/e2e_blind_flange.js" "$PORT"
 run e2e_cad_like_dxf    node "$HERE/tests/e2e_cad_like_dxf.js" "$PORT"
 run e2e_sample_manual   node "$HERE/tests/e2e_sample_manual.js" "$PORT" "$APP"
+echo "== 意地悪試験: 画面側（docs/意地悪試験計画.md）"
+run e2e_adversarial     node "$HERE/tests/e2e_adversarial.js" "$PORT" "$APP"
+[ -f "$HERE/tests/e2e_hostile_dxf.js" ] && run e2e_hostile_dxf     node "$HERE/tests/e2e_hostile_dxf.js" "$PORT"
 
 if [ "$fail" = 0 ]; then echo "すべて通過"; else echo "失敗あり"; fi
 exit "$fail"

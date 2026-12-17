@@ -12,14 +12,39 @@ import json
 import mimetypes
 import os
 import platform
+import re
+import socket
+import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 PROMPT_MARKER = "__V8_DXF_PROMPT_MARKER__"
 CLIPBOARD_LOCK = threading.Lock()
 LAST_PROMPT_HASH = ""
+APP_VERSION = "unknown"  # filled in main() from dxf_worker.js (single source of the version text)
+CLIP_CACHE = {"seq": 0, "text": ""}  # last clipboard text, reused while Windows says the clipboard is unchanged
+
+
+def say(jp, en):
+    """Print a Japanese message; fall back to plain English when the console cannot show it."""
+    try:
+        print(jp, flush=True)
+    except Exception:
+        print(en, flush=True)
+
+
+def read_app_version():
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "dxf_worker.js"), "r", encoding="utf-8") as fh:
+            head = fh.read(4000)
+        m = re.search(r'APP_VERSION\s*=\s*"([^"]{1,40})"', head)
+        return m.group(1) if m else "unknown"
+    except Exception:
+        return "unknown"
 
 # Ensure proper MIME types on Windows registry-impaired machines
 mimetypes.add_type("application/javascript", ".js")
@@ -49,6 +74,8 @@ if IS_WINDOWS:
     user32.GetClipboardData.restype = ctypes.c_void_p
     user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
     user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.GetClipboardSequenceNumber.argtypes = []
+    user32.GetClipboardSequenceNumber.restype = ctypes.c_uint
 
     kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
     kernel32.GlobalLock.restype = ctypes.c_void_p
@@ -142,16 +169,35 @@ def write_clipboard_text(text):
             user32.CloseClipboard()
 
 
+def read_clipboard_text_cached():
+    """Same as read_clipboard_text(), but does not open the clipboard again while Windows reports
+    that its content has not changed (the page polls about once a second; opening the clipboard
+    that often can get in the way of other applications)."""
+    seq = 0
+    if IS_WINDOWS:
+        try:
+            seq = int(user32.GetClipboardSequenceNumber())
+        except Exception:
+            seq = 0
+    if seq != 0 and seq == CLIP_CACHE["seq"]:
+        return True, CLIP_CACHE["text"], None
+    ok, text, err = read_clipboard_text()
+    if ok and seq != 0:
+        CLIP_CACHE["seq"] = seq
+        CLIP_CACHE["text"] = text
+    return ok, text, err
+
+
 def looks_like_ai_recipe(text):
-    """Lightweight pre-filter so polling only sends potential AI answers."""
+    """Lightweight pre-filter so polling only hands over text that is shaped like an AI answer
+    (a JSON recipe). Ordinary text that merely contains words such as "scale" or "height" is NOT
+    handed to the page: unrelated clipboard contents must stay out of the tool."""
     if not text or len(text) < 20:
         return False
-    if PROMPT_MARKER in text or "【DXF抽出サマリJSON】" in text:
+    if PROMPT_MARKER in text:
         return False
     low = text.lower()
     if '"v8_recipe"' in low or '"bodies"' in low or '"flanges"' in low or '"scaleproposal"' in low:
-        return True
-    if ("縮尺" in text or "スケール" in text) and ("高さ" in text or "外形" in text or "l1" in low or "l2" in low):
         return True
     return False
 
@@ -181,6 +227,34 @@ ALLOWED_HOSTS = set()  # filled in main(): "127.0.0.1:<port>", "localhost:<port>
 
 
 class V8RequestHandler(SimpleHTTPRequestHandler):
+    def host_ok(self):
+        """Every request (pages and files too, not only /api) must be addressed to this server by
+        its own name. Blocks DNS-rebinding (evil.example -> 127.0.0.1) from reading anything."""
+        host = (self.headers.get("Host") or "").lower()
+        if host in ALLOWED_HOSTS:
+            return True
+        self.send_json(403, {"ok": False, "error": "Forbidden host"})
+        return False
+
+    def list_directory(self, path):
+        # No folder listings: only the files the page asks for by name are served.
+        self.send_error(404, "Not found")
+        return None
+
+    def do_HEAD(self):
+        if not self.host_ok():
+            return
+        super().do_HEAD()
+
+    def log_request(self, code="-", size="-"):
+        # Keep the black window quiet: only problems (4xx / 5xx) are printed.
+        try:
+            if int(code) < 400:
+                return
+        except (TypeError, ValueError):
+            pass
+        super().log_request(code, size)
+
     def api_guard(self, require_json=False):
         """Reject requests to /api/* that do not come from this page itself.
         - Host check blocks DNS-rebinding (evil.example -> 127.0.0.1).
@@ -230,6 +304,8 @@ class V8RequestHandler(SimpleHTTPRequestHandler):
         global LAST_PROMPT_HASH
         path = self.path.split("?", 1)[0]
 
+        if not self.host_ok():
+            return
         if path.startswith("/api/") and not self.api_guard():
             return
 
@@ -237,13 +313,14 @@ class V8RequestHandler(SimpleHTTPRequestHandler):
             self.send_json(200, {
                 "ok": True,
                 "server": "dxf_step_v8",
+                "version": APP_VERSION,
                 "python": platform.python_version(),
                 "clipboardAvailable": IS_WINDOWS
             })
             return
 
         if path == "/api/clipboard":
-            ok, text, err = read_clipboard_text()
+            ok, text, err = read_clipboard_text_cached()
             if not ok:
                 self.send_json(200, {"ok": False, "error": err})
                 return
@@ -276,8 +353,10 @@ class V8RequestHandler(SimpleHTTPRequestHandler):
                     raise ValueError("payload too large")
                 raw = self.rfile.read(length)
                 data = json.loads(raw.decode("utf-8"))
-                text = str(data.get("text", ""))
-                is_prompt = bool(data.get("isPrompt", False))
+                if not isinstance(data, dict) or not isinstance(data.get("text", ""), str):
+                    raise ValueError("body must be an object with a text string")
+                text = data.get("text", "")
+                is_prompt = data.get("isPrompt", False) is True
             except Exception as exc:
                 self.send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
                 return
@@ -291,24 +370,106 @@ class V8RequestHandler(SimpleHTTPRequestHandler):
         self.send_json(404, {"ok": False, "error": "Unknown API endpoint"})
 
 
+class V8Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows, SO_REUSEADDR would let a second copy of this server bind the same port silently
+    # (the browser then talks to whichever copy answers - possibly an old version left running).
+    allow_reuse_address = not IS_WINDOWS
+
+    def server_bind(self):
+        if IS_WINDOWS and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
+        super().server_bind()
+
+    def handle_error(self, request, client_address):
+        # The browser closing a connection early (tab closed, page reloaded) is not an error.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def probe_existing(port):
+    """Ask whatever already listens on the port whether it is this tool. Returns its version or None."""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never via a proxy
+        with opener.open(f"http://127.0.0.1:{port}/api/health", timeout=2) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict) and data.get("server") == "dxf_step_v8":
+            return str(data.get("version") or "<=V8.10")
+    except Exception:
+        pass
+    return None
+
+
+def open_edge(url):
+    """Open the page in Microsoft Edge (same command start_v8.bat used before); fall back to the default browser."""
+    try:
+        if IS_WINDOWS:
+            subprocess.Popen(["cmd", "/c", "start", "", "msedge", url])
+            return
+    except Exception:
+        pass
+    try:
+        import webbrowser
+        webbrowser.open(url)
+    except Exception:
+        pass
+
+
 def main():
+    global APP_VERSION
     port = 8773
-    if len(sys.argv) >= 2:
+    want_open = False
+    for arg in sys.argv[1:]:
+        if arg == "--open-edge":
+            want_open = True
+            continue
         try:
-            port = int(sys.argv[1])
+            port = int(arg)
         except ValueError:
             pass
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
+    APP_VERSION = read_app_version()
+    url = f"http://127.0.0.1:{port}/index.html"
     ALLOWED_HOSTS.update({f"127.0.0.1:{port}", f"localhost:{port}"})
-    server = ThreadingHTTPServer(("127.0.0.1", port), V8RequestHandler)
-    print(f"V8 Server running at http://127.0.0.1:{port}/index.html (ClipboardBridge={'ON' if IS_WINDOWS else 'OFF'})")
+    try:
+        server = V8Server(("127.0.0.1", port), V8RequestHandler)
+    except OSError as exc:
+        other = probe_existing(port)
+        if other is not None and other == APP_VERSION:
+            say(f"このツール ({APP_VERSION}) は、すでに別の黒い窓で動いています。そちらの画面を開きます。この窓は閉じてかまいません。",
+                f"This tool ({APP_VERSION}) is already running in another window. Opening its page. You can close this window.")
+            if want_open:
+                open_edge(url)
+            return 0
+        if other is not None:
+            say(f"[ERROR] 別の版 ({other}) の黒い窓が開いたままです。その黒い窓を閉じてから、もう一度 start_v8.bat を起動してください。（いま起動しようとした版: {APP_VERSION}）",
+                f"[ERROR] Another version ({other}) of this tool is still running. Close its window, then start start_v8.bat again. (This version: {APP_VERSION})")
+            return 2
+        say(f"[ERROR] ポート {port} を、ほかのソフトが使っているため起動できません。（{exc}）",
+            f"[ERROR] Port {port} is in use by another program. ({exc})")
+        return 3
+
+    print(f"V8 Server {APP_VERSION} running at {url} (ClipboardBridge={'ON' if IS_WINDOWS else 'OFF'})", flush=True)
+    say("この黒い窓は、ツールを使っているあいだ閉じないでください（閉じるとツールが止まります）。終わるときは、この窓を閉じます。",
+        "Keep this window open while you use the tool (closing it stops the tool). Close it when you have finished.")
+    say(f"画面が自動で開かないときは、Microsoft Edge で {url} を開いてください。",
+        f"If the page does not open by itself, open {url} in Microsoft Edge.")
+    if want_open:
+        # The port is already bound here, so the page cannot load before the server is ready.
+        threading.Thread(target=open_edge, args=(url,), daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nServer stopped.")
     finally:
         server.server_close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

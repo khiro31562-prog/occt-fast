@@ -209,7 +209,7 @@ export function exportAuditHtml(data, userState, stepGate, consistencyResult) {
   triggerDownload(blob, `${base}_audit_report_v8.html`);
 }
 
-export function exportProjectJson(data, userState) {
+export function exportProjectJson(data, userState, extra = null) {
   const payload = {
     schema: "dxf-step-step3_1-project/v1",
     exportedAt: new Date().toISOString(),
@@ -220,7 +220,8 @@ export function exportProjectJson(data, userState) {
     extractedTables: userState.extractedTables || {},
     interfacePoints: userState.interfacePoints || [],
     v8Recipe: userState.v8Recipe || null,
-    features: userState.features
+    features: userState.features,
+    ...(extra && typeof extra === "object" ? extra : {})
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
   const base = (data?.sourceFile?.name || "project").replace(/\.[^.]+$/, "");

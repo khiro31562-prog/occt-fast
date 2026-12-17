@@ -1,5 +1,6 @@
 // 画面テスト: DXF の読み取り・規格マスター取込・復旧（V8.3 の修正 #10〜#23）。使い方: node e2e_dxf_reading.js <port>
 const { chromium } = require('playwright');
+const { installUi, openCards } = require('./_ui_helper.js');
 const fs = require('fs');
 const path = require('path');
 const FX = path.join(__dirname, '..', 'fixtures');
@@ -23,6 +24,7 @@ const ok = (name, cond, extra = '') => { results.push(cond); console.log(cond ? 
   const page = await ctx.newPage();
   const dialogs = [];
   page.on('dialog', async (d) => { dialogs.push(d.message()); await d.accept(); });
+  await installUi(page, dialogs);
   page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
   page.on('console', (m) => { if (m.type() === 'error' && !/ERR_FAILED|Failed to load/.test(m.text())) console.log('CONSOLE', m.text().slice(0, 200)); });
   const txt = (id) => page.locator('#' + id).innerText();
@@ -79,7 +81,7 @@ const ok = (name, cond, extra = '') => { results.push(cond); console.log(cond ? 
   // #23 worker load failure then recovery
   blockCad = true;
   const recipe = '```json\n' + JSON.stringify({ schema: 'v8_recipe', unit: 'mm', scale: 15, originLoopId: 'L1', bodies: [{ name: '本体', kind: 'EXTRUDE_LOOP', sourceId: 'L1', zStartMm: 0, heightMm: 925 }], flanges: [] }) + '\n```';
-  await page.fill('#txtAiReply', recipe); await page.click('#btnParseManualReply');
+  await openCards(page); await page.fill('#txtAiReply', recipe); await page.click('#btnParseManualReply');
   await page.waitForFunction(() => /エラー/.test(document.getElementById('pinned-gate-note').textContent), null, { timeout: 60000 });
   ok('#23 3Dエンジン読込失敗をエラー表示', /3D生成エンジン|読み込めません|接続/.test(await txt('pinned-gate-note')) && !(await page.locator('#btnBuild3D').isDisabled()), (await txt('pinned-gate-note')).slice(0, 80));
   blockCad = false;

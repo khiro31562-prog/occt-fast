@@ -1,5 +1,6 @@
 // 画面テスト: レシピの検証と停止条件（V8.2 の修正 #1〜#9）。使い方: node e2e_recipe_gate.js <port>
 const { chromium } = require('playwright');
+const { installUi, openCards } = require('./_ui_helper.js');
 const fs = require('fs');
 const path = require('path');
 const FX = path.join(__dirname, '..', 'fixtures');
@@ -24,13 +25,14 @@ const FLG = (n, id, extra = {}) => Object.assign({ tagNo: String(n), name: 'F' +
   const page = await ctx.newPage(); await page.addInitScript(() => { const W = window.Worker; window.__done = []; window.Worker = function (...a) { const w = new W(...a); w.addEventListener('message', (e) => { if (e.data && e.data.type === 'done' && Array.isArray(e.data.meshBodies)) window.__done.push(e.data.meshBodies.map((b) => [b.name, b.isAssumed])); }); return w; }; });
   const dialogs = [];
   page.on('dialog', async (d) => { dialogs.push(d.type() + ': ' + d.message()); await d.accept(); });
+  await installUi(page, dialogs);
   page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
   page.on('console', (m) => { if (m.type() === 'error') console.log('CONSOLE', m.text().slice(0, 200)); });
   const txt = (id) => page.locator('#' + id).innerText();
   const status = () => txt('status-bar');
   const setClip = (text, cand = true) => { clip = { ok: true, hash: 'h' + Math.random(), isRecipeCandidate: cand, text }; };
   const waitStatus = (re, t = 120000) => page.waitForFunction((src) => new RegExp(src).test(document.getElementById('status-bar').textContent), re.source, { timeout: t });
-  const manual = async (text) => { await page.fill('#txtAiReply', text); await page.click('#btnParseManualReply'); };
+  const manual = async (text) => { await openCards(page); await page.fill('#txtAiReply', text); await page.click('#btnParseManualReply'); };
 
   await page.goto(`http://127.0.0.1:${PORT}/index.html`);
   await page.setInputFiles('#fileInput', path.join(FX, 'test.dxf'));

@@ -1,6 +1,7 @@
 // 画面テスト: 同梱の練習用サンプルと取扱説明書（V8.10）。使い方: node e2e_sample_manual.js <port> [対象フォルダ]
 // 取扱説明書の「練習」の手順どおりに操作して、説明書に書いた結果になることを確かめる。
 const { chromium } = require('playwright');
+const { installUi, openCards } = require('./_ui_helper.js');
 const fs = require('fs');
 const path = require('path');
 const PORT = process.argv[2] || '8773';
@@ -21,6 +22,7 @@ const ok = (name, cond, extra = '') => console.log(cond ? 'PASS' : 'FAIL', name,
   const page = await ctx.newPage();
   const errors = [];
   page.on('dialog', (d) => d.accept());
+  const notices = await installUi(page, []);
   page.on('pageerror', (e) => { errors.push(e.message); console.log('PAGEERROR', e.message); });
   const txt = (id) => page.locator('#' + id).innerText();
 
@@ -56,7 +58,7 @@ const ok = (name, cond, extra = '') => console.log(cond ? 'PASS' : 'FAIL', name,
 
   // --- 回答の見本 → 3D
   const ans = fs.readFileSync(path.join(SAMPLE, 'sample_ai_answer.txt'), 'utf8');
-  await page.fill('#txtAiReply', ans); await page.click('#btnParseManualReply');
+  await openCards(page); await page.fill('#txtAiReply', ans); await page.click('#btnParseManualReply');
   const waitBuilt = () => page.waitForFunction(() => /3Dモデル完成/.test(document.getElementById('status-bar').textContent) && !/生成中/.test(document.getElementById('next-action-banner').textContent), null, { timeout: 180000 });
   await waitBuilt();
   const dims = await txt('dims-readout-box');

@@ -3,7 +3,7 @@
 
 import { normalizeDxfText, decodeDxfNameEscapes } from "./geometry_utils.js";
 
-const APP_VERSION = "V8.10.0";
+const APP_VERSION = "V8.11.0";
 const DXF_PARSER_CDN = "./vendor/dxf-parser.js"; // 同梱（外部通信なし）
 const DXF_PARSER_VERSION = "dxf-parser@1.1.2";
 
@@ -271,6 +271,10 @@ function scanRawDxf(text) {
 
   const headerVars = {};
   const layers = {};
+  // レイヤー名は DXF の仕様で大文字・小文字を区別しない。大文字にそろえた名前 → 表示に使う綴り（レイヤー表の綴り）。
+  // これが無いと、表では「Kyakusaki」（フリーズ）、図形では「KYAKUSAKI」と書かれた図面で、非表示のはずの内容が表示・AI用データへ出てしまう。
+  const layerCanon = new Map();
+  const layerCaseDup = [];
   const blocks = {};
   const rawEntities = [];
   const rawTypeCounts = {};
@@ -304,7 +308,7 @@ function scanRawDxf(text) {
 
   function commitLayerRec() {
     if (currentLayerRec && currentLayerRec.name) {
-      layers[currentLayerRec.name] = {
+      const rec = {
         name: currentLayerRec.name,
         colorIndex: currentLayerRec.colorIndex ?? 7,
         linetype: currentLayerRec.linetype || "CONTINUOUS",
@@ -313,6 +317,20 @@ function scanRawDxf(text) {
         isOff: (currentLayerRec.colorIndex ?? 7) < 0,
         isFrozen: ((currentLayerRec.flags ?? 0) & 1) === 1
       };
+      const key = rec.name.toUpperCase();
+      const known = layerCanon.get(key);
+      if (known === undefined) {
+        layerCanon.set(key, rec.name);
+        layers[rec.name] = rec;
+      } else if (known === rec.name) {
+        layers[rec.name] = rec; // 同じ綴りの重複は従来どおり後の定義を使う
+      } else {
+        // 綴り（大文字・小文字）だけが違う定義が表に重複している。CAD では同じレイヤーなので 1 つにまとめる。
+        // OFF・フリーズはどちらかに付いていれば有効にする（勝手に「表示」の側へ倒さない）。
+        layers[known].isOff = layers[known].isOff || rec.isOff;
+        layers[known].isFrozen = layers[known].isFrozen || rec.isFrozen;
+        layerCaseDup.push(`'${known}' と '${rec.name}'`);
+      }
     }
     currentLayerRec = null;
   }
@@ -418,7 +436,9 @@ function scanRawDxf(text) {
         } else if (g.code === 20 && curV) {
           curV.y = parseFloat(g.value);
         } else if (g.code === 42 && curV) {
-          curV.bulge = parseFloat(g.value) || 0;
+          // 数字でないふくらみを 0（直線）とみなして読み進めない。目印を付け、後段で要素ごと読み飛ばして知らせる。
+          const b = parseFloat(g.value);
+          if (Number.isFinite(b)) curV.bulge = b; else ent.badNumber = true;
         }
       }
       if (curV) verts.push(curV);
@@ -722,7 +742,10 @@ function scanRawDxf(text) {
           if (g.code === 10) vx = parseFloat(g.value);
           else if (g.code === 20) vy = parseFloat(g.value);
           else if (g.code === 30) vz = parseFloat(g.value);
-          else if (g.code === 42) bulge = parseFloat(g.value) || 0;
+          else if (g.code === 42) {
+            bulge = parseFloat(g.value);
+            if (!Number.isFinite(bulge)) { bulge = 0; activePolyline.badNumber = true; } // 数字でないふくらみ: 要素ごと読み飛ばす（後段で警告）
+          }
         }
         if (vx !== null && vy !== null) {
           activePolyline.geometry.vertices.push({ x: vx, y: vy, z: vz, bulge });
@@ -789,7 +812,10 @@ function scanRawDxf(text) {
           for (const g of currentBlockEnt.rawGroups) {
             if (g.code === 10) vx = parseFloat(g.value);
             else if (g.code === 20) vy = parseFloat(g.value);
-            else if (g.code === 42) bulge = parseFloat(g.value) || 0;
+            else if (g.code === 42) {
+              bulge = parseFloat(g.value);
+              if (!Number.isFinite(bulge)) { bulge = 0; activeBlockPolyline.badNumber = true; }
+            }
           }
           if (vx !== null && vy !== null) activeBlockPolyline.geometry.vertices.push({ x: vx, y: vy, bulge });
         }
@@ -809,6 +835,8 @@ function scanRawDxf(text) {
   }
 
   let lastProgressLine = 0;
+  let sawEof = false;             // 終わりの印 (0 / EOF) を読んだか
+  const unclosedSections = [];    // ENDSEC が無いまま終わった（または次の SECTION が始まった）セクション名
   while (i + 1 < totalLines) {
     if (i - lastProgressLine >= 40000) {
       lastProgressLine = i;
@@ -822,7 +850,9 @@ function scanRawDxf(text) {
     i += 2;
 
     if (codeStr === "" && i >= totalLines) break;
-    const code = parseInt(codeStr, 10);
+    // グループコードは整数だけを受け入れる。parseInt は "0.0" や "10abc" の頭の数字だけを読んでしまい、
+    // 行がずれたファイル（値の行をコードとして読む状態）を、もっともらしい別の図形として読み進めてしまう。
+    const code = /^[+-]?\d+$/.test(codeStr) ? parseInt(codeStr, 10) : NaN;
     if (!Number.isInteger(code)) {
       malformedPairCount++;
       if (malformedPairCount <= 10) {
@@ -842,6 +872,8 @@ function scanRawDxf(text) {
       commitEntity();
       commitLayerRec();
       commitBlockEnt();
+      sawEof = true;
+      if (currentSection) unclosedSections.push(currentSection);
       break;
     }
 
@@ -849,8 +881,9 @@ function scanRawDxf(text) {
       commitEntity();
       commitLayerRec();
       commitBlockEnt();
+      if (currentSection) unclosedSections.push(currentSection);
       // 次のペアが (2, SECTION_NAME)
-      if (i + 1 < totalLines && parseInt(lines[i].trim(), 10) === 2) {
+      if (i + 1 < totalLines && lines[i].trim() === "2") {
         const secName = lines[i + 1].trim().toUpperCase();
         i += 2;
         pairCount++;
@@ -1008,9 +1041,68 @@ function scanRawDxf(text) {
     }
   }
 
+  // --- 途中で切れたファイル（EOF が無い／セクションが閉じていない）---
+  // 切れた位置で読みかけだった最後の要素は、頂点や半径が足りないまま「別の形」として出てしまうことがあるため捨てる
+  //（例: 6 頂点の閉じたポリラインが 3 頂点の三角形になる）。捨てたこと・切れていることは必ず知らせる。
+  let truncatedTail = null;
+  if (!sawEof) {
+    const tail = currentEnt || currentBlockEnt;
+    if (tail && tail.rawType !== "SEQEND") {
+      truncatedTail = `${tail.rawType}（行 ${tail.lineStart} から）`;
+      currentEnt = null;
+      currentBlockEnt = null;
+      // 頂点 (VERTEX) を読んでいる途中だった POLYLINE も、頂点が足りないので捨てる
+      //（ブロック定義の途中で切れた場合は、ENDBLK が無いブロックごと登録されないので対処不要）
+      if (tail.rawType === "VERTEX" && activePolyline && rawEntities[rawEntities.length - 1] === activePolyline) {
+        rawEntities.pop();
+        truncatedTail = `POLYLINE（行 ${activePolyline.lineStart} から）`;
+        activePolyline = null;
+      }
+    }
+    if (currentSection) unclosedSections.push(currentSection);
+  }
+
   commitEntity();
   commitLayerRec();
   commitBlockEnt();
+
+  if (!sawEof || unclosedSections.length > 0) {
+    const why = [];
+    if (!sawEof) why.push("ファイルの終わりの印（EOF）がありません");
+    if (unclosedSections.length > 0) why.push(`${unclosedSections.join("・")} セクションが閉じていません`);
+    if (truncatedTail) why.push(`最後の要素 ${truncatedTail} は途中までしか無いため捨てました`);
+    issues.push({
+      code: "DXF_TRUNCATED",
+      severity: "error",
+      message: `DXF ファイルが途中で切れています（${why.join("／")}）。読み取れた分だけを表示しています。図形や文字が欠けている可能性があります。CAD から DXF を書き出し直してください。`,
+      entityId: null
+    });
+  }
+
+  // --- レイヤー名の綴り（大文字・小文字）をレイヤー表の綴りにそろえる ---
+  // 要素本体・ブロック内の要素・配置元レイヤー (ownerLayers) のすべてを対象にする。
+  // 表に無いレイヤーは、最初に出てきた綴りにそろえる（表への追加と警告は呼び出し側で、実際に使われた分だけ行う）。
+  const canonLayer = (name) => {
+    const key = String(name).toUpperCase();
+    const disp = layerCanon.get(key);
+    if (disp !== undefined) return disp;
+    layerCanon.set(key, name);
+    return name;
+  };
+  const fixLayerNames = (ent) => {
+    ent.layer = canonLayer(ent.layer);
+    if (ent.ownerLayers) ent.ownerLayers = ent.ownerLayers.map(canonLayer);
+  };
+  for (const ent of rawEntities) fixLayerNames(ent);
+  for (const b of Object.values(blocks)) for (const ent of b.entities) fixLayerNames(ent);
+  if (layerCaseDup.length > 0) {
+    issues.push({
+      code: "LAYER_NAME_CASE_DUPLICATE",
+      severity: "warn",
+      message: `レイヤー表に、大文字・小文字だけが違う同じ名前のレイヤーがあります（${layerCaseDup.slice(0, 5).join("、")}${layerCaseDup.length > 5 ? ` ほか ${layerCaseDup.length - 5} 組` : ""}）。CAD では同じレイヤーなので 1 つにまとめました。どちらかが OFF・フリーズなら非表示として扱います。`,
+      entityId: null
+    });
+  }
 
   if (extrusionUnsupportedCount > 5) {
     issues.push({
@@ -1059,9 +1151,18 @@ function transformPoint2D(pt, basePt, scale, rotDeg, insPos) {
   };
 }
 
+// ブロック展開で作ってよい要素数の上限（1 ファイルあたり）。
+// 数百バイトの DXF でも「配列の中の配列」「自分を何個も含むブロック」で何千万要素にも膨らみ、解析が終わらなくなるため。
+const INSERT_EXPAND_BUDGET = 500000;
+const INSERT_ARRAY_MAX = 200; // 配列配置 (MINSERT) の列・行の上限
+
 function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
   const expanded = [];
   const MAX_DEPTH = 8;
+  const blockStack = [];            // 展開中のブロック名（外側 → 内側）。同じ名前が再び現れたら循環
+  const cycleAgg = new Map();       // 循環していたブロック名 -> { count, entityId }
+  const arrayClipAgg = new Map();   // `${block}|${cols}x${rows}` -> { count, entityId, cols, rows }
+  let budgetExceeded = false;
   const unsupportedAgg = new Map(); // `${block}|${type}` -> count（1件ずつ課題を出すと台帳が埋まるため集計）
   const xrefWarned = new Set();
   let hiddenAttribCount = 0;
@@ -1080,6 +1181,23 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
    * owner: 展開元の要素（INSERT または DIMENSION）。extra: 追加で付与するプロパティ。
    */
   function emitBlockChildren(blk, info, owner, parentPath, depth, extra) {
+    if (budgetExceeded) return;
+    // 自分自身を（直接または間接に）含むブロックは、内側の配置を展開しない（INSERT 以外の経路＝寸法・マルチ引出線の記号ブロックも同じ）
+    if (blockStack.includes(blk.name)) {
+      const c = cycleAgg.get(blk.name) || { count: 0, entityId: owner.entityId };
+      c.count++;
+      cycleAgg.set(blk.name, c);
+      return;
+    }
+    blockStack.push(blk.name);
+    try {
+      emitBlockChildrenUnchecked(blk, info, owner, parentPath, depth, extra);
+    } finally {
+      blockStack.pop();
+    }
+  }
+
+  function emitBlockChildrenUnchecked(blk, info, owner, parentPath, depth, extra) {
     const nonUniform = Math.abs(Math.abs(info.scale.x) - Math.abs(info.scale.y)) > 1e-6;
     const det = info.scale.x * info.scale.y;
     const reflected = det < 0; // 片軸のみ反転（鏡像）。両軸反転は180°回転と同じで鏡像ではない
@@ -1090,6 +1208,7 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
     let childIdx = 0;
     for (const child of blk.entities) {
       childIdx++;
+      if (expanded.length >= INSERT_EXPAND_BUDGET) { budgetExceeded = true; return; } // 上限。呼び出し元（最上位の配置）で後始末する
       if (child.invisible) { hiddenEntityCount++; continue; } // 非表示フラグ付きの要素は出さない
       const cid = `${owner.entityId}::${child.entityId}_${childIdx}${info.arrayTag || ""}`;
       const base = {
@@ -1348,13 +1467,28 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
       return;
     }
 
+    if (blockStack.includes(info.blockName)) {
+      const c = cycleAgg.get(info.blockName) || { count: 0, entityId: insEnt.entityId };
+      c.count++;
+      cycleAgg.set(info.blockName, c);
+      return;
+    }
+
     // 配列配置 (MINSERT: 70=列数, 71=行数, 44=列間隔, 45=行間隔)
     const arr = info.array;
-    const cols = arr ? Math.min(arr.cols, 200) : 1;
-    const rows = arr ? Math.min(arr.rows, 200) : 1;
+    const cols = arr ? Math.min(arr.cols, INSERT_ARRAY_MAX) : 1;
+    const rows = arr ? Math.min(arr.rows, INSERT_ARRAY_MAX) : 1;
+    if (arr && (arr.cols > cols || arr.rows > rows)) {
+      // 上限で切り詰めた分は表示されない。黙って減らさず、何個分が出ていないかを知らせる（同じ配置の繰り返しは集計）
+      const key = `${info.blockName}|${arr.cols}x${arr.rows}`;
+      const c = arrayClipAgg.get(key) || { count: 0, entityId: insEnt.entityId, blockName: info.blockName, cols: arr.cols, rows: arr.rows, dropped: arr.cols * arr.rows - cols * rows };
+      c.count++;
+      arrayClipAgg.set(key, c);
+    }
     const rad = (info.rotationDeg * Math.PI) / 180;
     for (let ci = 0; ci < cols; ci++) {
       for (let ri = 0; ri < rows; ri++) {
+        if (budgetExceeded) return;
         const dx = arr ? ci * arr.colSpacing : 0;
         const dy = arr ? ri * arr.rowSpacing : 0;
         const cellInfo = {
@@ -1376,8 +1510,24 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
   const dimTxtH = parseFloat(headerVars["$DIMTXT"]?.[40]);
   const dimScale = parseFloat(headerVars["$DIMSCALE"]?.[40]);
   const dimTextHeight = (Number.isFinite(dimTxtH) && dimTxtH > 0 ? dimTxtH : 2.5) * (Number.isFinite(dimScale) && dimScale > 0 ? dimScale : 1);
+  // $DIMLFAC: 寸法値に掛ける倍率（例: 1/15 で描いた図面なら 15）。CAD は「実測値 × DIMLFAC」を寸法文字として表示する。
+  // 負の値は「ペーパー空間の寸法にだけ掛ける」という指定なので、モデル空間では掛けない。
+  const dimLfacRaw = parseFloat(headerVars["$DIMLFAC"]?.[40]);
+  const dimLfac = Number.isFinite(dimLfacRaw) && dimLfacRaw > 0 ? dimLfacRaw : 1;
+  let dimMeasuredCount = 0;        // 寸法文字を実測値から作った件数
+  let dimMissingBlockCount = 0;    // そのうち、寸法ブロック (*D#) の名前はあるのに定義が無かった件数
+  let dimMeasuredFirstId = null;
+  const budgetSkipped = { INSERT: 0, ACAD_TABLE: 0, DIMENSION: 0 };
+  let budgetHitId = null;
 
   for (const ent of rawEntities) {
+    const isBlockRef = ent.rawType === "INSERT" || (ent.rawType === "ACAD_TABLE" && ent.insertInfo) || ent.rawType === "DIMENSION";
+    if (budgetExceeded && isBlockRef) {
+      // 上限に達した後のブロック参照は展開しない（件数は下でまとめて知らせる）
+      budgetSkipped[ent.rawType]++;
+      continue;
+    }
+    const lenBefore = expanded.length;
     if (ent.rawType === "INSERT") {
       walkInsert(ent, [], 1);
     } else if (ent.rawType === "ACAD_TABLE" && ent.insertInfo) {
@@ -1397,21 +1547,30 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
         );
       }
       const gotText = expanded.slice(before).some((x) => (x.rawType === "TEXT" || x.rawType === "MTEXT") && String(x.text?.value || "").trim() !== "");
-      if (!gotText) {
+      if (!gotText && !budgetExceeded) {
         // ブロックが無い／文字が無い場合は、上書き文字(1) または 実測値(42) を寸法文字位置へ出す
         const ov = String(dim.overrideText || "").trim();
-        const meas = Number.isFinite(dim.actualMeasurement) ? fmtMeas(dim.actualMeasurement) : "";
+        const meas = Number.isFinite(dim.actualMeasurement) ? fmtMeas(dim.actualMeasurement * dimLfac) : "";
         let label = "";
         if (ov && ov !== "<>") label = normalizeDxfText(ov.includes("<>") ? ov.replace(/<>/g, meas) : ov, true);
         else label = meas;
+        // 実測値を使って文字を作ったか（上書き文字だけで出来ている場合は「読んだ」文字なので対象外）
+        const usedMeas = meas !== "" && (!ov || ov.includes("<>"));
         const pos = ent.geometry?.textMidPoint || ent.geometry?.defPoint;
         if (label && pos) {
+          if (usedMeas) {
+            dimMeasuredCount++;
+            if (dim.blockName && !blk) dimMissingBlockCount++;
+            if (dimMeasuredFirstId === null) dimMeasuredFirstId = ent.entityId;
+          }
           expanded.push({
             ...ent,
             entityId: `${ent.entityId}::DIMTEXT`,
             rawType: "TEXT",
             derivedFrom: "DIMENSION",
             fromDimension: true,
+            // CAD が表示していた文字そのものではなく、図形の実測値から作った文字であることの目印（AI用データで区別できるようにする）
+            ...(usedMeas ? { derivedFromMeasurement: true } : {}),
             dimension: null,
             geometry: { position: { x: pos.x, y: pos.y } },
             text: { value: label, height: dimTextHeight, rotationDeg: 0, semanticMapping: "寸法値" },
@@ -1442,6 +1601,49 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
         parseStatus: "parsed"
       });
     }
+    if (budgetExceeded && budgetHitId === null) {
+      // 上限に達したときに展開していた配置は、途中までの中身を出さない（一部だけの図形を「全部」と見せないため）
+      expanded.length = lenBefore;
+      budgetHitId = ent.entityId;
+      if (isBlockRef) budgetSkipped[ent.rawType]++;
+    }
+  }
+
+  if (budgetExceeded) {
+    issues.push({
+      code: "INSERT_BUDGET_EXCEEDED",
+      severity: "error",
+      message: `ブロックを展開した要素の数が上限（${INSERT_EXPAND_BUDGET.toLocaleString()} 個）を超えたため、展開を途中で止めました。` +
+        `要素 ${budgetHitId} 以降のブロック配置 ${budgetSkipped.INSERT} 件・表 ${budgetSkipped.ACAD_TABLE} 件・寸法 ${budgetSkipped.DIMENSION} 件の中身は、画面・AI用データに出ていません。` +
+        `図面の一部が欠けています。CAD で不要な配列・ブロックを減らしてから DXF を書き出し直してください。`,
+      entityId: budgetHitId
+    });
+  }
+  for (const [bName, c] of cycleAgg) {
+    issues.push({
+      code: "INSERT_CYCLE",
+      severity: "error",
+      message: `ブロック '${bName}' が、自分自身を（直接または他のブロック経由で）含んでいます。循環している内側の配置（延べ ${c.count} 箇所）は展開していません。図面の一部が欠けている可能性があります。`,
+      entityId: c.entityId
+    });
+  }
+  for (const c of arrayClipAgg.values()) {
+    issues.push({
+      code: "INSERT_ARRAY_CLIPPED",
+      severity: "warn",
+      message: `ブロック '${c.blockName}' の配列配置（${c.cols} 列 × ${c.rows} 行）は、列・行それぞれ ${INSERT_ARRAY_MAX} までしか展開していません。1 配置あたり ${c.dropped.toLocaleString()} 個分が画面・AI用データに出ていません${c.count > 1 ? `（同じ配置が延べ ${c.count} 回）` : ""}。`,
+      entityId: c.entityId
+    });
+  }
+  if (dimMeasuredCount > 0) {
+    issues.push({
+      code: "DIMENSION_TEXT_FROM_MEASUREMENT",
+      severity: "warn",
+      message: `寸法 ${dimMeasuredCount} 件は、CAD が表示していた寸法文字が DXF に入っていないため、寸法文字は図形の実測値から作りました` +
+        `${dimLfac !== 1 ? `（実測値に寸法の倍率 $DIMLFAC=${dimLfac} を掛けています）` : ""}。CAD の表示と違うことがあります（丸め・公差・単位の書き方など）。` +
+        `${dimMissingBlockCount > 0 ? `うち ${dimMissingBlockCount} 件は、寸法の図形（ブロック）の定義が DXF にありません。` : ""}`,
+      entityId: dimMeasuredFirstId
+    });
   }
 
   if (hiddenAttribCount > 0) {
@@ -1478,6 +1680,34 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
     });
   }
   return expanded;
+}
+
+// これを超える座標・半径は図面として意味を持たない（桁あふれ・画面が固まる原因になる）。
+// ふくらみ (bulge) は tan(中心角/4) なので、359.99° の円弧でも約 2.3 万。100 万を超える値は壊れたデータとみなす。
+const COORD_ABS_LIMIT = 1e12;
+const BULGE_ABS_LIMIT = 1e6;
+
+/** 座標・半径・ふくらみ・文字高さに、数字でない値（NaN・無限大）や桁の大きすぎる値を含む要素か */
+function hasBadNumbers(ent) {
+  if (ent.badNumber) return true;
+  const bad = (v, lim) => typeof v === "number" && (!Number.isFinite(v) || Math.abs(v) > lim);
+  const walk = (o) => {
+    if (typeof o === "number") return bad(o, COORD_ABS_LIMIT);
+    if (o === null || typeof o !== "object") return false;
+    if (Array.isArray(o)) {
+      for (const q of o) if (walk(q)) return true;
+      return false;
+    }
+    for (const k in o) {
+      if (k === "bulge" ? bad(o[k], BULGE_ABS_LIMIT) : walk(o[k])) return true;
+    }
+    return false;
+  };
+  if (walk(ent.geometry)) return true;
+  // 半径 0 以下の円・円弧（縮尺 0 のブロック配置などで生じる）も、後段で黙って消えるのでここで数える
+  if ((ent.rawType === "CIRCLE" || ent.rawType === "ARC") && ent.geometry && ent.geometry.center && !(ent.geometry.radius > 0)) return true;
+  if (ent.text && bad(ent.text.height, COORD_ABS_LIMIT)) return true;
+  return false;
 }
 
 self.onmessage = async (e) => {
@@ -1621,6 +1851,12 @@ self.onmessage = async (e) => {
     // 未対応要素の集計とIssue登録
     const unsupportedByType = {};
     let handleMissingCount = 0;
+    const implicitLayerNames = []; // レイヤー表に無いのに図形が使っているレイヤー（"0" は必ず存在するレイヤーなので数えない）
+    const registerImplicitLayer = (lName) => {
+      if (raw.layers[lName]) return;
+      raw.layers[lName] = { name: lName, colorIndex: 7, linetype: "CONTINUOUS", flags: 0, isOff: false, isFrozen: false, implicit: true };
+      if (lName !== "0") implicitLayerNames.push(lName);
+    };
     for (const ent of raw.rawEntities) {
       if (ent.handleMissing) handleMissingCount++;
       // ペーパー空間の要素（VIEWPORT 等）は表示・抽出の対象外なので、未対応の警告にも数えない
@@ -1628,9 +1864,7 @@ self.onmessage = async (e) => {
         unsupportedByType[ent.rawType] = (unsupportedByType[ent.rawType] || 0) + 1;
       }
       // エンティティが使うレイヤーがTABLESに無い場合も補完登録
-      if (!raw.layers[ent.layer]) {
-        raw.layers[ent.layer] = { name: ent.layer, colorIndex: 7, linetype: "CONTINUOUS", flags: 0, isOff: false, isFrozen: false, implicit: true };
-      }
+      registerImplicitLayer(ent.layer);
     }
 
     if (handleMissingCount > 0) {
@@ -1675,7 +1909,40 @@ self.onmessage = async (e) => {
       });
     }
     const expandedFromInserts = expandInsertEntities(modelEntities, raw.blocks, allIssues, raw.headerVars);
-    const allEntities = [...modelEntities, ...expandedFromInserts];
+
+    // ブロック内の要素・配置元 (ownerLayers) が使うレイヤーも、表に無ければ登録する。
+    // 登録しないと、画面のレイヤー一覧に出ないレイヤーが原因で要素が「戻せない非表示」になる。
+    for (const ent of expandedFromInserts) {
+      registerImplicitLayer(ent.layer);
+      if (ent.ownerLayers) for (const lName of ent.ownerLayers) registerImplicitLayer(lName);
+    }
+    if (implicitLayerNames.length > 0) {
+      allIssues.push({
+        code: "LAYER_NOT_IN_TABLE",
+        severity: "warn",
+        message: `レイヤー表に定義の無いレイヤーが ${implicitLayerNames.length} 個、図形で使われています（${implicitLayerNames.slice(0, 8).map((n) => `'${n}'`).join("、")}${implicitLayerNames.length > 8 ? ` ほか ${implicitLayerNames.length - 8} 個` : ""}）。` +
+          `CAD 側の表示・非表示の設定が分からないため、表示したままにしています。出したくない内容なら「フィルタ」でレイヤーを外してください。`,
+        entityId: null
+      });
+    }
+
+    // 座標・半径などが数字でない／桁が大きすぎる要素は、後段（輪郭検出・画面・PNG・AI用データ）へ渡さない。
+    // 1 件でも混ざると、輪郭検出が終わらない・1 つの円がすべてのノズルを飲み込む・PNG が作れない、といった壊れ方をする。
+    const allEntities = [];
+    const badNumberIds = [];
+    for (const list of [modelEntities, expandedFromInserts]) {
+      for (const en of list) {
+        if (hasBadNumbers(en)) badNumberIds.push(en.entityId); else allEntities.push(en);
+      }
+    }
+    if (badNumberIds.length > 0) {
+      allIssues.push({
+        code: "BAD_NUMBER_DROPPED",
+        severity: "warn",
+        message: `座標・半径などの数値が異常な要素（数字でない、桁が大きすぎる、半径が 0 以下）${badNumberIds.length} 件を読み飛ばしました（${badNumberIds.slice(0, 5).join("、")}${badNumberIds.length > 5 ? " ほか" : ""}）。これらは画面・AI用データに出ません。`,
+        entityId: badNumberIds[0]
+      });
+    }
 
     // 表示のみ（輪郭検出・3D化の対象外）となる要素種別を明示
     const previewOnly = {};

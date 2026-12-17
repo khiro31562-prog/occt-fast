@@ -70,10 +70,11 @@ ok("#24 線分 20,000 本を 5 秒以内に処理", ms < 5000 && r.unclosed.leng
 {
   const r1 = parseV8RecipeText('```json\n{"schema":"v8_recipe","scale":15,"originLoopId":"L1","bodies":[{"kind":"EXTRUDE_LOOP","sourceId":"L1","zStartMm":100,"heightMm":925},{"kind":"CYLINDER","nozzleId":"N7","diameterMm":355,"heightMm":300},{"kind":"BOX","widthMm":1,"depthMm":2,"heightMm":3,"xMm":null}],"flanges":[{"tagNo":"1","nozzleId":"N2","standard":"JIS","rating":"5K","nominalSize":"100A"},{"tagNo":"2","nozzleId":"N3","standard":"JIS","rating":"5K","nominalSize":"100A","facing":"FF","zBaseMm":1025,"projectionLengthMm":150,"isAssumed":false,"xMm":null}]}\n```').recipe;
   eq("#1 workPlane 省略は XY、#6 省略値を補ったボディは仮定モデル", r1.bodies.map((b) => [b.kind, b.workPlane, b.booleanOp, b.zStartMm, b.xMm, b.isAssumed, b.reason]),
-    [["EXTRUDE_LOOP", "XY", "ADD_SEPARATE", 100, null, false, ""], ["CYLINDER", "XY", "ADD_SEPARATE", 0, null, true, " 【ツール補完: Z開始=0】"], ["BOX", "XY", "ADD_SEPARATE", 0, null, true, " 【ツール補完: Z開始=0、X/Y位置=0】"]]);
+    [["EXTRUDE_LOOP", "XY", "ADD_SEPARATE", 100, null, true, " 【ツール補完: isAssumed の記載なし】"], ["CYLINDER", "XY", "ADD_SEPARATE", 0, null, true, " 【ツール補完: Z開始=0、isAssumed の記載なし】"], ["BOX", "XY", "ADD_SEPARATE", 0, null, true, " 【ツール補完: Z開始=0、X/Y位置=0、isAssumed の記載なし】"]]);
   eq("#6 省略値を補ったフランジは仮定モデル", r1.flanges.map((f) => [f.facing, f.zBaseMm, f.projectionLengthMm, f.xMm, f.isAssumed, f.reason]),
-    [["FF", 0, 150, null, true, " 【ツール補完: 座面=FF、取付Z=0、突出長=150mm】"], ["FF", 1025, 150, null, false, ""]]);
-  ok("#6 補った内容を assumptions に書く", r1.assumptions.length === 3 && r1.assumptions.every((a) => /ツールが補完/.test(a)), JSON.stringify(r1.assumptions));
+    [["FF", 0, 150, null, true, " 【ツール補完: 座面=FF、取付Z=0、突出長=150mm、isAssumed の記載なし】"], ["FF", 1025, 150, null, false, ""]]);
+  ok("#6 補った内容を assumptions に書く（単位の省略も書く）", r1.assumptions.length === 5 && /unit/.test(r1.assumptions[0]) && r1.assumptions.slice(1).every((a) => /ツールが補完/.test(a)), JSON.stringify(r1.assumptions));
+  ok("V8.11 縮尺の根拠が無い・単位を補った回答は「縮尺は仮定」", r1.scaleAssumed === true);
   const r2 = parseV8RecipeText("縮尺: 15 高さ: 1.2 m L2は正面図").recipe;
   ok("#8 日本語文の高さ 1.2 m を 1200 mm に換算", r2.parseMode === "JAPANESE_TEXT" && r2.bodies[0]?.heightMm === 1200, `${r2.parseMode} ${r2.bodies[0]?.heightMm}`);
 }

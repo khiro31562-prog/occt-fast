@@ -7,6 +7,7 @@
 //   ・英語版 CAD の形（文字コード宣言 ANSI_1252、日本語は \U+ 表記）と、宣言の誤った日本語図面（V8.9〜）
 //   ・バイナリ DXF は未対応として止まること
 const { chromium } = require('playwright');
+const { installUi, openCards } = require('./_ui_helper.js');
 const fs = require('fs');
 const path = require('path');
 const FX = path.join(__dirname, '..', 'fixtures', 'cad');
@@ -31,6 +32,7 @@ const near = (a, b, tol = 0.01) => Math.abs(a - b) <= tol;
     const page = await ctx.newPage();
     const dialogs = [];
     page.on('dialog', async (d) => { dialogs.push(d.message()); await d.accept(); });
+    await installUi(page, dialogs);
     page.on('pageerror', (e) => console.log('PAGEERROR', file, e.message));
     await page.goto(`http://127.0.0.1:${PORT}/index.html`);
     await page.setInputFiles('#fileInput', path.join(FX, file));

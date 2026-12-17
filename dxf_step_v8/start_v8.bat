@@ -1,17 +1,27 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+REM DXF -> 3D STEP V8 launcher. Double-click this file. Keep the black window open while you use the tool.
+pushd "%~dp0"
+if errorlevel 1 goto :no_folder
+if not exist "server.py" goto :no_server
 set PORT=8773
-set PY_EXE=C:\Windows\py.exe
+set PY_EXE=
 set PY_ARGS=
 
-echo [1/3] Checking Python launcher (%PY_EXE%)...
-if not exist "%PY_EXE%" (
-    echo [ERROR] %PY_EXE% was not found.
-    pause
-    exit /b 1
-)
+echo [1/2] Looking for Python...
+if exist "C:\Windows\py.exe" set "PY_EXE=C:\Windows\py.exe"
+if not defined PY_EXE if exist "%LOCALAPPDATA%\Programs\Python\Launcher\py.exe" set "PY_EXE=%LOCALAPPDATA%\Programs\Python\Launcher\py.exe"
+if not defined PY_EXE for /f "delims=" %%P in ('where py 2^>nul') do if not defined PY_EXE set "PY_EXE=%%P"
+if defined PY_EXE goto :have_launcher
 
+REM No Python launcher (py.exe). Try python.exe on PATH.
+for /f "delims=" %%P in ('where python 2^>nul') do if not defined PY_EXE set "PY_EXE=%%P"
+if not defined PY_EXE goto :no_python
+"%PY_EXE%" --version >nul 2>&1
+if errorlevel 1 goto :no_python
+goto :py_found
+
+:have_launcher
 REM NOTE: %ERRORLEVEL% inside ( ) blocks is expanded at parse time, so use goto + "if errorlevel".
 "%PY_EXE%" -3.14 --version >nul 2>&1
 if not errorlevel 1 ( set PY_ARGS=-3.14& goto :py_found )
@@ -19,21 +29,40 @@ if not errorlevel 1 ( set PY_ARGS=-3.14& goto :py_found )
 if not errorlevel 1 ( set PY_ARGS=-3.13& goto :py_found )
 "%PY_EXE%" --version >nul 2>&1
 if not errorlevel 1 ( set PY_ARGS=& goto :py_found )
-echo [ERROR] Failed to execute Python via %PY_EXE%.
-"%PY_EXE%" -0p
-pause
-exit /b 1
+goto :no_python
 
 :py_found
 echo Using Python:
 "%PY_EXE%" %PY_ARGS% --version
-
-echo [2/3] Launching Microsoft Edge (http://127.0.0.1:%PORT%/index.html)...
-REM Open Edge 2 seconds later so the server is already listening when the page loads.
-start "" /min cmd /c "timeout /t 2 /nobreak >nul & start msedge http://127.0.0.1:%PORT%/index.html"
-
-echo [3/3] Starting V8 Local Server with Clipboard Bridge on http://127.0.0.1:%PORT% ...
-echo (Press Ctrl+C to stop the server)
-"%PY_EXE%" %PY_ARGS% server.py %PORT%
-if errorlevel 1 echo [ERROR] Local server exited with an error ^(port %PORT% may already be in use^).
+echo.
+echo [2/2] Starting the tool. Microsoft Edge opens by itself in a few seconds.
+echo       KEEP THIS WINDOW OPEN while you use the tool. Close this window when you finish.
+echo.
+"%PY_EXE%" %PY_ARGS% server.py %PORT% --open-edge
+if errorlevel 1 echo [ERROR] The tool could not start. Read the message above.
+popd
 pause
+exit /b 0
+
+:no_folder
+echo [ERROR] Could not open the folder that contains this file.
+pause
+exit /b 1
+
+:no_server
+echo [ERROR] server.py was not found next to start_v8.bat.
+echo         You may have started this file from inside the zip.
+echo         Right-click the zip file, choose "Extract All", then open the extracted
+echo         folder and double-click start_v8.bat there.
+popd
+pause
+exit /b 1
+
+:no_python
+echo [ERROR] Python could not be started on this PC.
+echo         Looked for: C:\Windows\py.exe, the per-user Python Launcher,
+echo         and "py" / "python" on PATH.
+echo         Ask your IT administrator to install Python 3.13 or later.
+popd
+pause
+exit /b 1

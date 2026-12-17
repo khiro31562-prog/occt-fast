@@ -3,6 +3,7 @@
 //   - 無い規格は、フランジ厚さで仮に作って「仮定」と表示し、確定 STEP を止める
 //   - 利用者が規格票の値を入力すれば、その値で作り直して確定 STEP を出せる
 const { chromium } = require('playwright');
+const { installUi, openCards } = require('./_ui_helper.js');
 const fs = require('fs');
 const path = require('path');
 const FX = path.join(__dirname, '..', 'fixtures');
@@ -35,10 +36,11 @@ const sameList = (a, b) => a.length === b.length && a.every((v, i) => near(v, b[
   const page = await ctx.newPage();
   const dialogs = [];
   page.on('dialog', async (d) => { dialogs.push(d.type() + ': ' + d.message()); await d.accept(); });
+  await installUi(page, dialogs);
   page.on('pageerror', (e) => { console.log('PAGEERROR', e.message); results.push(['FAIL', 'pageerror', e.message]); });
   page.on('console', (m) => { if (m.type() === 'error') console.log('CONSOLE', m.text().slice(0, 200)); });
   const txt = (id) => page.locator('#' + id).innerText();
-  const manual = async (text) => { await page.fill('#txtAiReply', text); await page.click('#btnParseManualReply'); };
+  const manual = async (text) => { await openCards(page); await page.fill('#txtAiReply', text); await page.click('#btnParseManualReply'); };
   const built = () => page.waitForFunction(() => !document.getElementById('btnSaveAssumedStep').disabled, null, { timeout: 180000 });
   const build = async () => { await page.waitForTimeout(500); if (await page.locator('#btnSaveAssumedStep').isDisabled()) { await page.click('#btnBuild3D').catch(() => {}); } await built(); };
   const rebuild = async () => { await page.click('#btnBuild3D'); await built(); };
@@ -60,8 +62,9 @@ const sameList = (a, b) => a.length === b.length && a.every((v, i) => near(v, b[
   ok('ASME 150# 4B: 規格マスターの閉止厚さ t22.4 を表示', /閉止板 t22\.4/.test(r[2]), r[2].slice(0, 120));
   ok('入力欄は未登録のフランジだけに出る', (await page.locator('[data-f-bt]').count()) === 1 && (await page.locator('[data-f-bt="1"]').count()) === 1);
   ok('未登録の行は仮定の色分け（assumed）', /assumed/.test(await page.locator('#recipe-flanges-list .item-row').nth(1).getAttribute('class')) && /confirmed/.test(await page.locator('#recipe-flanges-list .item-row').nth(0).getAttribute('class')));
-  await page.check('#chkHumanApproved');
-  ok('目視確認チェックを入れても確定STEPは無効', await page.locator('#btnSaveVerifiedStep').isDisabled());
+  ok('未解決（閉止厚さ未登録）があるあいだは「見比べて確認した」にチェックできない', await page.locator('#chkHumanApproved').isDisabled());
+  ok('確定STEPは無効', await page.locator('#btnSaveVerifiedStep').isDisabled());
+  ok('チェック表の ② が × で、該当の行へ移動できる', /ng/.test(await page.locator('#gate-row-master').getAttribute('class')) && await page.locator('#gateJumpMaster').isVisible());
   const note1 = await txt('pinned-gate-note');
   ok('理由の表示（閉止フランジの厚さが規格マスターに無い 1 件）', /確定STEP禁止/.test(note1) && /閉止フランジの厚さが規格マスターに無いフランジが 1 件/.test(note1), note1.slice(0, 80));
   const log1 = await page.evaluate(() => document.getElementById('cad-log').textContent);
@@ -151,6 +154,8 @@ const sameList = (a, b) => a.length === b.length && a.every((v, i) => near(v, b[
   await page.waitForFunction(() => /規格マスター取込/.test(document.getElementById('status-bar').textContent), null, { timeout: 15000 });
   r = await rows();
   ok('CSV で登録すると、規格マスターの値（閉止板 t30）になり入力欄が消える', /閉止板 t30/.test(r[1]) && !/未登録/.test(r[1]) && (await page.locator('[data-f-bt]').count()) === 0, r[1].slice(0, 120));
+  ok('確認済の表の値が変わる取込は、差を見せて確認を求める', dialogs.some((d) => /規格の表の寸法が 1 件 変わります/.test(d) && /閉止板の厚さ: なし → 30/.test(d)), dialogs.slice(-2).join(' || ').slice(0, 200));
+  ok('取り込んだ値で作るフランジには「取込データ」の印が付く', /取込データ/.test(r[1]) && !/取込データ/.test(r[0]), r[1].slice(0, 160));
   if (await page.locator('#btnSaveAssumedStep').isDisabled()) await rebuild();
   await page.check('#chkHumanApproved');
   ok('登録後は確定STEPが有効', !(await page.locator('#btnSaveVerifiedStep').isDisabled()), (await txt('pinned-gate-note')).slice(0, 60));

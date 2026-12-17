@@ -416,7 +416,9 @@ function buildFlangeNozzleSolid(feat) {
   const thickness = Number(p.thickness);
   const boltCount = Math.round(Number(p.boltCount));
   const boltHoleDia = Number(p.boltHoleDia);
-  const pipeOD = Number(p.pipeOD) > 0 ? Number(p.pipeOD) : od * 0.55;
+  // 【安全】管の外径が無い規格レコードでは作らない（外径の比などで勝手に決めない）
+  const pipeOD = Number(p.pipeOD);
+  if (!(pipeOD > 0)) throw new Error(`フランジ '${feat.name || ""}' の規格レコードに管の外径 (pipeOD) がありません。規格マスターに登録してください。`);
   const projLen = Number(p.projectionLengthMm);
   const rfDia = p.facing === "RF" ? Number(p.rfDia || 0) : 0;
   const rfHeight = p.facing === "RF" ? Number(p.rfHeight || 0) : 0;
