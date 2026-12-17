@@ -4,16 +4,20 @@
 import { extractPrimitivesFromEntity, traceSegmentsOnCanvas } from "./geometry_utils.js";
 
 export const V8_PROMPT_MARKER = "__V8_DXF_PROMPT_MARKER__";
-// 指示文の「出力の見本」に入れている縮尺の根拠。回答がこれと同じなら、見本をそのまま返している（読み込まない）
+// 指示文の「出力の見本」に入れている文。回答の縮尺の根拠と部品の説明がどちらも見本と同じなら、見本をそのまま返している（読み込まない）。
+// 縮尺の根拠だけが同じ場合は、はじかない（その数値が本当に正しい図面がありうるため）。
 export const V8_EXAMPLE_SCALE_BASIS = "仕様表・外周寸法 3,360 ÷ L1.wRaw(224.0) = 15.0 (奥行 1,400 ÷ 93.33 = 15.0 一致)";
+export const V8_EXAMPLE_BODY_REASON = "平面図外周L1を仕様表の躯体高さ925mmで押し出し（脚部100mmの上）";
 
 /** ツールが作った指示文（の全部または大半）が入った文章かどうか。
  *  目印の行は、貼り付け先やコピーのしかたによって消えることがあるため、指示文にしか無い語の組でも判定する。
- *  （見出しの語を 1 つ引用しただけの AI の回答は、これには当たらない） */
+ *  見出しとデータの項目名（"availableFlangeMasterKeys" と "bodyLoops"）がそろっているときだけ指示文とみなす。
+ *  （見出しの語や項目名を 1 つ 2 つ引用しただけの AI の回答は、これには当たらない） */
 export function looksLikeV8Prompt(text) {
   const t = String(text || "");
   if (t.includes(V8_PROMPT_MARKER)) return true;
-  return t.includes('"availableFlangeMasterKeys"') && (t.includes("【厳守ルール") || t.includes("【出力JSONスキーマ】"));
+  return t.includes('"availableFlangeMasterKeys"') && t.includes('"bodyLoops"') && t.includes("【DXF抽出サマリJSON】") &&
+    (t.includes("【厳守ルール") || t.includes("【出力JSONスキーマ】"));
 }
 export const V8_MAX_LOOPS = 25;
 export const V8_MAX_NOZZLES = 45;
@@ -217,7 +221,7 @@ export function buildV8PromptPackage({
     '      "heightMm": 925,',
     '      "color": "#e8dcb5",',
     '      "isAssumed": false,',
-    '      "reason": "平面図外周L1を仕様表の躯体高さ925mmで押し出し（脚部100mmの上）"',
+    `      "reason": "${V8_EXAMPLE_BODY_REASON}"`,
     "    },",
     "    {",
     '      "name": "脚部(左)",',
@@ -478,7 +482,8 @@ export function parseV8RecipeText(rawText, opts = {}) {
     return { ok: false, error: "部品の一覧が見つかりませんでした。AI の回答を、```json から最後の ``` まで含めてコピーしてください。" };
   }
 
-  if (!fromSavedWork && String(parsed.scaleBasis || "").trim() === V8_EXAMPLE_SCALE_BASIS) {
+  if (!fromSavedWork && String(parsed.scaleBasis || "").trim() === V8_EXAMPLE_SCALE_BASIS &&
+      Array.isArray(parsed.bodies) && parsed.bodies.some((b) => b && String(b.reason || "").trim() === V8_EXAMPLE_BODY_REASON)) {
     return { ok: false, error: "これは指示文の中の「出力の見本」です（AI の回答ではありません）。AI の回答の部分だけをコピーしてください。" };
   }
 

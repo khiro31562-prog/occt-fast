@@ -109,10 +109,13 @@ ok("#24 線分 20,000 本を 5 秒以内に処理", ms < 5000 && r.unclosed.leng
   // 自分の指示文
   const pkg = buildV8PromptPackage({ v6Struct: { loops: [], nozzles: [], tables: [] }, visibleTexts: [], flangeMaster: [], extractionId: "Xabc123-0000beef" });
   const noMarker = pkg.promptText.split("\n").filter((l) => !l.includes("__V8_DXF_PROMPT_MARKER__")).join("\n");
-  ok("目印の行が消えた指示文も、回答として読み込まない", pkg.promptText.includes("__V8_DXF_PROMPT_MARKER__") && !noMarker.includes("__V8_DXF_PROMPT_MARKER__") && parseV8RecipeText(noMarker).ok === false && /指示文/.test(parseV8RecipeText(noMarker).error));
+  ok("目印の行が消えた指示文も、回答として読み込まない", pkg.promptText.includes("__V8_DXF_PROMPT_MARKER__") && !noMarker.includes("__V8_DXF_PROMPT_MARKER__") && parseV8RecipeText(noMarker).ok === false && /ツールが作った指示文/.test(parseV8RecipeText(noMarker).error));
   const exBasis = (pkg.promptText.match(/"scaleBasis": "([^"]+)"/) || [])[1];
-  const exAns = parseV8RecipeText(J({ ...one, scaleBasis: exBasis }));
-  ok("指示文の見本と同じ縮尺の根拠を持つ回答は、見本の写しとして読み込まない", Boolean(exBasis) && exAns.ok === false && /見本/.test(exAns.error), `${exBasis} / ${exAns.error}`);
+  const exReason = (pkg.promptText.match(/"reason": "([^"]+)"/) || [])[1];
+  ok("縮尺の根拠が見本と同じでも、自分の部品を持つ回答は読み込む", Boolean(exBasis) && parseV8RecipeText(J({ ...one, scaleBasis: exBasis })).ok === true);
+  const exAns = parseV8RecipeText(J({ ...one, scaleBasis: exBasis, bodies: [{ ...box, reason: exReason }] }));
+  ok("縮尺の根拠も部品の説明も見本と同じ回答は、見本の写しとして読み込まない", Boolean(exReason) && exAns.ok === false && /見本/.test(exAns.error), `${exReason} / ${exAns.error}`);
+  ok("指示文のルールや項目名を引用した回答は読み込める", parseV8RecipeText('【厳守ルール（安全原則）】2-1 に従い、"availableFlangeMasterKeys" に無い規格は書いていません。\n' + J(one)).ok === true);
   ok("見出しの語を引用しただけの回答は読み込める", parseV8RecipeText("【厳守ルール】に従いました。【DXF抽出サマリJSON】を読みました。\n" + J(one)).ok === true);
 }
 

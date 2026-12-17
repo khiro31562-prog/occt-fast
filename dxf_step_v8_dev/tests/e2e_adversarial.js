@@ -568,8 +568,11 @@ fs.writeFileSync(SECRET_DXF, secretTankDxf().toString());
     await T.paste(recipeOf({ scale: 1, extractionId: pr5.xid, bodies: [Object.assign({}, BODY, { name: '大枠' }), Object.assign({}, BODY, { name: '本体', sourceId: 'L2' })], flanges: [] }));
     await page.click('[data-b-del="0"]');
     ok('（前提）× で消すと「元に戻す」が出る', await page.locator('#btnUndoDelete').isVisible());
-    await T.setLayer('BIG', false);
+    const u3 = S.ui.length;
+    await openCards(page);
+    await page.click('[data-hide-layer="BIG"]');
     await page.waitForTimeout(1500);
+    ok('J5 ［レイヤーを外す］は、外れる図形の数を見せて確かめてから外す', S.ui.slice(u3).some((x) => /^confirm: レイヤー「BIG」を外します/.test(x) && /図形 5 個/.test(x)) && !(await page.evaluate(() => [...document.querySelectorAll('.chk-layer')].find((x) => x.dataset.layer === 'BIG').checked)), S.ui.slice(u3).join(' ').slice(0, 160));
     rows = await T.bodies();
     ok('I3 レイヤーを外して番号が付け直されたら、「元に戻す」は消える（別の図形を指す部品が戻らない）', !(await page.locator('#btnUndoDelete').isVisible()) && rows.length === 1, rows.join('|').slice(0, 120));
     ok('I3 残った部品（L2 が無くなった）は赤で止まる', /指す図形が変わりました|番号にありません/.test(rows[0] || ''), (rows[0] || '').slice(0, 140));
@@ -602,6 +605,65 @@ fs.writeFileSync(SECRET_DXF, secretTankDxf().toString());
     const lay = await page.evaluate(() => { const m = document.querySelector('main').getBoundingClientRect(); const f = document.getElementById('status-bar').getBoundingClientRect(); return { mh: m.height, vh: innerHeight, fb: f.bottom, bar: document.getElementById('server-down-bar').getBoundingClientRect().height }; });
     ok('I9 赤い帯が出ていないとき、作業の領域が画面の高さいっぱいに広がる', lay.bar === 0 && lay.mh > lay.vh - 120, JSON.stringify(lay));
     ok('I ここまでページのエラーが 0 件', S.errors.length === 0, S.errors.join(' | '));
+    await T.ctx.close();
+  });
+
+  // =====================================================================================
+  // J. 三巡目の見直しで見つかった穴の再発防止
+  // =====================================================================================
+  await section('J', async () => {
+    let T = await open(); let { page, S } = T;
+    // --- J1 「読み直す」・同じ DXF の開き直しで、外したレイヤーが表示に戻らない
+    await T.loadDxf(SECRET_DXF);
+    await T.setLayer('KYAKU', false);
+    await page.waitForTimeout(1200);
+    await openCards(page);
+    const kyaku = () => page.evaluate(() => [...document.querySelectorAll('.chk-layer')].find((x) => x.dataset.layer === 'KYAKU').checked);
+    await page.evaluate(() => document.getElementById('btnReparse').click());
+    await page.waitForFunction(() => /読み直しのため/.test(document.getElementById('status-bar').textContent), null, { timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(600);
+    const st1 = await T.status();
+    ok('J1 「読み直す」を押しても、外した客先レイヤーは外れたまま（指示文に文字が戻らない）', (await kyaku()) === false && !/SECRET/.test((await T.copyPrompt()).prompt) && /外したままにしています/.test(st1), `checked=${await kyaku()} / ${st1.slice(-60)}`);
+    await page.setInputFiles('#fileInput', SECRET_DXF); await page.waitForTimeout(2000);
+    ok('J1 同じ DXF を開き直しても、外した客先レイヤーは外れたまま', (await kyaku()) === false && !/SECRET/.test((await T.copyPrompt()).prompt), `checked=${await kyaku()}`);
+    await page.setInputFiles('#fileInput', path.join(FX, 'test.dxf')); await page.waitForTimeout(2000);
+    await page.setInputFiles('#fileInput', SECRET_DXF); await page.waitForTimeout(2000);
+    ok('（対照）別の DXF を挟んで開いたときは、最初の状態（全レイヤー表示）から始まる', (await kyaku()) === true);
+    // --- J2 縮尺の根拠が見本と同じでも、自分の部品を持つ回答は読み込む / ルールを引用した回答も読み込む
+    let pr = await T.copyPrompt();
+    const exBasis = (pr.prompt.match(/"scaleBasis": "([^"]+)"/) || [])[1];
+    await T.paste(recipeOf({ scale: 1, extractionId: pr.xid, scaleBasis: exBasis, bodies: [Object.assign({}, BODY, { name: '見本と同じ根拠' })], flanges: [] }));
+    ok('J2 縮尺の根拠が指示文の見本と同じでも、自分の部品を持つ回答は読み込む', /見本と同じ根拠/.test((await T.bodies())[0] || ''), (await T.txt('ai-parse-status')).slice(0, 100));
+    await T.paste('【厳守ルール（安全原則）】2-1 に従い、"availableFlangeMasterKeys" に無い規格は書いていません。\n' + recipeOf({ scale: 1, extractionId: pr.xid, bodies: [Object.assign({}, BODY, { name: 'ルールを引用' })], flanges: [] }));
+    ok('J2 指示文のルールを引用しただけの回答は読み込む', /ルールを引用/.test((await T.bodies())[0] || ''), (await T.txt('ai-parse-status')).slice(0, 100));
+    // --- J3 改行が CRLF の回答を自動で受け取ったあと、同じ回答をもう一度読み込んでも「読み込み済み」
+    await T.ctx.close();
+    T = await open(); ({ page, S } = T);
+    await T.loadDxf(SECRET_DXF);
+    pr = await T.copyPrompt();
+    const crlf = recipeOf({ scale: 1, extractionId: pr.xid, bodies: [Object.assign({}, BODY, { name: 'CRLF の回答' })], flanges: [] }).replace(/\n/g, '\r\n');
+    S.clip = { ok: true, hash: 'j3', isRecipeCandidate: true, text: crlf };
+    await page.waitForFunction(() => document.querySelectorAll('#recipe-bodies-list .item-row').length === 1, null, { timeout: 15000 });
+    await page.waitForTimeout(800);
+    const u3 = S.ui.length;
+    await openCards(page);
+    await page.click('#btnParseManualReply'); await page.waitForTimeout(600);
+    ok('J3 CRLF の回答を自動で受け取ったあと、もう一度読み込むと「読み込み済み」（置き換えの確認は出ない）', /読み込み済み/.test(await T.txt('ai-parse-status')) && !S.ui.slice(u3).some((x) => /置き換えます/.test(x)), (await T.txt('ai-parse-status')).slice(0, 80));
+    // --- J4 ［戻す］の確認のあいだに別の図面に変わったら、戻さない
+    await T.ctx.close();
+    T = await open(); ({ page, S } = T);
+    await T.loadDxf(path.join(OUT, 'renumber.dxf'));
+    await page.click('[data-hide-layer="BIG"]'); await page.waitForTimeout(1200);
+    await page.evaluate(() => { window.__dlgAuto = false; });
+    await page.click('[data-restore-layer="BIG"]');
+    await page.waitForSelector('#appDialog[open]', { timeout: 5000 });
+    await page.setInputFiles('#fileInput', SECRET_DXF);
+    await page.waitForFunction(() => /kyakusaki_tank/.test(document.getElementById('status-bar').textContent), null, { timeout: 30000 });
+    await page.evaluate(() => document.getElementById('dlgOk').click());
+    await page.waitForTimeout(600);
+    await page.evaluate(() => { window.__dlgAuto = true; });
+    ok('J4 ［戻す］の確認を出しているあいだに別の図面が開いたら、その図面には何もしない', /図面が変わったため/.test(await T.status()), (await T.status()).slice(0, 80));
+    ok('J ここまでページのエラーが 0 件', S.errors.length === 0, S.errors.join(' | '));
     await T.ctx.close();
   });
 

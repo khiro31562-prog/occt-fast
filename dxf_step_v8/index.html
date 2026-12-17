@@ -1804,6 +1804,16 @@
     });
 
     function onDxfParsed(data) {
+      // 【安全】同じ図面を読み直した（開き直した）ときは、いま外しているレイヤー・色・線種を表示に戻さない
+      //        （外した客先レイヤーの文字が、「読み直す」を押しただけで指示文に戻らないようにするため）
+      const prevSame = parsedData && parsedData.sourceFile?.sha256 && parsedData.sourceFile.sha256 === data.sourceFile?.sha256
+        ? {
+            layers: parsedData.layers.map((l) => l.name).filter((n) => !visibleLayers.has(n)),
+            colors: (parsedData.colors || []).map((c) => String(c.colorIndex)).filter((c) => !visibleColors.has(c)),
+            linetypes: (parsedData.linetypes || []).map((lt) => lt.linetype).filter((n) => !visibleLinetypes.has(n)),
+            reasons: new Map(hideReasons)
+          }
+        : null;
       parsedData = data;
       activeAutoId = null; hoverAutoId = null; viewBeforeFocus = null;
       closeBalloonPopover();
@@ -1842,6 +1852,20 @@
         }
       }
       for (const lt of sug.hideLinetypes) { visibleLinetypes.delete(lt); hideReasons.set(`T:${lt}`, "破線・中心線など"); }
+      let keptHiddenOnReload = 0;
+      if (prevSame) {
+        for (const n of prevSame.layers) {
+          if (!visibleLayers.has(n)) continue;
+          visibleLayers.delete(n); keptHiddenOnReload++;
+          hideReasons.set(`L:${n}`, prevSame.reasons.get(`L:${n}`) || "読み直す前に手動で非表示");
+        }
+        for (const c of prevSame.colors) { if (visibleColors.delete(c)) keptHiddenOnReload++; }
+        for (const n of prevSame.linetypes) {
+          if (!visibleLinetypes.has(n)) continue;
+          visibleLinetypes.delete(n); keptHiddenOnReload++;
+          hideReasons.set(`T:${n}`, prevSame.reasons.get(`T:${n}`) || "読み直す前に手動で非表示");
+        }
+      }
       lastDeleted = null;
       seedClipboardHash().then(offerPendingClipboard); // 図面を開く前にコピーしてあった回答は、自動では取り込まない（知らせるだけ）
 
@@ -1870,7 +1894,8 @@
       zoomToBBox(getCurrentVisibleBBox(), 28);
       renderRecipeUI();
       markCadDirty();
-      setStatus(`DXF を読み込みました: ${data.sourceFile.name} → ① 指示文 と ② 番号付きの図 を AI（Copilot / Claude）へ渡してください`);
+      setStatus(`DXF を読み込みました: ${data.sourceFile.name} → ① 指示文 と ② 番号付きの図 を AI（Copilot / Claude）へ渡してください` +
+        (keptHiddenOnReload > 0 ? `（同じ図面の読み直しのため、外していたレイヤー・色・線種 ${keptHiddenOnReload} 件は外したままにしています）` : ""));
       // 読み取れていない部分がある DXF は、開いた時点ではっきり知らせる（気づかずに先へ進まないように）
       if (readIssueSummary().errors.length > 0) showReadIssues();
     }
@@ -1962,9 +1987,14 @@
         html += `<br><span class="badge-warn">自動では外していません</span> ${escapeHtml(nh.message || "")} 図枠・表題欄であれば ${hideBtn(nh.layer)}`;
       }
       for (const sp of filterHints.suspects) {
-        const vis = (sp?.layers || []).filter((n) => visibleLayers.has(n));
-        if (vis.length === 0) continue;
-        html += `<br><span class="badge-warn">図枠らしい部品</span> ブロック「${escapeHtml(sp.name)}」（${Number(sp.count) || 0} 個）は、名前が図枠・表題欄らしいものです。自動では外していません。客先名などが入っている場合は ${vis.slice(0, 4).map(hideBtn).join(" ")}`;
+        // いま実際に表示されている図形だけで判断する（レイヤーを外したあとも知らせが残らないように）
+        const inBlock = (e) => Array.isArray(e.blockPath) && e.blockPath.some((seg) => { const c = String(seg).lastIndexOf("("); return (c > 0 ? String(seg).slice(0, c) : String(seg)) === sp?.name; });
+        const shown = parsedData.entities.filter((e) => inBlock(e) && isEntityVisibleByFilters(e));
+        if (shown.length === 0) continue;
+        // 外す候補は、ブロックを置いたレイヤー（あれば）を優先し、無ければ中の図形のレイヤー
+        const cand = new Set();
+        for (const e of shown) { if (Array.isArray(e.ownerLayers) && e.ownerLayers.length > 0) cand.add(e.ownerLayers[e.ownerLayers.length - 1]); else cand.add(e.layer); }
+        html += `<br><span class="badge-warn">図枠らしい部品</span> ブロック「${escapeHtml(sp.name)}」（中の線・文字 ${shown.length} 個が表示中）は、名前が図枠・表題欄らしいものです。自動では外していません。客先名などが入っている場合は ${Array.from(cand).slice(0, 4).map(hideBtn).join(" ")}`;
       }
       const inner = loopsShown.filter((l) => l.droppedInnerEdges > 0);
       if (inner.length > 0) {
@@ -1972,7 +2002,7 @@
       }
       const boxes = loopsShown.filter((l) => l.tableCandidate);
       if (boxes.length > 0) {
-        html += `<br>${idList(boxes)} は文字の入った四角です。罫線が無いため、表としては読んでいません（輪郭として番号を付けています）。`;
+        html += `<br>${idList(boxes)} は文字の入った四角です。縦と横の罫線がそろっていないため、表としては読んでいません（輪郭として番号を付けています。中の文字は「図面の文字」として AI に渡ります）。`;
       }
       if (v6Struct.toleranceWarning) {
         html += `<br><span class="badge-warn">許容値が大きすぎます</span> ${escapeHtml(v6Struct.toleranceWarning)}（「設定・記録 → 表示する線」の「線のすき間の許容値」）`;
@@ -1988,9 +2018,19 @@
       noteEl.querySelectorAll("[data-show-issues]").forEach((el) => el.addEventListener("click", showReadIssues));
       noteEl.querySelectorAll("[data-restore-layer]").forEach((el) => el.addEventListener("click", () => restoreHidden("layer", el.dataset.restoreLayer)));
       noteEl.querySelectorAll("[data-restore-lt]").forEach((el) => el.addEventListener("click", () => restoreHidden("lt", el.dataset.restoreLt)));
-      noteEl.querySelectorAll("[data-hide-layer]").forEach((el) => el.addEventListener("click", () => {
+      noteEl.querySelectorAll("[data-hide-layer]").forEach((el) => el.addEventListener("click", async () => {
         const name = el.dataset.hideLayer;
         if (!visibleLayers.has(name)) return;
+        // そのレイヤーで外れる図形の数を見せて確かめる（本体やノズルの線と同じレイヤーのことがある）
+        const pdAtAsk = parsedData;
+        const onLayer = parsedData.entities.filter((e) => isEntityVisibleByFilters(e) && (e.layer === name || (Array.isArray(e.ownerLayers) && e.ownerLayers.includes(name))));
+        const nCircle = onLayer.filter((e) => e.rawType === "CIRCLE" || e.rawType === "ARC").length;
+        const nText = onLayer.filter((e) => e.rawType === "TEXT" || e.rawType === "MTEXT").length;
+        if (!(await openAppDialog({
+          title: `レイヤー「${name}」を外します`, kind: "warn", okLabel: "外す", okClass: "warn-btn", cancelLabel: "やめる",
+          html: `このレイヤーの図形 <strong>${onLayer.length} 個</strong>（うち 円・円弧 ${nCircle} 個、文字 ${nText} 個）が、すべて画面と AI に渡す内容から外れます。<br>本体の外形やノズルの円が同じレイヤーに入っていないことを、2D 画面で確かめてください。<br>外したあとは、「外しているもの」の［戻す］で戻せます。`
+        }))) return;
+        if (parsedData !== pdAtAsk || !visibleLayers.has(name)) return;
         visibleLayers.delete(name);
         hideReasons.set(`L:${name}`, "図枠・表題欄として手動で除外");
         renderFiltersPanel();
@@ -2002,12 +2042,15 @@
 
     /** 外していたレイヤー・線種を戻す。図枠・表題欄が入っていそうなものは、AI に渡ることを確かめてから戻す */
     async function restoreHidden(kind, name) {
+      const pdAtAsk = parsedData;
       if (kind === "layer") {
         const why = hideReasons.get(`L:${name}`) || "";
         if (why && !(await openAppDialog({
           title: "外してあるレイヤーを戻します", kind: "warn", okLabel: "戻す（AI に渡る）", okClass: "warn-btn", cancelLabel: "やめる",
           html: `レイヤー「${escapeHtml(name)}」は「${escapeHtml(why)}」として外してあります。<br>戻すと、このレイヤーの線と文字（図枠・表題欄・客先名などが入っている場合があります）が、<strong>AI に渡す指示文と図に入ります</strong>。<br><br>戻しますか？`
         }))) return;
+        // 確認のあいだに別の図面が開いていたら、その図面のレイヤーを表示にしない
+        if (parsedData !== pdAtAsk) { setStatus("確認のあいだに図面が変わったため、レイヤーを戻すのをやめました。"); return; }
         visibleLayers.add(name);
       } else {
         visibleLinetypes.add(name);
@@ -2127,6 +2170,8 @@
       if (frameIds.length > 0) readNotes.push(`${frameIds.join(", ")} は図面全体を囲む四角で、図枠の可能性があります（本体の外形と決めつけないこと）`);
       const innerIds = loopsForAi.filter((l) => l.droppedInnerEdges > 0).map((l) => l.id);
       if (innerIds.length > 0) readNotes.push(`${innerIds.join(", ")} は外周だけを 1 つの輪郭にしたもので、内側の仕切り線は含みません`);
+      const boxIds = loopsForAi.filter((l) => l.tableCandidate).map((l) => l.id);
+      if (boxIds.length > 0) readNotes.push(`${boxIds.join(", ")} は文字の入った四角で、表の可能性があります（表としては読んでいません。中の文字は drawingTexts を参照）`);
       if (visibleTexts.some((t) => t.derivedFromMeasurement)) readNotes.push("寸法文字の一部は、CAD の表示文字ではなく実測値から作っています（src が measured のもの）");
       if (v6Struct.toleranceWarning) readNotes.push("端点をつなぐ許容誤差が図面に対して大きく、輪郭を読み違えているおそれがあります");
       return buildV8PromptPackage({ v6Struct, visibleTexts, flangeMaster: userState.flangeMaster, extractionId: currentExtractionId(), readNotes });
@@ -2221,6 +2266,7 @@
     });
 
     // --- Step 2: Receive & Ingest AI Recipe ---
+    const normNl = (t) => String(t ?? "").replace(/\r\n?/g, "\n");
     async function ingestAiRecipe(rawText, fromAutoClipboard = false) {
       if (!parsedData || !v6Struct) {
         if (!fromAutoClipboard) showNotice("先に DXF ファイルを開いてください。");
@@ -2274,7 +2320,7 @@
           setCardCollapsed("card-step2", false);
           return;
         }
-        if (lastIngest && lastIngest.text === rawText && lastIngest.revision === cadBuildState.revision) {
+        if (lastIngest && lastIngest.text === normNl(rawText) && lastIngest.revision === cadBuildState.revision) {
           stEl.innerHTML = `<span class="badge-ok">読み込み済み</span> この回答は、すでに読み込んであります（内容は変わっていません）。`;
           return;
         }
@@ -2299,7 +2345,7 @@
       }
       userState.v8Recipe = rec;
       lastDeleted = null;
-      clipBridge.lastAutoText = txtAiReply.value; // 欄の文章は読み込み済み（次の自動受信で置き換えてよい）
+      clipBridge.lastAutoText = normNl(txtAiReply.value) === normNl(rawText) ? txtAiReply.value : rawText; // 読み込んだ文章は読み込み済み（次の自動受信で置き換えてよい）
       stampRecipeRefSigs();
       const srcTag = fromAutoClipboard ? "自動で受け取りました" : "読み込みました";
       const modeTag = rec.parseMode === "JSON" ? "部品の一覧あり" : "文章から読み取り（要確認）";
@@ -2312,7 +2358,10 @@
       renderRecipeUI();
       renderAutoOverlays();
       markCadDirty();
-      lastIngest = { text: rawText, revision: cadBuildState.revision };
+      lastIngest = { text: normNl(rawText), revision: cadBuildState.revision };
+      if (!fromAutoClipboard && normNl(txtAiReply.value) !== normNl(rawText) && txtAiReply.value.trim() !== "") {
+        stEl.innerHTML += `<br><span class="badge-warn">別の回答あり</span> 貼り付け欄には、いま読み込んだものとは別の文章が入っています（確認のあいだに届いた回答など）。それを読み込む場合は、もう一度「貼り付けた回答を読み込む」を押してください。`;
+      }
 
       if (chkAutoBuildOnReceive.checked && rec.scale > 0 && (rec.bodies.length > 0 || rec.flanges.length > 0)) {
         runBuild3D(true);
@@ -3365,6 +3414,8 @@
             const allLayerNames = parsedData.layers.map((l) => l.name);
             const keptHidden = allLayerNames.filter((n) => !visibleLayers.has(n) && !hl.has(n));
             const newlyHidden = allLayerNames.filter((n) => visibleLayers.has(n) && hl.has(n));
+            const keptHiddenLt = (parsedData.linetypes || []).map((lt) => lt.linetype).filter((n) => !visibleLinetypes.has(n) && !ht.has(n));
+            const keptHiddenCol = (parsedData.colors || []).map((c) => String(c.colorIndex)).filter((c) => !visibleColors.has(c) && !hc.has(c));
             visibleLayers = new Set([...visibleLayers].filter((n) => !hl.has(n)));
             visibleColors = new Set([...visibleColors].filter((c) => !hc.has(String(c))));
             visibleLinetypes = new Set([...visibleLinetypes].filter((n) => !ht.has(n)));
@@ -3374,7 +3425,10 @@
             const names = (a) => a.slice(0, 5).map((n) => `「${n}」`).join("") + (a.length > 5 ? ` ほか ${a.length - 5} 件` : "");
             if (newlyHidden.length > 0) filterNote += ` 保存時と同じく、レイヤー ${names(newlyHidden)} を非表示にしました。`;
             if (keptHidden.length > 0) filterNote += ` 保存時は表示していたレイヤー ${names(keptHidden)} は、いまの非表示のままにしています（表示するには「設定・記録 → 表示する線」で戻してください）。`;
+            if (keptHiddenLt.length > 0) filterNote += ` 保存時は表示していた線種 ${names(keptHiddenLt)} は、いまの非表示のままにしています。`;
+            if (keptHiddenCol.length > 0) filterNote += ` 保存時は表示していた色番号 ${names(keptHiddenCol)} は、いまの非表示のままにしています。`;
             if (textKeptOff) filterNote += " 文字の表示は、いまの「非表示」のままにしています。";
+            if (keptHiddenLt.length + keptHiddenCol.length + keptHidden.length > 0 || textKeptOff) filterNote += " 保存時と同じ番号（L# / N#）にするには、これらを「設定・記録 → 表示する線」や「外しているもの」の［戻す］で表示に戻してください。";
             const epsN = parseFloat(vf.eps);
             if (Number.isFinite(epsN) && epsN >= 0 && epsN <= 1000) document.getElementById("inpAutoEps").value = String(epsN);
             renderFiltersPanel();

@@ -116,5 +116,9 @@ python3 docs/manual/build_manual.py /tmp/shots
 `dxf_step_v8` を `dxf_step_v8_<版>` という名前でコピーして zip にする（これまでの zip と同じ形）。
 
 ```bash
-cp -r dxf_step_v8 /tmp/dxf_step_v8_10 && (cd /tmp && zip -qr dxf_step_v8_10.zip dxf_step_v8_10 -x '*/__pycache__/*')
+cp -r dxf_step_v8 /tmp/dxf_step_v8_11 && (cd /tmp && zip -qr dxf_step_v8_11.zip dxf_step_v8_11 -x '*/__pycache__/*')
+# zip の中のファイル名は、すべて半角英数字であること（展開ソフトによる文字化けを避けるため）
+unzip -Z1 /tmp/dxf_step_v8_11.zip | LC_ALL=C grep -n '[^ -~]' && echo "NG: 半角英数字でない名前があります"
 ```
+
+作ったら、展開したフォルダーに対してテストを流す（`./run_tests.sh /展開先/dxf_step_v8_11`）。
