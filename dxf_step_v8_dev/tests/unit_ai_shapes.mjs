@@ -122,7 +122,10 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
     ok("【見直し 2】もっと遠く（x=300,000,000）でも同じ。時間もかからない", offOf(stray2, outer) === 0 && offOf(stray2, small) === 0 && Date.now() - tS < 3000, [offOf(stray2, outer), Date.now() - tS]);
     const longLine = [...baseEs(), line(0, -500, 3e8, -500)];
     const tL = Date.now();
-    ok("【見直し 2】とても長い線（長さ 300,000,000）が 1 本あっても、索引を作れる（時間・メモリを使い切らない）", offOf(longLine, small) === 0 && Date.now() - tL < 4000, [offOf(longLine, small), Date.now() - tL]);
+    const offLong = offOf(longLine, small);
+    const msLong = Date.now() - tL;
+    // 目的は「分単位の時間・メモリ切れにならない」ことの確かめ。遅い機械でも 3〜4 秒なので、制限は 10 秒（4 秒では、機械の速さで結果が変わった）
+    ok("【見直し 2】とても長い線（長さ 300,000,000）が 1 本あっても、索引を作れる（時間・メモリを使い切らない）", offLong === 0 && msLong < 10000, [offLong, msLong]);
     // 浅い円弧（弦 500・ふくらみ ごくわずか）のポリライン
     const shallow = [...baseEs(), { entityId: "sh1", rawType: "LWPOLYLINE", layer: "0", geometry: { closed: false, vertices: [{ x: 4000, y: 3000, bulge: 2e-6 }, { x: 4500, y: 3000, bulge: 0 }] } }];
     const ms = G.createDrawingMatcher(shallow, 0.05);
@@ -298,6 +301,48 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
   // 文字の中の ` や制御文字は、これまでどおり掃除される
   const dirty = BR.buildV8PromptPackage({ ...common, visibleTexts: [text(0, 0, "A`B\u0007C")], attachMode: true, visibleEntities: all });
   ok("図面データの文字も、これまでどおり掃除する（` と制御文字を除く）", JSON.parse(dirty.dataText).drawingTexts.some((t) => t.text === "A'B C"), JSON.parse(dirty.dataText).drawingTexts);
+}
+
+// ---------------------------------------------------------------------------------------
+// V8.16: 指示文の「作る部品の範囲」・横向きのフランジと円筒の書き方 / 薄い板ばかりの回答を数える
+// ---------------------------------------------------------------------------------------
+{
+  const empty = { loops: [], nozzles: [], tables: [], outlines: [], regions: [] };
+  const normal = BR.buildV8PromptPackage({ v6Struct: empty, visibleTexts: [], flangeMaster: [] }).promptText;
+  const attach = BR.buildV8PromptPackage({ v6Struct: empty, visibleTexts: [], flangeMaster: [], attachMode: true, visibleEntities: [line(0, 0, 1, 0)], dataFileName: "d.txt" }).promptText;
+  for (const [lbl, pr] of [["ふつうの指示文", normal], ["添付用の指示文", attach]]) {
+    ok(`${lbl}: 外形モデルとして立体で作る・押し出す長さは奥行・薄い部品は扉やふただけ`, /【作る部品の範囲（外形モデル）】/.test(pr) && /板 1 枚ずつではなく、外形どおりの中身の詰まった立体として作ること/.test(pr) && /押し出す長さ（extrudeMm）は、板の厚さではなく、その部品の奥行（幅）です/.test(pr) && /厚さが 10 mm に満たない部品は、扉・ふたのような、もともと薄い板の部品だけ/.test(pr));
+    ok(`${lbl}: 拾う部品の種類を並べ、種類ごとに数えてから答えさせる（部品は減らさない）`, /架台・ベース（長手の部材と、それをつなぐ短手の部材）／脚・柱／吊り金具／屋根・カバー・ひさし／ダクト・フード／ルーバー・ガラリ／扉・点検口・ふた／配管（横引き・立ち上がり・ドレン）／接続口・ノズル・フランジ／付属の箱/.test(pr) && /種類ごとに「図面にある数」と「作った数」を数え/.test(pr) && /reason を短くし、部品は減らさないこと/.test(pr));
+    ok(`${lbl}: 扉などは省かない。「細かい部品は作らなくてよい」は、外形に影響しないものだけ`, /扉・点検口・ひさし・吊り金具・架台の部材・配管・接続口・付属の箱は「細かい部品」ではありません/.test(pr) && /本体を 1 つの立体にしたからといって省かない/.test(pr) && !/ボルト・蝶番・取手・弁の内部などの細かい部品は作らなくて構いません/.test(pr));
+    ok(`${lbl}: 【安全】図に無い側の部品・読めない値で作る部品は、isAssumed を true にして根拠を書かせる`, /読めないが有る可能性が高いときは、isAssumed を true にして作り、reason に根拠を書く/.test(pr) && /読めない値だけを仮に決めて isAssumed を true にして作り、reason に「どの値が仮か」を書く/.test(pr) && /厚さが図から読めなければ、仮の厚さにして isAssumed を true にする/.test(pr));
+    ok(`${lbl}: 横向きの円筒・フランジは、xMm / yMm と中心の高さを数値で書かせる（N# は位置に使わない）`, /横向き（axisDir が \+X \/ -X \/ \+Y \/ -Y）の円筒は、平面図では円に見えません。始まりの面の中心を xMm, yMm, zStartMm（中心の高さ）に数値で書くこと/.test(pr) && /2-2\. フランジの向きと位置/.test(pr) && /取付面の中心を xMm, yMm, zBaseMm（中心の高さ）に数値で書くこと/.test(pr) && /位置には xMm \/ yMm が使われ、N# は規格の寸法との見比べに使われます/.test(pr));
+    ok(`${lbl}: 【安全】これまでの決まり（フランジは暗記で書かない・近い形で代用しない・仮定は isAssumed）は残っている`, /フランジの詳細寸法（OD・PCD・ボルト穴等）は絶対に暗記で書かないこと/.test(pr) && /近い形で代用せず unknowns に記載すること/.test(pr) && /"isAssumed": true を付け/.test(pr) && /近い規格・近い呼び径に置き換えず/.test(pr));
+  }
+  ok("指示文の長さ: 増えた分は 2,500 字以内（ふつうの指示文で 9,000 字未満）", normal.length < 9000 && attach.length < 12000, [normal.length, attach.length]);
+
+  const T = BR.summarizeThinBodies;
+  const box = (w, d, h, o = {}) => ({ kind: "BOX", name: `B${w}x${d}x${h}`, widthMm: w, depthMm: d, heightMm: h, enabled: true, ...o });
+  const ex = (plane, len, o = {}) => ({ kind: "EXTRUDE_LOOP", name: `E${plane}${len}`, workPlane: plane, ...(plane === "XY" ? { heightMm: len } : { extrudeMm: len }), enabled: true, ...o });
+  let r = T([box(500, 600, 700), box(50, 3, 400), box(50, 400, 2.3), ex("XZ", 3)]);
+  ok("薄い部品を数える: BOX はいちばん小さい寸法、押し出しは押し出す長さ。4 個中 3 個 → 知らせる", r.total === 4 && r.thin === 3 && r.warn === true && r.names.length === 3, r);
+  r = T([box(500, 600, 700), box(50, 3, 400), box(50, 400, 2.3)]);
+  ok("薄い部品が 2 個だけなら知らせない（扉 2 枚の箱など）", r.thin === 2 && r.warn === false, r);
+  r = T([...Array.from({ length: 8 }, () => box(500, 600, 700)), box(50, 3, 400), box(50, 3, 400), ex("YZ", 9.9)]);
+  ok("薄い部品が 3 個でも、全体の 4 割に満たなければ知らせない（立体 8 個 + 扉 3 枚）", r.total === 11 && r.thin === 3 && r.warn === false, r);
+  r = T([box(500, 600, 700), ex("XY", 5), ex("XY", 5), ex("XZ", 5, { heightMm: 900 }), ex("YZ", 5)]);
+  ok("平面図の形は高さ、正面図・側面図の形は押し出す長さで見る（XZ の heightMm は見ない）", r.thin === 4 && r.warn === true, r);
+  r = T([box(500, 600, 10), ex("XZ", 10), ex("YZ", 10.0), box(10, 10, 10)]);
+  ok("ちょうど 10 mm は、薄い部品に数えない（10 mm 未満だけ）", r.thin === 0 && r.warn === false, r);
+  r = T([box(50, 3, 400, { enabled: false }), box(50, 3, 400, { enabled: false }), box(50, 3, 400, { enabled: false }), box(500, 600, 700)]);
+  ok("OFF の部品は数えない", r.total === 1 && r.thin === 0 && r.warn === false, r);
+  r = T([{ kind: "BOX", name: "寸法なし", enabled: true }, ex("XZ", null), { kind: "CYLINDER", name: "c", diameterMm: 5, heightMm: null, enabled: true }, { kind: "UNSUPPORTED", name: "u", enabled: true }, null, box(1, 1, 1), box(1, 1, 1), box(1, 1, 1)]);
+  ok("寸法の無い部品・作れない部品・壊れた行は数えない（落ちない）", r.total === 3 && r.thin === 3 && r.warn === true, r);
+  r = T([{ kind: "CYLINDER", name: "細い管", diameterMm: 6, heightMm: 500, enabled: true }, { kind: "CYLINDER", name: "円板", diameterMm: 300, heightMm: 4, enabled: true }, { kind: "CYLINDER", name: "N# の径", nozzleId: "N1", heightMm: 3, enabled: true }, { kind: "CYLINDER", name: "太い管", diameterMm: 200, heightMm: 500, enabled: true }]);
+  ok("円筒は、直径と長さの小さいほう（直径が無いときは長さ）", r.total === 4 && r.thin === 3 && r.warn === true, r);
+  r = T([box("50", "3", "400"), box(50, 3, 400), box(50, 3, 400), box(NaN, 3, 400), box(-5, 3, 400), box(Infinity, 3, 400)]);
+  ok("数値の文字列は数値として読む。数値でない・0 以下・無限大の寸法がある部品は数えない", r.total === 3 && r.thin === 3, r);
+  ok("部品が無い・配列でないときも落ちない", T([]).warn === false && T(null).total === 0 && T(undefined).thin === 0 && T("x").total === 0);
+  ok("名前は 3 個まで返す（画面に並べる分）。名前の無い部品は「(名前なし)」", T([box(1, 1, 1), box(1, 1, 1), box(1, 1, 1), box(1, 1, 1), box(1, 1, 1)]).names.length === 3 && T([{ kind: "BOX", widthMm: 1, depthMm: 1, heightMm: 1 }]).names[0] === "(名前なし)");
 }
 
 console.log(ng === 0 ? "ALL OK" : `NG ${ng}`);

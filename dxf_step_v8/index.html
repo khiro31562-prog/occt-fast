@@ -481,6 +481,7 @@
           <div id="undo-bar"></div>
           <div id="recipe-assumptions-box"></div>
           <div id="recipe-unknowns-box"></div>
+          <div id="recipe-thin-box"></div>
 
           <div class="grid2">
             <label class="field">図面単位
@@ -777,6 +778,8 @@
       LOOP_PALETTE,
       V8_AI_AMOUNTS,
       V8_MAX_ABS_MM,
+      V8_THIN_BODY_MM,
+      summarizeThinBodies,
       buildV8PromptPackage,
       parseV8RecipeText,
       renderAnnotatedPngBlob
@@ -1265,22 +1268,30 @@
       return { need: true, ok: false, value: Number(sp.thickness), via: "ASSUMED" };
     }
 
+    /** 横向き（軸が ±X / ±Y）の円筒・フランジか。横向きの部品は、平面図では円に見えない（N# は正面図・側面図の円） */
+    function isSideAxisPart(part) { return /^[+-][XY]$/.test(String(part?.axisDir || "")); }
+
     function resolvePartXYMm(part) {
       const r = userState.v8Recipe;
       const nid = part.nozzleId || "";
       const nz = nid && v6Struct ? v6Struct.nozzles.find((x) => x.id === nid) : null;
+      const hasXY = part.xMm !== null && part.xMm !== undefined && part.xMm !== "" && part.yMm !== null && part.yMm !== undefined && part.yMm !== "" &&
+        Number.isFinite(Number(part.xMm)) && Number.isFinite(Number(part.yMm));
+      const side = isSideAxisPart(part);
+      // 【V8.16】横向きの部品: N# は正面図・側面図の円なので、その図面上の位置は、平面上の位置（X・Y）ではない。
+      //   回答（または画面の欄）に xMm / yMm があれば、そちらを使う。N# は、規格の寸法との見比べと 2D での表示にだけ使う。
+      //   （これまでは N# の位置が必ず勝ち、横向きのフランジが本体の中に入ることがあった）
+      if (nz && side && hasXY) return { ok: true, via: "XY_SIDE", x: Number(part.xMm), y: Number(part.yMm) };
       if (nz && r.scale > 0) {
         const orig = getRecipeOriginRaw();
         const kMm = r.scale * mmFactorOf(r.unit);
         return {
-          ok: true, via: "NOZZLE",
+          ok: true, via: "NOZZLE", sideNoXY: side,
           x: Number(((nz.center.x - orig.x) * kMm).toFixed(2)),
           y: Number(((nz.center.y - orig.y) * kMm).toFixed(2))
         };
       }
       if (nz) return { ok: false, pendingScale: true, error: "縮尺が未設定です" };
-      const hasXY = part.xMm !== null && part.xMm !== undefined && part.yMm !== null && part.yMm !== undefined &&
-        Number.isFinite(Number(part.xMm)) && Number.isFinite(Number(part.yMm));
       if (hasXY) {
         return { ok: true, via: nid ? "XY_FALLBACK" : "XY", x: Number(part.xMm), y: Number(part.yMm) };
       }
@@ -2850,6 +2861,12 @@
         ? `<div class="badge-warn" style="display:block;white-space:normal;margin-bottom:6px;padding:6px;"><strong>AI が読み取れなかったことと、このツールからの注意:</strong><br>・${r.unknowns.map(escapeHtml).join("<br>・")}</div>`
         : "";
 
+      // 【V8.16】薄い板ばかりの回答の知らせ（止めはしない。いまの一覧から毎回数え直す）
+      const thin = summarizeThinBodies(r.bodies);
+      document.getElementById("recipe-thin-box").innerHTML = thin.warn
+        ? `<div class="badge-warn" id="thin-warn" style="display:block;white-space:normal;margin-bottom:6px;padding:6px;"><strong>⚠ 薄い板のような部品が多い回答です:</strong> ON の部品 ${thin.total} 個のうち ${thin.thin} 個が、厚さ ${V8_THIN_BODY_MM} mm 未満です（${thin.names.map(escapeHtml).join("、")}${thin.thin > thin.names.length ? " ほか" : ""}）。<br>正面から見た形を、板の厚さだけ押し出した回答かもしれません。3D で確かめて、板ばかりのときは、AI に次のように頼んで作り直してもらってください:「箱・カバー・ダクト・架台は、板ではなく、中身の詰まった立体として作ってください。押し出す長さは、板の厚さではなく、その部品の奥行にしてください。」<div style="margin-top:3px; opacity:0.8;">※これは知らせるだけで、3D の作成は止めません（扉・ふたなど、もともと薄い部品もあります）。</div></div>`
+        : "";
+
       // Status badge
       const rb = document.getElementById("recipe-status-badge");
       const total = r.bodies.length + r.flanges.length;
@@ -2898,6 +2915,8 @@
             (b.kind === "EXTRUDE_LOOP" && isOffDrawingAiShape(b.sourceId) ? ` <span class="badge-warn" title="この形の辺のうち、図面の線に乗っていないものがあります（2D の黄色い点線）。図面に無い線なので、仮定モデルとして扱います">図面に無い辺 ${findV6Item(b.sourceId).offEdges} 本</span>` : "") +
             (b.kind === "EXTRUDE_LOOP" && isGapClosedShape(b.sourceId) && !isOffDrawingAiShape(b.sourceId) ? ` <span class="badge-warn" title="線の切れ目を、ツールがまっすぐ結んでふさいだ形です（図面に無い線を含みます）。2D で形を確かめてください">すき間をふさいだ形</span>` : "") +
             (b.kind === "CYLINDER" && b.axisDir && b.axisDir !== "+Z" ? ` <span class="badge-info">向き ${escapeHtml(b.axisDir)}</span>` : "") +
+            (b.kind === "CYLINDER" && bPos.via === "XY_SIDE" ? ` <span class="badge-info" data-pos-via="XY_SIDE" title="横向きの円筒です。${escapeHtml(b.nozzleId)} は正面図・側面図の円なので、位置には回答の xMm / yMm を使っています">位置 X ${escapeHtml(String(bPos.x))} / Y ${escapeHtml(String(bPos.y))}</span>` : "") +
+            (b.kind === "CYLINDER" && bPos.ok && bPos.sideNoXY ? ` <span class="badge-warn" data-pos-via="SIDE_NO_XY" title="横向きなのに、xMm / yMm がありません。${escapeHtml(b.nozzleId)} の図面上の位置を、平面上の位置として使っています。${escapeHtml(b.nozzleId)} が平面図の円でなければ、位置が違います。AI に、始まりの面の中心（xMm / yMm）を書いてもらってください">横向き: 位置を確かめてください</span>` : "") +
             (b.kind === "CYLINDER" && Number(b.wallThicknessMm) > 0 ? ` <span class="badge-info">肉厚 ${escapeHtml(String(b.wallThicknessMm))}</span>` : "");
           const posNote = b.kind === "BOX" ? `位置（左下）: X ${Number(b.xMm) || 0} / Y ${Number(b.yMm) || 0} mm`
             : (elev ? (b.workPlane === "XZ"
@@ -3035,7 +3054,9 @@
             : `<span class="badge-err">規格未登録（3D に入れません）</span>`) +
             (f.refStale ? ` <span class="badge-err">${escapeHtml(f.nozzleId)} の指す図形が変わりました (停止)</span>`
               : (!fPos.ok ? ` <span class="badge-err">位置未解決 (停止)</span>`
-                : (fPos.via === "XY_FALLBACK" ? ` <span class="badge-warn">${escapeHtml(f.nozzleId)} 不明→xMm/yMm使用</span>` : ""))) + btBadge;
+                : (fPos.via === "XY_FALLBACK" ? ` <span class="badge-warn">${escapeHtml(f.nozzleId)} 不明→xMm/yMm使用</span>`
+                  : (fPos.via === "XY_SIDE" ? ` <span class="badge-info" data-pos-via="XY_SIDE" title="横向きのフランジです。${escapeHtml(f.nozzleId)} は正面図・側面図の円なので、位置には X・Y の値を使っています（${escapeHtml(f.nozzleId)} は、規格の寸法との見比べにだけ使います）">位置 X ${escapeHtml(String(fPos.x))} / Y ${escapeHtml(String(fPos.y))}</span>`
+                    : (fPos.sideNoXY ? ` <span class="badge-warn" data-pos-via="SIDE_NO_XY" title="横向きなのに、X・Y の値がありません。${escapeHtml(f.nozzleId)} の図面上の位置を、平面上の位置として使っています。${escapeHtml(f.nozzleId)} が平面図の円でなければ、位置が違います。下の欄に X・Y を入れてください">横向き: 位置を確かめてください</span>` : ""))))) + btBadge;
           const gateIssue = [f.enabled && f.isAssumed ? "assumed" : "", f.enabled && (!masterOk || !bt.ok) ? "master" : ""].filter(Boolean).join(" ");
           // 図面の円（N#）と規格の表の寸法を見比べる。食い違いは知らせるだけで、止めはしない（平面図の円が管だけのこともある）
           let crossNote = "";
@@ -3079,6 +3100,14 @@
                   </select>
                 </label>
               </div>
+              ${isSideAxisPart(f) ? `<div class="grid2" style="margin-bottom:2px;">
+                <label class="field" title="横向きのフランジの、取付面の中心の位置（X）。空欄のときは、${escapeHtml(f.nozzleId || "円")} の図面上の位置を使います">取付面の中心 X (mm)
+                  <input type="number" data-f-x="${idx}" value="${f.xMm ?? ""}" step="any" />
+                </label>
+                <label class="field" title="横向きのフランジの、取付面の中心の位置（Y＝奥行）。空欄のときは、${escapeHtml(f.nozzleId || "円")} の図面上の位置を使います">取付面の中心 Y (mm)
+                  <input type="number" data-f-y="${idx}" value="${f.yMm ?? ""}" step="any" />
+                </label>
+              </div>` : ""}
               <div class="row" style="margin-bottom:2px; gap:10px; flex-wrap:wrap;">
                 <label class="row" style="gap:4px;" title="閉止フランジ（ブラインドフランジ）を付ける。ガスケットの厚さは含めません（座面どうしを密着）。">
                   <input type="checkbox" data-f-bf="${idx}" ${f.hasBlindFlange ? "checked" : ""} /> <span>閉止板 (BF)</span>
@@ -3108,7 +3137,16 @@
           if (v > 0 && Number.isFinite(v) && v <= V8_MAX_ABS_MM) { r.flanges[+el.dataset.fProj].projectionLengthMm = v; markCadDirty(); }
           else { el.value = String(r.flanges[+el.dataset.fProj].projectionLengthMm); setStatus("突出長は 0 より大きい数値で入れてください（元の値に戻しました）。"); }
         }));
-        fEl.querySelectorAll("[data-f-dir]").forEach((el) => el.addEventListener("change", () => { r.flanges[+el.dataset.fDir].axisDir = el.value; markCadDirty(); }));
+        fEl.querySelectorAll("[data-f-dir]").forEach((el) => el.addEventListener("change", () => { r.flanges[+el.dataset.fDir].axisDir = el.value; renderRecipeUI(); markCadDirty(); }));
+        for (const [attr, key, lbl] of [["data-f-x", "xMm", "X"], ["data-f-y", "yMm", "Y"]]) {
+          fEl.querySelectorAll(`[${attr}]`).forEach((el) => el.addEventListener("change", () => {
+            const f = r.flanges[+el.getAttribute(attr)];
+            if (el.value.trim() === "") { f[key] = null; renderRecipeUI(); markCadDirty(); return; }
+            const v = parseFloat(el.value);
+            if (!Number.isFinite(v) || Math.abs(v) > V8_MAX_ABS_MM) { el.value = f[key] == null ? "" : String(f[key]); setStatus(`取付面の中心 ${lbl} は数値で入れてください（大きすぎる値も使えません。元の値に戻しました）。`); return; }
+            f[key] = v; renderRecipeUI(); markCadDirty();
+          }));
+        }
         fEl.querySelectorAll("[data-f-hi]").forEach((el) => el.addEventListener("click", () => focusAndOpenPopover(el.dataset.fHi)));
         fEl.querySelectorAll("[data-f-del]").forEach((el) => el.addEventListener("click", () => { const i = +el.dataset.fDel; lastDeleted = { list: "flanges", index: i, item: r.flanges[i], recipe: r }; r.flanges.splice(i, 1); renderRecipeUI(); markCadDirty(); }));
       }
@@ -3302,6 +3340,8 @@
         } else if (b.kind === "CYLINDER") {
           const pos = resolvePartXYMm(b);
           if (pos.via === "XY_FALLBACK") addCadLog(`[WARN] ${b.name}: ${b.nozzleId} がDXF検出結果に無いため、レシピ記載の xMm/yMm (${pos.x}, ${pos.y}) を使用します。`);
+          if (pos.via === "XY_SIDE") addCadLog(`[INFO] ${b.name}: 横向き（${b.axisDir}）のため、位置は xMm/yMm (${pos.x}, ${pos.y}) を使います（${b.nozzleId} の図面上の位置は使いません）。`);
+          if (pos.sideNoXY) addCadLog(`[WARN] ${b.name}: 横向き（${b.axisDir}）なのに xMm/yMm が無いため、${b.nozzleId} の図面上の位置 (${pos.x}, ${pos.y}) を平面上の位置として使います。位置を確かめてください。`);
           const nzGeom = b.nozzleId ? findV6Item(b.nozzleId) : null;
           const dia = Number(b.diameterMm) > 0
             ? Number(b.diameterMm)
@@ -3328,6 +3368,8 @@
         }
         const pos = resolvePartXYMm(f);
         if (pos.via === "XY_FALLBACK") addCadLog(`[WARN] No.${f.tagNo} ${f.name}: ${f.nozzleId} がDXF検出結果に無いため、レシピ記載の xMm/yMm (${pos.x}, ${pos.y}) を使用します。`);
+        if (pos.via === "XY_SIDE") addCadLog(`[INFO] No.${f.tagNo} ${f.name}: 横向き（${f.axisDir}）のため、位置は xMm/yMm (${pos.x}, ${pos.y}) を使います（${f.nozzleId} の図面上の位置は使いません）。`);
+        if (pos.sideNoXY) addCadLog(`[WARN] No.${f.tagNo} ${f.name}: 横向き（${f.axisDir}）なのに xMm/yMm が無いため、${f.nozzleId} の図面上の位置 (${pos.x}, ${pos.y}) を平面上の位置として使います。位置を確かめてください。`);
         const bt = resolveBlindThickness(f, sp);
         if (bt.need && bt.via === "ASSUMED") addCadLog(`[WARN] No.${f.tagNo} ${f.name}: 閉止フランジの厚さが規格マスター未登録のため、フランジ厚さ t=${bt.value} で仮に作成します（仮定モデル・確定STEP不可）。`);
         if (bt.need && bt.via === "USER") addCadLog(`[INFO] No.${f.tagNo} ${f.name}: 閉止フランジの厚さは利用者入力値 ${bt.value} mm を使用します。`);

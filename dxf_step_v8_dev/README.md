@@ -27,7 +27,7 @@ dxf_step_v8_dev/
 | `tests/unit_logic.mjs` | 文字の正規化、円弧を含む輪郭の検出・面積、件数上限の通知、AI 回答の読み取り |
 | `tests/unit_general_drawing.mjs` | タンク以外の図面（V8.12）。表題欄らしい範囲の検出（見つける場合・見つけない場合）、図枠の四角の扱い、番号の付け方、指示文の文面（タンク前提でないこと）、正面図・側面図の輪郭（XZ / YZ・裏返し・押し出す長さ）の読み取り。V8.13: 表と詳細図の枠の見分け（表のままにすべき場合を含む） |
 | `tests/unit_crossing_regions.mjs` | 線が交わる図・T 字でつながる図（V8.14）。交点で線を区切って「図の外形 S#」「領域 R#」を見つける処理（`detectCrossingRegions`）。すき間をふさぐ・ふさがない、図枠・表・寸法線を外形にしない、線が多すぎる図、指示文に入る内容 |
-| `tests/unit_ai_shapes.mjs` | ファイルを添付できる AI 向け（V8.15）。AI が座標で答えた形 P# を図面の線と照らす処理（`createDrawingMatcher` / `buildAiShapeItem`）、回答の `shapes` の読み取り、添付用の図面データ（.txt）と指示文の中身（レイヤー名・ファイル名・非表示の図形が入らないこと） |
+| `tests/unit_ai_shapes.mjs` | ファイルを添付できる AI 向け（V8.15）。AI が座標で答えた形 P# を図面の線と照らす処理（`createDrawingMatcher` / `buildAiShapeItem`）、回答の `shapes` の読み取り、添付用の図面データ（.txt）と指示文の中身（レイヤー名・ファイル名・非表示の図形が入らないこと）。V8.16: 指示文の「作る部品の範囲」と横向きの部品の書き方、薄い板のような部品の数え方（`summarizeThinBodies`） |
 | `tests/unit_flange_master.mjs` | 同梱マスター 304 件を `master/extracted.json` と全項目照合（閉止フランジ厚さを含む）。表記ゆれ、未登録の扱い、CSV 往復 |
 | `tests/e2e_recipe_gate.js` | レシピの検証と停止条件（V8.2 の修正 #1〜#9）、外部通信が無いこと |
 | `tests/e2e_dxf_reading.js` | DXF 読み取り（V8.3 の修正 #10〜#23）、マスター取込、HTML 注入が無いこと |
@@ -35,7 +35,7 @@ dxf_step_v8_dev/
 | `tests/e2e_blind_flange.js` | 閉止フランジの厚さ（登録済み・未登録・利用者入力・CSV 登録）と、確定 STEP の停止条件、STEP 上の形状 |
 | `tests/e2e_cad_like_dxf.js` | CAD が出す形に近い DXF（`fixtures/cad/`）の読み取り。DXF の版 7 種で同じ結果になること、非表示レイヤーに配置したブロックの中身・属性や非表示フラグ付きの要素が画面にも AI 用データにも出ないこと、引出線・マルチ引出線・表オブジェクト・`\M+` 表記・文字コード宣言 |
 | `tests/e2e_sample_manual.js` | 同梱の練習用サンプルと取扱説明書。説明書の「練習」の手順どおりに操作して、書いてある結果（全体寸法、仮定の件数、確定 STEP の保存）になること。説明書が 1 ファイルで開けること、並列表示で 3D がはみ出さないこと |
-| `tests/e2e_multiview.js` | 多面図の箱（架空。`_dxf_writer.js` の `multiViewBoxDxf()`。図枠・表題欄も本体と同じレイヤー）。表題欄の範囲を外す・戻す・読み直しても外れたまま、範囲を指定して外す、図枠の切り替え、正面図・側面図の輪郭から作った部品の位置と大きさ（3D の頂点で確認）、作業の保存と開き直し。V8.13: 輪郭 100 個・円 200 個の架空の図面（`manyShapesDxf()`）で、AI に渡す件数の 3 段階、番号と照合番号が変わらないこと、番号付きの図の札（全部あること・重ならないこと）、保存領域の壊れた値。V8.15（N）: Ⓐ 図面データ・Ⓑ 添付用の指示文、P# を使う部品の 3D・確定／仮定・黄色い点線、使えない形で止まること、作業の保存と開き直し |
+| `tests/e2e_multiview.js` | 多面図の箱（架空。`_dxf_writer.js` の `multiViewBoxDxf()`。図枠・表題欄も本体と同じレイヤー）。表題欄の範囲を外す・戻す・読み直しても外れたまま、範囲を指定して外す、図枠の切り替え、正面図・側面図の輪郭から作った部品の位置と大きさ（3D の頂点で確認）、作業の保存と開き直し。V8.13: 輪郭 100 個・円 200 個の架空の図面（`manyShapesDxf()`）で、AI に渡す件数の 3 段階、番号と照合番号が変わらないこと、番号付きの図の札（全部あること・重ならないこと）、保存領域の壊れた値。V8.15（N）: Ⓐ 図面データ・Ⓑ 添付用の指示文、P# を使う部品の 3D・確定／仮定・黄色い点線、使えない形で止まること、作業の保存と開き直し。O（V8.16）: 横向きのフランジ・円筒の位置（xMm / yMm を使う）と、薄い板ばかりの回答の知らせ |
 
 | `tests/server_adversarial.py` | 意地悪試験（黒い窓側）。server.py を本物のまま読み込み、クリップボードだけ偽物に差し替えて、宛先（Host）の確認、フォルダ一覧の禁止、不正な POST、自動受信の判定（無関係な文章を渡さない）、二重起動の扱いを確かめる |
 | `tests/e2e_adversarial.js` | 意地悪試験（画面側）。計画は `docs/意地悪試験計画.md`。わざと間違った順番・値・データを与えても、①非表示レイヤーの内容が出ない ②勝手に補わない ③人が確かめるまで確定 STEP 不可 ④確認なしに作業を消さない、が破れないこと |
@@ -55,7 +55,7 @@ dxf_step_v8_dev/
 V8.9 では、これとは別に、公開パッケージに含まれる実際の CAD・機器由来の DXF 38 個でも確認した
 （ezdxf 1.4.5 のソース配布物 `integration_tests/data/`、dxfgrabber 1.0.1、three-dxf 1.3.1 の試験用データ）。
 他者の著作物なのでリポジトリには入れていない。再確認するときは PyPI / npm から各パッケージのソースを取得し、
-DXF を取り出して 1 個ずつ画面に読み込ませる（結果は `../dxf_step_v8/CHANGES_v8_15.txt` の V8.9 の項）。
+DXF を取り出して 1 個ずつ画面に読み込ませる（結果は `../dxf_step_v8/CHANGES_v8_16.txt` の V8.9 の項）。
 
 GitHub に push すると、`.github/workflows/dxf-step-v8-tests.yml` が `run_tests.sh` を自動で実行する。
 
@@ -87,7 +87,7 @@ wermac.org は自動取得を待機ページで止めることがある。その
 `extracted.json` はリポジトリに入れてあるので、資料が無くても 3〜5 は実行できる。
 資料の版が変わると表の位置や体裁が変わり、`extract.py` の読み取りが失敗することがある（その場合は止まる）。
 
-突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_15.txt` に書いてある。
+突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_16.txt` に書いてある。
 
 ## 照合シートの作り直し（docs/）
 
@@ -120,9 +120,9 @@ python3 docs/manual/build_manual.py /tmp/shots
 `dxf_step_v8` を `dxf_step_v8_<版>` という名前でコピーして zip にする（これまでの zip と同じ形）。
 
 ```bash
-cp -r dxf_step_v8 /tmp/dxf_step_v8_15 && (cd /tmp && zip -qr dxf_step_v8_15.zip dxf_step_v8_15 -x '*/__pycache__/*')
+cp -r dxf_step_v8 /tmp/dxf_step_v8_16 && (cd /tmp && zip -qr dxf_step_v8_16.zip dxf_step_v8_16 -x '*/__pycache__/*')
 # zip の中のファイル名は、すべて半角英数字であること（展開ソフトによる文字化けを避けるため）
-unzip -Z1 /tmp/dxf_step_v8_15.zip | LC_ALL=C grep -n '[^ -~]' && echo "NG: 半角英数字でない名前があります"
+unzip -Z1 /tmp/dxf_step_v8_16.zip | LC_ALL=C grep -n '[^ -~]' && echo "NG: 半角英数字でない名前があります"
 ```
 
-作ったら、展開したフォルダーに対してテストを流す（`./run_tests.sh /展開先/dxf_step_v8_15`）。
+作ったら、展開したフォルダーに対してテストを流す（`./run_tests.sh /展開先/dxf_step_v8_16`）。

@@ -1,4 +1,4 @@
-// 画面テスト: タンク以外の図面（多面図の箱など）への対応（V8.12〜V8.15）。使い方: node e2e_multiview.js <port>
+// 画面テスト: タンク以外の図面（多面図の箱など）への対応（V8.12〜V8.16）。使い方: node e2e_multiview.js <port>
 //   図面は _dxf_writer.js の multiViewBoxDxf()（架空の箱。図枠・表題欄も本体と同じレイヤー "0"）。
 //   確かめること:
 //     K1 表題欄らしい範囲を見つけて外す（文字が指示文・画面に出ない）／戻すときは確かめる／読み直しても外れたまま
@@ -15,6 +15,8 @@
 //     N1 Ⓐ 図面データ（.txt）・Ⓑ 添付用の指示文（V8.15）　N2 AI が座標で答えた形 P# を押し出す（図面の線どおりなら確定のまま）
 //     N3 図面に無い辺のある P# は仮定モデル　N4 使えない形・書き方の誤りで止まる　N5 作業の保存と開き直し
 //     N6 受け取ったときに使えなかった P# が、あとで使えるようになっても止まる　N7 原点にした P# の注意
+//   O（V8.16）: 横向き（±X / ±Y）のフランジ・円筒の位置（N# は正面図・側面図の円なので、xMm / yMm を使う）、
+//     薄い板ばかりの回答の知らせ
 const { chromium } = require('playwright');
 const { installUi, openCards } = require('./_ui_helper.js');
 const { multiViewBoxDxf, manyShapesDxf, crossViewDxf } = require('./_dxf_writer.js');
@@ -783,6 +785,100 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
       ok('N7 原点にした P# に図面に無い辺があるとき、仮定の一覧に「原点にした形…」を書く。部品は仮定モデル', /原点にした形（AI が座標で答えた形）に、図面の線に乗っていない辺があります/.test(await page.locator('#card-step3').innerText()) && /仮定モデル/.test((await T.bodies())[0]), (await T.bodies())[0].slice(0, 120));
     }
     ok('N ページのエラー 0 件・外部への通信 0 件', S.errors.length === 0 && S.ext.length === 0, S.errors.concat(S.ext).join(' | '));
+    await T.ctx.close();
+  });
+
+  // =====================================================================================
+  // O（V8.16）: 横向きのフランジ・円筒の位置、薄い板ばかりの回答の知らせ
+  // =====================================================================================
+  await section('O', async () => {
+    const T = await open(); const { page, S } = T;
+    await T.loadDxf(BOX_DXF);
+    const p = await T.copyPrompt();
+    // 平面図の中の円（直径 34）。原点（L1 の左下）から X 350 / Y 150 の位置
+    const nz = p.payload.nozzleGroups.find((n) => Math.abs(n.diaRaw - 34) < 0.01);
+    ok('（前提）平面図の円（直径 34）に N# が付いている', Boolean(nz), JSON.stringify(p.payload.nozzleGroups.slice(0, 3)));
+    const BODY = { name: '本体', kind: 'BOX', xMm: 0, yMm: 0, zStartMm: 0, widthMm: 500, depthMm: 600, heightMm: 700, isAssumed: false };
+    const FL = { tagNo: '1', name: '接続口', nozzleId: nz.id, standard: 'JIS', rating: '10K', nominalSize: '20A', facing: 'FF', hasBlindFlange: false, zBaseMm: 300, projectionLengthMm: 60, isAssumed: true };
+    const flRows = async () => (await page.locator('#recipe-flanges-list .item-row').allInnerTexts()).map((s) => s.replace(/\s+/g, ' '));
+    const last = async () => (await page.evaluate(() => window.__done)).pop();
+    const waitNext = async (n) => { await page.waitForFunction((k) => window.__done.length > k, n, { timeout: 180000 }); await page.waitForTimeout(400); };
+    const fl = (done) => done.find((b) => /接続口/.test(b.name));
+
+    // --- O1: 横向き（-Y）で xMm / yMm があるフランジ: N# の位置ではなく、xMm / yMm に置く
+    let n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY], flanges: [Object.assign({}, FL, { axisDir: '-Y', xMm: 250, yMm: 0 })] }));
+    await waitNext(n0);
+    let d = fl(await last());
+    ok('O1 【不具合の修正】横向き（-Y）のフランジは、回答の xMm / yMm に置く（本体の手前へ 60 出る。N# の位置 X 350 / Y 150 には置かない）',
+      Boolean(d) && d.min[1] === -60 && d.max[1] === 0 && d.min[0] === 200 && d.max[0] === 300 && d.min[2] === 250 && d.max[2] === 350, JSON.stringify(d));
+    let rows = await flRows();
+    ok('O1 フランジの行に、位置の出どころ（X 250 / Y 0）と、X・Y の欄が出る', await page.locator('#recipe-flanges-list [data-pos-via="XY_SIDE"]').count() === 1 && /位置 X 250 \/ Y 0/.test(rows[0]) && await page.locator('[data-f-x="0"]').inputValue() === '250' && await page.locator('[data-f-y="0"]').inputValue() === '0', rows[0].slice(0, 200));
+    ok('O1 記録に、横向きのため xMm / yMm を使ったことが残る', /横向き（-Y）のため、位置は xMm\/yMm \(250, 0\) を使います/.test(await T.txt('cad-log')), (await T.txt('cad-log')).slice(-300));
+    ok('O1 規格の寸法との見比べ（N# の円の径）は、これまでどおり出る', new RegExp(nz.id).test(rows[0]) && /規格一致/.test(rows[0]), rows[0].slice(0, 200));
+
+    // --- O2: 上向き（+Z）のフランジは、これまでどおり N# の位置（xMm / yMm があっても）
+    n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY], flanges: [Object.assign({}, FL, { axisDir: '+Z', zBaseMm: 700, xMm: 250, yMm: 0 })] }));
+    await waitNext(n0);
+    d = fl(await last());
+    ok('O2 上向き（+Z）のフランジは、これまでどおり N# の位置（X 350 / Y 150）に置く', Boolean(d) && d.min[0] === 300 && d.max[0] === 400 && d.min[1] === 100 && d.max[1] === 200 && d.min[2] === 700 && d.max[2] === 760, JSON.stringify(d));
+    ok('O2 上向きのフランジの行には、X・Y の欄も、位置の札も出ない', await page.locator('[data-f-x="0"]').count() === 0 && await page.locator('#recipe-flanges-list [data-pos-via]').count() === 0);
+
+    // --- O3: 横向きなのに xMm / yMm が無い: これまでどおり N# の位置に置くが、知らせる。欄に入れると直る
+    n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY], flanges: [Object.assign({}, FL, { axisDir: '+X' })] }));
+    await waitNext(n0);
+    d = fl(await last());
+    rows = await flRows();
+    ok('O3 横向きなのに xMm / yMm が無いフランジ: N# の位置に置き（これまでどおり）、「位置を確かめてください」と知らせる', Boolean(d) && d.min[0] === 350 && d.max[0] === 410 && await page.locator('#recipe-flanges-list [data-pos-via="SIDE_NO_XY"]').count() === 1 && /横向き: 位置を確かめてください/.test(rows[0]) && /横向き（\+X）なのに xMm\/yMm が無い/.test(await T.txt('cad-log')), JSON.stringify(d) + rows[0].slice(0, 120));
+    ok('O3 X・Y の欄は空で出る', await page.locator('[data-f-x="0"]').inputValue() === '' && await page.locator('[data-f-y="0"]').inputValue() === '');
+    await page.locator('[data-f-x="0"]').fill('500'); await page.locator('[data-f-x="0"]').dispatchEvent('change');
+    ok('O3 X だけ入れた時点では、まだ N# の位置（両方そろうまで切り替えない）', await page.locator('#recipe-flanges-list [data-pos-via="SIDE_NO_XY"]').count() === 1);
+    await page.locator('[data-f-y="0"]').fill('abc').catch(() => {});
+    await page.locator('[data-f-y="0"]').fill('300'); await page.locator('[data-f-y="0"]').dispatchEvent('change');
+    n0 = (await page.evaluate(() => window.__done)).length;
+    await page.click('#btnBuild3D');
+    await waitNext(n0);
+    d = fl(await last());
+    ok('O3 欄に X 500 / Y 300 を入れて作り直すと、本体の右の面から右へ 60 出る', Boolean(d) && d.min[0] === 500 && d.max[0] === 560 && d.min[1] === 250 && d.max[1] === 350 && await page.locator('#recipe-flanges-list [data-pos-via="XY_SIDE"]').count() === 1, JSON.stringify(d));
+    // 向きを上向きに戻すと、N# の位置に戻る（欄は消える）
+    await page.locator('[data-f-dir="0"]').selectOption('+Z');
+    ok('O3 向きを +Z に戻すと、X・Y の欄と札が消える（N# の位置を使う）', await page.locator('[data-f-x="0"]').count() === 0 && await page.locator('#recipe-flanges-list [data-pos-via]').count() === 0);
+    // 欄に、数値でない・大きすぎる値
+    await page.locator('[data-f-dir="0"]').selectOption('-Y');
+    await page.locator('[data-f-x="0"]').fill('99999999'); await page.locator('[data-f-x="0"]').dispatchEvent('change');
+    ok('O3 大きすぎる値は採用せず、元の値に戻して知らせる', await page.locator('[data-f-x="0"]').inputValue() === '500' && /取付面の中心 X は数値で入れてください/.test(await T.status()), await T.status());
+    await page.locator('[data-f-x="0"]').fill(''); await page.locator('[data-f-x="0"]').dispatchEvent('change');
+    ok('O3 欄を空にすると、N# の位置に戻り、もう一度知らせる', await page.locator('#recipe-flanges-list [data-pos-via="SIDE_NO_XY"]').count() === 1);
+
+    // --- O4: 横向きの円筒（nozzleId と xMm / yMm の両方）: xMm / yMm から、向きの方向へ伸びる
+    n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY, { name: '横管', kind: 'CYLINDER', nozzleId: nz.id, xMm: 100, yMm: 600, zStartMm: 500, diameterMm: 40, heightMm: 80, axisDir: '+Y', isAssumed: false }, { name: '立管', kind: 'CYLINDER', nozzleId: nz.id, xMm: 100, yMm: 600, zStartMm: 700, diameterMm: 40, heightMm: 80, axisDir: '+Z', isAssumed: false }], flanges: [] }));
+    await waitNext(n0);
+    let done = await last();
+    const by = (n) => done.find((b) => b.name === n);
+    // 円筒の表示用の網目は、円周を多角形にしているので、0.5 mm までの差は同じとみなす
+    const boxNear = (b, mn, mx) => Boolean(b) && [...b.min, ...b.max].every((v, i) => Math.abs(v - [...mn, ...mx][i]) <= 0.5);
+    ok('O4 横向き（+Y）の円筒は、xMm / yMm（X 100 / Y 600）から奥へ 80 伸びる', boxNear(by('横管'), [80, 600, 480], [120, 680, 520]), JSON.stringify(by('横管')));
+    ok('O4 上向きの円筒は、これまでどおり N# の位置（X 350 / Y 150）', boxNear(by('立管'), [330, 130, 700], [370, 170, 780]), JSON.stringify(by('立管')));
+    const bRows = await T.bodies();
+    ok('O4 横向きの円筒の行にだけ、位置の出どころの札が出る', /位置 X 100 \/ Y 600/.test(bRows[1]) && !/位置 X/.test(bRows[2]), bRows[1].slice(0, 160));
+    ok('O4 薄い板の知らせは出ない（立体の部品だけ）', await page.locator('#thin-warn').count() === 0);
+
+    // --- O5: 薄い板ばかりの回答 → 知らせる（3D は作る）。板を OFF にすると消える
+    const plate = (i, o) => Object.assign({ name: `板${i}`, kind: 'BOX', xMm: i * 60, yMm: 0, zStartMm: 0, widthMm: 50, depthMm: 3, heightMm: 400, isAssumed: false }, o);
+    n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY, plate(1), plate(2), { name: '板3', kind: 'EXTRUDE_LOOP', sourceId: 'L1', workPlane: 'XZ', xMm: 0, yMm: -2.3, zStartMm: 0, extrudeMm: 2.3, isAssumed: false }], flanges: [] }));
+    await waitNext(n0);
+    const tw = (await page.locator('#thin-warn').innerText().catch(() => '')).replace(/\s+/g, ' ');
+    ok('O5 厚さ 10 mm 未満の部品が 3 個以上で 4 割以上のとき、「薄い板のような部品が多い回答です」と知らせる（数と名前つき）', /薄い板のような部品が多い回答です/.test(tw) && /ON の部品 4 個のうち 3 個が、厚さ 10 mm 未満/.test(tw) && /板1、板2、板3/.test(tw) && /3D の作成は止めません/.test(tw), tw.slice(0, 200));
+    ok('O5 知らせるだけで、3D はできている（部品 4 個）', (await last()).length === 4 && /3D ができました/.test(await T.status()), await T.status());
+    await page.locator('[data-b-chk="1"]').uncheck();
+    ok('O5 板を 1 枚 OFF にすると（薄い部品 2 個）、知らせが消える', await page.locator('#thin-warn').count() === 0);
+    await page.locator('[data-b-chk="1"]').check();
+    ok('O5 ON に戻すと、もう一度出る', await page.locator('#thin-warn').count() === 1);
+    ok('O ページのエラー 0 件・外部への通信 0 件', S.errors.length === 0 && S.ext.length === 0, S.errors.concat(S.ext).join(' | '));
     await T.ctx.close();
   });
 

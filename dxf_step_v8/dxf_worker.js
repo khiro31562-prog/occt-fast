@@ -3,7 +3,7 @@
 
 import { normalizeDxfText, decodeDxfNameEscapes } from "./geometry_utils.js";
 
-const APP_VERSION = "V8.15.0";
+const APP_VERSION = "V8.16.0";
 const DXF_PARSER_CDN = "./vendor/dxf-parser.js"; // 同梱（外部通信なし）
 const DXF_PARSER_VERSION = "dxf-parser@1.1.2";
 

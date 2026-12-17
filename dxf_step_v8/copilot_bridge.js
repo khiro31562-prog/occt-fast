@@ -53,6 +53,9 @@ export const V8_MAX_TEXTS = V8_AI_AMOUNTS.standard.texts;
 export const V8_MAX_AI_SHAPES = 60;      // AI が座標で答える形（P#）の数の上限
 export const V8_MAX_AI_SHAPE_POINTS = 600; // P# 1 つの頂点の数の上限（geometry_utils.js の AI_SHAPE_MAX_POINTS と同じ値）
 export const V8_ATTACH_MAX_PRIMS = 60000; // 添付用の図面データに入れる線・円弧・円の数の上限
+export const V8_THIN_BODY_MM = 10;        // これより薄い部品を「薄い板のような部品」と数える（知らせるだけ。止めない）
+export const V8_THIN_WARN_MIN_COUNT = 3;  // 薄い部品がこの数以上で、
+export const V8_THIN_WARN_MIN_RATIO = 0.4; // かつ ON の部品のこの割合以上のとき、知らせる
 export const V8_MAX_TEXT_CHARS = 200; // 図面の文字 1 件を指示文に入れるときの上限（超えた分は切り詰めて知らせる）
 
 export const LOOP_PALETTE = [
@@ -390,8 +393,18 @@ export function buildV8PromptPackage({
     ] : []),
     "B. BOX … 直方体。左手前下の角 (xMm, yMm, zStartMm) と、widthMm（X方向）・depthMm（Y方向）・heightMm（Z方向）を寸法値で指定する。どの図で見ても四角い部品と、使える輪郭 (L# / S# / R#) が無い部分だけに使う。",
     "C. CYLINDER … 円筒。nozzleId に平面図上の円 N# を指定する（位置は自動）か、xMm, yMm を指定する。zStartMm、diameterMm、heightMm（長さ）、axisDir（+Z / -Z / +X / -X / +Y / -Y。省略時は +Z＝上向き）、中空なら wallThicknessMm。",
+    "   - 横向き（axisDir が +X / -X / +Y / -Y）の円筒は、平面図では円に見えません。始まりの面の中心を xMm, yMm, zStartMm（中心の高さ）に数値で書くこと。そこから axisDir の向きへ heightMm だけ伸びます。正面図・側面図の円 N# を nozzleId に書いてもよいが、位置には xMm / yMm が使われます。",
     "- これ以外の形（鏡板・円錐・球・2 方向に傾いた面・ねじれた面・くり抜きなど、1 方向の押し出しで作れない形）はこのツールでは作れません。近い形で代用せず unknowns に記載すること。",
-    "- ボルト・蝶番・取手・弁の内部などの細かい部品は作らなくて構いません。作らなかった主なものは unknowns に書くこと。",
+    "- ボルト・ナット・蝶番・取手・銘板・弁の内部など、外形にほとんど影響しない細かい部品は作らなくて構いません。ただし、扉・点検口・ひさし・吊り金具・架台の部材・配管・接続口・付属の箱は「細かい部品」ではありません（下の【作る部品の範囲】のとおり作ること）。作らなかったものは、理由と一緒に unknowns に書くこと。",
+    "",
+    "【作る部品の範囲（外形モデル）】",
+    "- 目的は、据え付けや干渉の検討に使う「外形モデル」です。箱・カバー・ダクト・架台などは、板 1 枚ずつではなく、外形どおりの中身の詰まった立体として作ること。",
+    "- 正面図・側面図の形を押し出す長さ（extrudeMm）は、板の厚さではなく、その部品の奥行（幅）です。厚さが 10 mm に満たない部品は、扉・ふたのような、もともと薄い板の部品だけにすること。",
+    "- 図面の線・文字・引出線・寸法・表から、次の種類の部品を全部拾うこと（この図面に無い種類は書かない）: 本体の箱・槽／架台・ベース（長手の部材と、それをつなぐ短手の部材）／脚・柱／吊り金具／屋根・カバー・ひさし／ダクト・フード／ルーバー・ガラリ／扉・点検口・ふた／配管（横引き・立ち上がり・ドレン）／接続口・ノズル・フランジ／付属の箱。",
+    "- 扉・点検口・ふたなど、本体の面に重なる部品は、本体の面から外へ、厚さの分だけ出した薄い板として、1 枚ずつ作る（本体を 1 つの立体にしたからといって省かない）。厚さが図から読めなければ、仮の厚さにして isAssumed を true にする。",
+    "- 図に描かれていない側（裏面など）の部品は、ほかの図・注記・数の表記（「6 枚」「4 か所」など）から有ると読めるときは作る。読めないが有る可能性が高いときは、isAssumed を true にして作り、reason に根拠を書く。",
+    "- 位置や寸法の一部が図から読めない部品（1 つの図にしか描かれていない管など）は、省かずに、読めない値だけを仮に決めて isAssumed を true にして作り、reason に「どの値が仮か」を書くこと。名前や中身が分からない箱も、外形が読めれば外形だけ作る。",
+    "- 答える前に、上の種類ごとに「図面にある数」と「作った数」を数え、足りない種類があれば足すこと。その表を、JSON の前に短く書くこと。回答が長くなるときは reason を短くし、部品は減らさないこと。",
     "",
     "【形の作り方の方針】",
     "- 対象物を「奥行（または幅）が同じかたまり」に分けて考え、かたまりごとに 1 つの部品にする。直方体を積み上げるだけの回答にしないこと（図に斜めの辺や段が見えているのに BOX だけで組むのは誤り）。",
@@ -407,6 +420,7 @@ export function buildV8PromptPackage({
     "1. 縮尺 scale（図面上の長さ 1 が実寸で何 mm か）は、必ず「寸法値 ÷ 対象の輪郭（L# / S# / R#）の wRaw（および hRaw での確かめ）」の根拠を scaleBasis に明記すること（部分ピッチ寸法と誤認しないこと）。詳細図・拡大図など縮尺の違う図の L# / S# / R# / N# は、縮尺の根拠にも sourceId / nozzleId にも使わないこと。",
     "2. フランジの詳細寸法（OD・PCD・ボルト穴等）は絶対に暗記で書かないこと。flanges 配列に standard / rating / nominalSize / facing / hasBlindFlange と nozzleId (N#等) だけを指定すれば、ローカルツールが検証済み規格マスターから厳密生成します。フランジの無い図面では flanges を空の配列 [] にすること。",
     "2-1. standard / rating / nominalSize / facing は availableFlangeMasterKeys にある表記（例: \"JIS\" / \"10K\" / \"100A\" / \"FF\"、\"JPI\" / \"150#\" / \"4B\" / \"RF\"）に合わせること。図面の規格・呼び径が一覧に無い場合は、近い規格・近い呼び径に置き換えず、図面の記載どおりに書いて unknowns に「規格マスター未登録」と記載すること。",
+    "2-2. フランジの向きと位置: axisDir は、フランジの面が向く向き（省略時は +Z＝上向き）。zBaseMm は取付面（管の根元）の位置、projectionLengthMm は取付面からフランジの面までの長さです。横向き（axisDir が +X / -X / +Y / -Y）のフランジは、平面図では円に見えません。取付面の中心を xMm, yMm, zBaseMm（中心の高さ）に数値で書くこと。正面図・側面図の円 N# を nozzleId に書いてもよい（位置には xMm / yMm が使われ、N# は規格の寸法との見比べに使われます）。",
     "3. 図面に明記されていない数値（例：フランジ突出長・板厚・取付位置など）を便宜上設定する場合は、必ず該当パーツに \"isAssumed\": true を付け、assumptions 配列に「仮定モデルとして設定した理由」を明記すること。読み取れない寸法を、推測で確定値として書かないこと。",
     "4. 部品どうしの高さ関係（脚や架台の上に本体、本体の上に屋根やふた など）は、正面図・側面図・仕様表の寸法から zStartMm を積み上げて整合させること（例：脚の高さが 100 なら、脚を Z=0..100、本体を zStartMm=100 から）。",
     "5. 返答の最後に必ず ```json ... ``` コードブロックで schema:\"v8_recipe\" のJSONを1つだけ出力してください。",
@@ -603,6 +617,39 @@ function parseJapaneseFallback(rawText) {
 const AXIS_DIRS = ["+Z", "-Z", "+X", "-X", "+Y", "-Y"];
 /** 1 部品の寸法・位置として受け付ける上限 [mm]（1 km）。これを超える値・無限大は「読めない値」として扱う */
 export const V8_MAX_ABS_MM = 1000000;
+
+/**
+ * 【V8.16】薄い板のような部品が多い回答かどうかを数える（知らせるためだけ。3D の作成は止めない）。
+ *   正面図の形を「板の厚さ」だけ押し出した回答は、部品の数は多くても、立体としては中身が無い。
+ *   厚さ = BOX は幅・奥行・高さのいちばん小さい値、押し出しは押し出す長さ（平面図の形は高さ）、円筒は直径と長さの小さいほう。
+ *   前提: mm の値。輪郭そのものの大きさ（図の中での幅）は見ない。OFF の部品・寸法の無い部品は数えない。
+ */
+export function summarizeThinBodies(bodies, limitMm = V8_THIN_BODY_MM) {
+  const pos = (v) => (v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  let total = 0;
+  const thinNames = [];
+  for (const b of Array.isArray(bodies) ? bodies : []) {
+    if (!b || b.enabled === false) continue;
+    let t = null;
+    if (b.kind === "BOX") {
+      const d = [pos(b.widthMm), pos(b.depthMm), pos(b.heightMm)];
+      if (d.every((v) => v !== null)) t = Math.min(...d);
+    } else if (b.kind === "EXTRUDE_LOOP") {
+      t = b.workPlane === "XZ" || b.workPlane === "YZ" ? pos(b.extrudeMm) : pos(b.heightMm);
+    } else if (b.kind === "CYLINDER") {
+      const d = [pos(b.diameterMm), pos(b.heightMm)].filter((v) => v !== null);
+      if (pos(b.heightMm) !== null) t = Math.min(...d);
+    }
+    if (t === null) continue;
+    total++;
+    if (t < limitMm) thinNames.push(String(b.name || "(名前なし)"));
+  }
+  const thin = thinNames.length;
+  return {
+    total, thin, names: thinNames.slice(0, 3),
+    warn: thin >= V8_THIN_WARN_MIN_COUNT && total > 0 && thin / total >= V8_THIN_WARN_MIN_RATIO
+  };
+}
 
 function isBlank(v) {
   return v === null || v === undefined || (typeof v === "string" && v.trim() === "");
