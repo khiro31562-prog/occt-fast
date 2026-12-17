@@ -1498,6 +1498,10 @@
       } else if (cadBuildState.lastError) {
         nextActionBanner.textContent = "3D を作れませんでした。左下の説明を確認してください";
         pinnedGateNote.innerHTML = `<span class="badge-err">エラー</span> ${escapeHtml(cadBuildState.lastError)}`;
+      } else if (hasAnyPart && !hasScale) {
+        // 部品はある（手で足した・縮尺の無い回答を読み込んだ）のに、縮尺が決まっていない
+        nextActionBanner.textContent = "縮尺が決まっていません。「3. 内容を確認する」の「縮尺倍率 k」を入れてください";
+        pinnedGateNote.textContent = "縮尺倍率 k（実物の寸法 ÷ 図面データ上の長さ）を入れると 3D を作れます。";
       } else if (!hasAnyPart || !hasScale) {
         nextActionBanner.textContent = handoff.prompt || handoff.png
           ? "AI に貼り付けて、返ってきた回答を「コピー」してください"
