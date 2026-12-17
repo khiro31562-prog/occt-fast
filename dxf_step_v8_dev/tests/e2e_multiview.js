@@ -16,7 +16,7 @@
 //     N3 図面に無い辺のある P# は仮定モデル　N4 使えない形・書き方の誤りで止まる　N5 作業の保存と開き直し
 //     N6 受け取ったときに使えなかった P# が、あとで使えるようになっても止まる　N7 原点にした P# の注意
 //   O（V8.16）: 横向き（±X / ±Y）のフランジ・円筒の位置（N# は正面図・側面図の円なので、xMm / yMm を使う）、
-//     薄い板ばかりの回答の知らせ
+//     薄い板ばかりの回答の知らせ、横向きで X・Y の無い部品は仮定、向きを変えたときの扱い、V8.15 以前の作業ファイル
 const { chromium } = require('playwright');
 const { installUi, openCards } = require('./_ui_helper.js');
 const { multiViewBoxDxf, manyShapesDxf, crossViewDxf } = require('./_dxf_writer.js');
@@ -835,7 +835,9 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     ok('O3 X・Y の欄は空で出る', await page.locator('[data-f-x="0"]').inputValue() === '' && await page.locator('[data-f-y="0"]').inputValue() === '');
     await page.locator('[data-f-x="0"]').fill('500'); await page.locator('[data-f-x="0"]').dispatchEvent('change');
     ok('O3 X だけ入れた時点では、まだ N# の位置（両方そろうまで切り替えない）', await page.locator('#recipe-flanges-list [data-pos-via="SIDE_NO_XY"]').count() === 1);
-    await page.locator('[data-f-y="0"]').fill('abc').catch(() => {});
+    // 数値として読めない入力（「12e」）: ブラウザは空として返す。「空にした」と取り違えず、元の値（X 500）に戻して知らせる
+    await page.locator('[data-f-x="0"]').fill(''); await page.locator('[data-f-x="0"]').pressSequentially('12e'); await page.locator('[data-f-x="0"]').dispatchEvent('change');
+    ok('O3 【見直しの指摘】X の欄に「12e」（数値として読めない）を入れても、X を消さない（元の 500 に戻して知らせる）', await page.locator('[data-f-x="0"]').inputValue() === '500' && /取付面の中心 X は数値で入れてください/.test(await T.status()), (await page.locator('[data-f-x="0"]').inputValue()) + ' / ' + (await T.status()));
     await page.locator('[data-f-y="0"]').fill('300'); await page.locator('[data-f-y="0"]').dispatchEvent('change');
     n0 = (await page.evaluate(() => window.__done)).length;
     await page.click('#btnBuild3D');
@@ -866,18 +868,91 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     ok('O4 横向きの円筒の行にだけ、位置の出どころの札が出る', /位置 X 100 \/ Y 600/.test(bRows[1]) && !/位置 X/.test(bRows[2]), bRows[1].slice(0, 160));
     ok('O4 薄い板の知らせは出ない（立体の部品だけ）', await page.locator('#thin-warn').count() === 0);
 
-    // --- O5: 薄い板ばかりの回答 → 知らせる（3D は作る）。板を OFF にすると消える
-    const plate = (i, o) => Object.assign({ name: `板${i}`, kind: 'BOX', xMm: i * 60, yMm: 0, zStartMm: 0, widthMm: 50, depthMm: 3, heightMm: 400, isAssumed: false }, o);
+    // --- O5: 薄い板ばかりの回答 → 知らせる（3D は作る）。立体の部品が十分あれば出ない
+    const plates = [
+      { name: '板1', kind: 'BOX', xMm: 0, yMm: 0, zStartMm: 0, widthMm: 500, depthMm: 3, heightMm: 700, isAssumed: false },
+      { name: '板2', kind: 'BOX', xMm: 0, yMm: 0, zStartMm: 0, widthMm: 3, depthMm: 600, heightMm: 700, isAssumed: false },
+      { name: '板3', kind: 'EXTRUDE_LOOP', sourceId: 'L1', workPlane: 'XZ', xMm: 0, yMm: 597.7, zStartMm: 0, extrudeMm: 2.3, isAssumed: false }
+    ];
+    const smallBase = { name: '台', kind: 'BOX', xMm: 0, yMm: 0, zStartMm: -50, widthMm: 100, depthMm: 100, heightMm: 50, isAssumed: false };
     n0 = (await page.evaluate(() => window.__done)).length;
-    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY, plate(1), plate(2), { name: '板3', kind: 'EXTRUDE_LOOP', sourceId: 'L1', workPlane: 'XZ', xMm: 0, yMm: -2.3, zStartMm: 0, extrudeMm: 2.3, isAssumed: false }], flanges: [] }));
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [smallBase, ...plates], flanges: [] }));
     await waitNext(n0);
     const tw = (await page.locator('#thin-warn').innerText().catch(() => '')).replace(/\s+/g, ' ');
-    ok('O5 厚さ 10 mm 未満の部品が 3 個以上で 4 割以上のとき、「薄い板のような部品が多い回答です」と知らせる（数と名前つき）', /薄い板のような部品が多い回答です/.test(tw) && /ON の部品 4 個のうち 3 個が、厚さ 10 mm 未満/.test(tw) && /板1、板2、板3/.test(tw) && /3D の作成は止めません/.test(tw), tw.slice(0, 200));
+    ok('O5 薄い部品が 3 個以上で、立体の部品がほとんど無いとき、「薄い板のような部品が多い回答です」と知らせる（数・名前・板の面積・立体の体積つき）', /薄い板のような部品が多い回答です/.test(tw) && /ON の部品 4 個のうち 3 個が、厚さ 10 mm 未満/.test(tw) && /板1、板2、板3/.test(tw) && /いちばん大きい板は 約 0\.42 m²/.test(tw) && /立体の部品は、合わせて 約 0(\.001)? m³ しか/.test(tw) && /3D の作成は止めません/.test(tw), tw.slice(0, 260));
     ok('O5 知らせるだけで、3D はできている（部品 4 個）', (await last()).length === 4 && /3D ができました/.test(await T.status()), await T.status());
+    // 【見直しの指摘】寸法を画面で変えたら、すぐ数え直す（台の高さ 50 → 5000 で、立体が十分になる）
+    await page.locator('[data-b-h="0"]').fill('5000'); await page.locator('[data-b-h="0"]').dispatchEvent('change');
+    ok('O5 【見直しの指摘】台の高さを 5000 にすると、知らせがすぐ消える（数え直す）', await page.locator('#thin-warn').count() === 0);
+    await page.locator('[data-b-h="0"]').fill('50'); await page.locator('[data-b-h="0"]').dispatchEvent('change');
+    ok('O5 高さを 50 に戻すと、もう一度出る', await page.locator('#thin-warn').count() === 1);
     await page.locator('[data-b-chk="1"]').uncheck();
     ok('O5 板を 1 枚 OFF にすると（薄い部品 2 個）、知らせが消える', await page.locator('#thin-warn').count() === 0);
     await page.locator('[data-b-chk="1"]').check();
     ok('O5 ON に戻すと、もう一度出る', await page.locator('#thin-warn').count() === 1);
+    // 正しい回答（本体が立体で、扉が薄い板）では出ない
+    n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY, ...plates, Object.assign({}, plates[0], { name: '板4', yMm: -3 })], flanges: [] }));
+    await waitNext(n0);
+    ok('O5 【見直しの指摘】本体（立体）+ 薄い板 4 枚（扉のつもり）の回答では、知らせない（指示文どおりの正しい回答）', await page.locator('#thin-warn').count() === 0 && (await last()).length === 5);
+
+    // --- O6: 【見直しの指摘】横向きなのに xMm / yMm が無い部品は、AI が確定と答えても仮定モデルにする
+    n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY, { name: '横管', kind: 'CYLINDER', nozzleId: nz.id, zStartMm: 500, diameterMm: 40, heightMm: 80, axisDir: '-X', isAssumed: false }], flanges: [Object.assign({}, FL, { axisDir: '+X', isAssumed: false })] }));
+    await waitNext(n0);
+    rows = await flRows();
+    let bRows2 = await T.bodies();
+    const card3 = async () => (await page.locator('#card-step3').innerText()).replace(/\s+/g, ' ');
+    ok('O6 【安全】横向きで X・Y の無いフランジ・円筒は、AI が確定と答えても「仮定モデル」にし、仮定の一覧に理由を書く', /仮定モデル/.test(rows[0]) && /仮定モデル/.test(bRows2[1]) && /横向き: 位置を確かめてください/.test(bRows2[1]) && /横向きの部品のうち、X・Y の値が無く、円 N# の図面上の位置に置いているものがあります/.test(await card3()), rows[0].slice(0, 100) + ' | ' + bRows2[1].slice(0, 100));
+    // まとめて確定の窓に、置く位置とその出どころが出る
+    await page.evaluate(() => { window.__dlgAnswer = false; });
+    let u0 = S.ui.length;
+    await page.click('#btnBatchConfirmAssumed'); await page.waitForTimeout(500);
+    const dlgB = S.ui.slice(u0).join(' ').replace(/\s+/g, ' ');
+    ok('O6 【見直しの指摘】「仮定をまとめて確定」の窓に、円筒・フランジの置く位置と、その出どころ（横向きの注意つき）が出る', /向き -X \/ 置く位置 X 350・Y 150 mm（円 N1 の図面上の位置。横向きなので、位置が違う可能性があります）/.test(dlgB) && /向き \+X \/ 置く位置 X 350・Y 150 mm（円 N1 の図面上の位置。横向きなので/.test(dlgB), dlgB.slice(0, 400));
+    await page.evaluate(() => { window.__dlgAnswer = true; });
+
+    // --- O7: 【見直しの指摘】確定のフランジの向きを変えて、置く位置が動くときは、仮定に戻す
+    n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY], flanges: [Object.assign({}, FL, { axisDir: '+Z', zBaseMm: 700, xMm: 0, yMm: 300, isAssumed: false })] }));
+    await waitNext(n0);
+    rows = await flRows();
+    ok('（前提）上向きで確定のフランジ（回答に xMm 0 / yMm 300 もある）', /確定/.test(rows[0]) && !/仮定モデル/.test(rows[0]), rows[0].slice(0, 120));
+    await page.locator('[data-f-dir="0"]').selectOption('-Z');
+    ok('O7 向きを -Z にしても（置く位置は変わらない）、確定のまま', !/仮定モデル/.test((await flRows())[0]));
+    await page.locator('[data-f-dir="0"]').selectOption('-X');
+    rows = await flRows();
+    ok('O7 【安全】向きを -X にすると、置く位置が N# の位置から X 0 / Y 300 に変わるので、仮定に戻して知らせる', /仮定モデル/.test(rows[0]) && /位置 X 0 \/ Y 300/.test(rows[0]) && /置く位置が X 350 \/ Y 150 から X 0 \/ Y 300 に変わりました/.test(await T.status()) && /\[仮定に戻す\] No\.1 接続口: 向きを -X に変えたため/.test(await T.txt('cad-log')), rows[0].slice(0, 140) + ' / ' + (await T.status()));
+    await page.evaluate(() => { window.__dlgAnswer = false; });
+    u0 = S.ui.length;
+    await page.click('#btnBatchConfirmAssumed'); await page.waitForTimeout(500);
+    ok('O7 まとめて確定の窓に「置く位置 X 0・Y 300 mm（X・Y の値）」と出る', /向き -X \/ 置く位置 X 0・Y 300 mm（X・Y の値）/.test(S.ui.slice(u0).join(' ').replace(/\s+/g, ' ')), S.ui.slice(u0).join(' ').replace(/\s+/g, ' ').slice(0, 300));
+    await page.evaluate(() => { window.__dlgAnswer = true; });
+
+    // --- O8: 作業の保存 → 開き直し。V8.15 以前の作業ファイル（posRule なし）は、位置が変わる横向きの部品を仮定に戻す
+    await page.locator('[data-f-ass="0"]').click(); // 人が確かめて確定にする
+    ok('（前提）横向き（X・Y あり）のフランジを、人が確定にした', !/仮定モデル/.test((await flRows())[0]));
+    const [dlW] = await Promise.all([page.waitForEvent('download'), page.click('#btnSaveWork')]);
+    const wf = path.join(OUT, 'side_work.json'); await dlW.saveAs(wf);
+    const wj = JSON.parse(fs.readFileSync(wf, 'utf8'));
+    ok('O8 作業ファイルに、置く位置の決め方の版（posRule: 2）と、フランジの X・Y が入る', wj.posRule === 2 && wj.v8Recipe.flanges[0].xMm === 0 && wj.v8Recipe.flanges[0].yMm === 300 && wj.v8Recipe.flanges[0].axisDir === '-X', JSON.stringify([wj.posRule, wj.v8Recipe.flanges[0].xMm, wj.v8Recipe.flanges[0].yMm]));
+    await page.setInputFiles('#projectFileInput', wf); await page.waitForTimeout(1500);
+    await openCards(page);
+    rows = await flRows();
+    ok('O8 同じ版で保存した作業を開き直すと、確定のまま・同じ位置', !/仮定モデル/.test(rows[0]) && /位置 X 0 \/ Y 300/.test(rows[0]) && await page.locator('[data-f-x="0"]').inputValue() === '0', rows[0].slice(0, 140));
+    const wOld = JSON.parse(JSON.stringify(wj)); delete wOld.posRule;
+    const wfOld = path.join(OUT, 'side_work_old.json'); fs.writeFileSync(wfOld, JSON.stringify(wOld));
+    await page.setInputFiles('#projectFileInput', wfOld); await page.waitForTimeout(1500);
+    await openCards(page);
+    rows = await flRows();
+    ok('O8 【安全】【見直しの指摘】V8.15 以前の作業ファイル（posRule なし）では、確定にしてあっても仮定に戻し、仮定の一覧と記録に理由を書く', /仮定モデル/.test(rows[0]) && /V8\.15 以前に保存した作業です。横向きの部品のうち/.test(await card3()) && /V8\.15 以前の作業ファイルのため、横向きの部品 1 個の置く位置が変わりました/.test(await T.txt('cad-log')), rows[0].slice(0, 140));
+    // 上向きの部品だけの古い作業ファイルは、そのまま（位置は変わらないので、確定を外さない）
+    const wUp = JSON.parse(JSON.stringify(wOld)); wUp.v8Recipe.flanges[0].axisDir = '+Z'; wUp.v8Recipe.flanges[0].isAssumed = false; wUp.v8Recipe.flanges[0].confirmedByUser = true;
+    const wfUp = path.join(OUT, 'side_work_old_up.json'); fs.writeFileSync(wfUp, JSON.stringify(wUp));
+    await page.setInputFiles('#projectFileInput', wfUp); await page.waitForTimeout(1500);
+    await openCards(page);
+    rows = await flRows();
+    ok('O8 上向きの部品だけの古い作業ファイルは、確定のまま（位置の決め方は変わっていない）', !/仮定モデル/.test(rows[0]) && !/V8\.15 以前に保存した作業です/.test(await card3()), rows[0].slice(0, 140));
     ok('O ページのエラー 0 件・外部への通信 0 件', S.errors.length === 0 && S.ext.length === 0, S.errors.concat(S.ext).join(' | '));
     await T.ctx.close();
   });

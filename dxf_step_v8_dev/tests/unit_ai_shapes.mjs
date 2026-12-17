@@ -311,38 +311,74 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
   const normal = BR.buildV8PromptPackage({ v6Struct: empty, visibleTexts: [], flangeMaster: [] }).promptText;
   const attach = BR.buildV8PromptPackage({ v6Struct: empty, visibleTexts: [], flangeMaster: [], attachMode: true, visibleEntities: [line(0, 0, 1, 0)], dataFileName: "d.txt" }).promptText;
   for (const [lbl, pr] of [["ふつうの指示文", normal], ["添付用の指示文", attach]]) {
-    ok(`${lbl}: 外形モデルとして立体で作る・押し出す長さは奥行・薄い部品は扉やふただけ`, /【作る部品の範囲（外形モデル）】/.test(pr) && /板 1 枚ずつではなく、外形どおりの中身の詰まった立体として作ること/.test(pr) && /押し出す長さ（extrudeMm）は、板の厚さではなく、その部品の奥行（幅）です/.test(pr) && /厚さが 10 mm に満たない部品は、扉・ふたのような、もともと薄い板の部品だけ/.test(pr));
-    ok(`${lbl}: 拾う部品の種類を並べ、種類ごとに数えてから答えさせる（部品は減らさない）`, /架台・ベース（長手の部材と、それをつなぐ短手の部材）／脚・柱／吊り金具／屋根・カバー・ひさし／ダクト・フード／ルーバー・ガラリ／扉・点検口・ふた／配管（横引き・立ち上がり・ドレン）／接続口・ノズル・フランジ／付属の箱/.test(pr) && /種類ごとに「図面にある数」と「作った数」を数え/.test(pr) && /reason を短くし、部品は減らさないこと/.test(pr));
-    ok(`${lbl}: 扉などは省かない。「細かい部品は作らなくてよい」は、外形に影響しないものだけ`, /扉・点検口・ひさし・吊り金具・架台の部材・配管・接続口・付属の箱は「細かい部品」ではありません/.test(pr) && /本体を 1 つの立体にしたからといって省かない/.test(pr) && !/ボルト・蝶番・取手・弁の内部などの細かい部品は作らなくて構いません/.test(pr));
-    ok(`${lbl}: 【安全】図に無い側の部品・読めない値で作る部品は、isAssumed を true にして根拠を書かせる`, /読めないが有る可能性が高いときは、isAssumed を true にして作り、reason に根拠を書く/.test(pr) && /読めない値だけを仮に決めて isAssumed を true にして作り、reason に「どの値が仮か」を書く/.test(pr) && /厚さが図から読めなければ、仮の厚さにして isAssumed を true にする/.test(pr));
-    ok(`${lbl}: 横向きの円筒・フランジは、xMm / yMm と中心の高さを数値で書かせる（N# は位置に使わない）`, /横向き（axisDir が \+X \/ -X \/ \+Y \/ -Y）の円筒は、平面図では円に見えません。始まりの面の中心を xMm, yMm, zStartMm（中心の高さ）に数値で書くこと/.test(pr) && /2-2\. フランジの向きと位置/.test(pr) && /取付面の中心を xMm, yMm, zBaseMm（中心の高さ）に数値で書くこと/.test(pr) && /位置には xMm \/ yMm が使われ、N# は規格の寸法との見比べに使われます/.test(pr));
-    ok(`${lbl}: 【安全】これまでの決まり（フランジは暗記で書かない・近い形で代用しない・仮定は isAssumed）は残っている`, /フランジの詳細寸法（OD・PCD・ボルト穴等）は絶対に暗記で書かないこと/.test(pr) && /近い形で代用せず unknowns に記載すること/.test(pr) && /"isAssumed": true を付け/.test(pr) && /近い規格・近い呼び径に置き換えず/.test(pr));
+    ok(`${lbl}: 外形モデルとして立体で作る・押し出す長さは板の厚さではない・薄い部品は実物が板のものだけ`, /【作る部品の範囲（外形モデル）】/.test(pr) && /箱・カバー・ダクトは、板 1 枚ずつではなく、外形どおりの中身の詰まった立体として作ること/.test(pr) && /extrudeMm は、板の厚さではなく、押し出す向きの長さです/.test(pr) && /厚さが 10 mm に満たない部品は、扉・ふた・ひさし・吊り金具・補強の板のような、実物が 1 枚の板の部品だけ/.test(pr));
+    ok(`${lbl}: 架台は部材 1 本ずつ。同じ形は数の分だけ。断面に見える部材は別の図の長さで押し出す`, /架台・ベースは、全体を 1 つのかたまりにせず、部材 1 本ずつを作ること/.test(pr) && /同じ輪郭の番号を、置く位置を変えて何回使ってもよい/.test(pr) && /その断面を、別の図で読んだ長さだけ押し出す/.test(pr));
+    ok(`${lbl}: 拾う部品の種類を並べ、種類ごとに数えてから答えさせる（部品は減らさない。足りないものは unknowns にも）`, /架台・ベース（長手の部材と、それをつなぐ短手の部材）／脚・柱／吊り金具／屋根・カバー・ひさし／ダクト・フード／ルーバー・ガラリ／扉・点検口・ふた／配管（横引き・立ち上がり・ドレン）／接続口・ノズル・フランジ／付属の箱/.test(pr) && /種類ごとに「図面にある数」と「作った数」を数え/.test(pr) && /reason を短くし、部品は減らさないこと/.test(pr) && /足りないままのものは unknowns にも書く（ツールは JSON しか読みません）/.test(pr));
+    ok(`${lbl}: 扉などは省かず、BOX で本体の面の外側に 1 枚ずつ（置き方の式つき）。「細かい部品」は外形に影響しないものだけ`, /下の【作る部品の範囲】にある種類は省かないこと/.test(pr) && /BOX で、本体の面の外側に 1 枚ずつ作る（本体を 1 つの立体にしたからといって省かない）/.test(pr) && /正面の扉は yMm = 本体の手前の面の Y − 厚さ、depthMm = 厚さ/.test(pr) && /裏面の扉は yMm = 本体の奥の面の Y/.test(pr) && /本体を縮めずに、assumptions にそのことを書く/.test(pr) && !/ボルト・蝶番・取手・弁の内部などの細かい部品は作らなくて構いません/.test(pr));
+    ok(`${lbl}: 【安全】図面に根拠の無い部品は作らせない。根拠のある裏面の部品・一部が読めない部品は、isAssumed を true にして根拠を書かせる`, /有ると読めるときだけ作る（isAssumed を true にして、reason に根拠を書く）/.test(pr) && /図面のどこにも根拠が無い部品は、作らないこと（「この種の機器には普通ある」は根拠にならない）/.test(pr) && /読めない値だけを仮に決めて isAssumed を true にして作り、reason に「どの値が仮か」を書く/.test(pr) && /厚さが図から読めなければ、仮の厚さにして isAssumed を true にする/.test(pr) && !/読めないが有る可能性が高いとき/.test(pr));
+    ok(`${lbl}: 【安全】フランジの規格・呼び圧力・呼び径は、仮に決めさせない（読めない口は flanges に入れない）`, /フランジの規格・呼び圧力・呼び径は、仮に決めないこと。図から読めない口は flanges に入れず、管の部分だけを CYLINDER で作り、unknowns に「フランジの規格が読めない」と書く/.test(pr) && /規格については standard \/ rating \/ nominalSize \/ facing \/ hasBlindFlange だけを書くこと（寸法は書かない）/.test(pr));
+    ok(`${lbl}: 横向きの円筒・フランジは、xMm / yMm と中心の高さを数値で書かせる（N# は位置に使わない）。zBaseMm の意味を向きごとに書く`, /横向き（axisDir が \+X \/ -X \/ \+Y \/ -Y）の円筒は、平面図では円に見えません。始まりの面の中心を xMm, yMm, zStartMm（中心の高さ）に数値で書くこと/.test(pr) && /D\. フランジ（flanges 配列）の向きと位置/.test(pr) && /上向き・下向き（\+Z \/ -Z）: 位置は nozzleId の円 N#（平面図上の円）から決まる。zBaseMm は取付面の高さ/.test(pr) && /取付面の中心を xMm, yMm, zBaseMm の 3 つで必ず書くこと（zBaseMm は中心の高さ。取付面の位置は、±X なら xMm、±Y なら yMm）/.test(pr) && /位置には xMm \/ yMm が使われ、N# は規格の寸法との見比べに使われます/.test(pr) && !/2-2\./.test(pr));
+    ok(`${lbl}: 曲がった管は、まっすぐな部分だけ作らせる（近い形で代用させない）。mirror は形を裏返すだけ、と書く`, /曲がりのある管は、まっすぐな部分だけを CYLINDER で作り、曲がりの部分は作らずに unknowns に書く/.test(pr) && /mirror は、輪郭の形を、囲む四角の中で左右に裏返すだけです/.test(pr));
+    ok(`${lbl}: 【安全】これまでの決まり（フランジは暗記で書かない・近い形で代用しない・仮定は isAssumed・近い規格に置き換えない）は残っている`, /フランジの詳細寸法（OD・PCD・ボルト穴等）は絶対に暗記で書かないこと/.test(pr) && /近い形で代用せず unknowns に記載すること/.test(pr) && /"isAssumed": true を付け/.test(pr) && /近い規格・近い呼び径に置き換えず/.test(pr));
+    ok(`${lbl}: 指示文そのものは、回答として読み込まない（例の値を部品として読まない）`, BR.looksLikeV8Prompt(pr) && BR.parseV8RecipeText(pr).ok === false);
   }
-  ok("指示文の長さ: 増えた分は 2,500 字以内（ふつうの指示文で 9,000 字未満）", normal.length < 9000 && attach.length < 12000, [normal.length, attach.length]);
+  ok("添付用の指示文の進め方に、種類ごとに数える手順（7）がある", /7\. 下の【作る部品の範囲】の種類ごとに、図面にある数と作った数を数え、足りない種類を足す/.test(attach) && !/7\. 下の【作る部品の範囲】/.test(normal));
+  ok("指示文の長さ: ふつうの指示文で 10,000 字未満・添付用で 12,000 字未満（図面のデータを除く）", normal.length < 10000 && attach.length < 12000, [normal.length, attach.length]);
+  // 回答の前に、数の表（文章）があっても、JSON を読める
+  {
+    const ans = "| 種類 | 図面 | 作った数 |\n|---|---|---|\n| 扉 | 6 | 6 |\n本体 {箱} は 1 個。`BOX` で作成。\n\n```json\n" + JSON.stringify({ schema: "v8_recipe", unit: "mm", scale: 1, scaleBasis: "寸法 500 ÷ L1.wRaw 500 = 1.0", originLoopId: "L1", bodies: [{ name: "本体", kind: "BOX", xMm: 0, yMm: 0, zStartMm: 0, widthMm: 5, depthMm: 5, heightMm: 5, isAssumed: false }], flanges: [] }) + "\n```";
+    const r = BR.parseV8RecipeText(ans);
+    ok("回答の JSON の前に、数の表や { } ・` を含む文章があっても、レシピを読める", r.ok && r.recipe.bodies.length === 1 && r.recipe.bodies[0].kind === "BOX", r.ok ? "" : r.error);
+  }
 
   const T = BR.summarizeThinBodies;
   const box = (w, d, h, o = {}) => ({ kind: "BOX", name: `B${w}x${d}x${h}`, widthMm: w, depthMm: d, heightMm: h, enabled: true, ...o });
-  const ex = (plane, len, o = {}) => ({ kind: "EXTRUDE_LOOP", name: `E${plane}${len}`, workPlane: plane, ...(plane === "XY" ? { heightMm: len } : { extrudeMm: len }), enabled: true, ...o });
-  let r = T([box(500, 600, 700), box(50, 3, 400), box(50, 400, 2.3), ex("XZ", 3)]);
-  ok("薄い部品を数える: BOX はいちばん小さい寸法、押し出しは押し出す長さ。4 個中 3 個 → 知らせる", r.total === 4 && r.thin === 3 && r.warn === true && r.names.length === 3, r);
+  const ex = (plane, len, area, o = {}) => ({ kind: "EXTRUDE_LOOP", name: `E${plane}${len}`, workPlane: plane, ...(plane === "XY" ? { heightMm: len } : { extrudeMm: len }), faceAreaMm2: area, enabled: true, ...o });
+  // 板ばかりの回答（正面の形を板の厚さだけ押し出したもの）: 大きい板 4.9 m × 2.3 m ほか。立体は細い管 1 本だけ
+  const plates = [ex("XZ", 2.3, 4900 * 2300), ex("XZ", 2.3, 1400 * 1200), ex("XZ", 3.2, 1200 * 900), box(800, 2.3, 2000), { kind: "CYLINDER", name: "管", diameterMm: 60, heightMm: 500, enabled: true }];
+  let r = T(plates);
+  ok("板ばかりの回答（大きい板 4 枚 + 細い管 1 本）→ 知らせる。数・名前 3 つ・いちばん大きい板の面積・立体の体積を返す", r.total === 5 && r.thin === 4 && r.warn === true && r.names.length === 3 && near(r.maxFaceMm2, 4900 * 2300, 1) && near(r.solidVolMm3, Math.PI * 900 * 500, 1) && r.solidUnknown === 0, r);
+  // 正しい回答（本体が立体、扉が薄い板）: 指示文が求めている形。知らせてはいけない
+  r = T([box(4900, 2000, 2320), ...Array.from({ length: 6 }, () => box(800, 2.3, 2000)), box(100, 9, 150), box(100, 9, 150)]);
+  ok("【見直しの指摘】本体 1 個（立体）+ 扉 6 枚 + 吊り金具 2 枚 → 薄い部品が 8/9 でも、知らせない（指示文どおりの正しい回答）", r.total === 9 && r.thin === 8 && r.warn === false, r);
   r = T([box(500, 600, 700), box(50, 3, 400), box(50, 400, 2.3)]);
-  ok("薄い部品が 2 個だけなら知らせない（扉 2 枚の箱など）", r.thin === 2 && r.warn === false, r);
-  r = T([...Array.from({ length: 8 }, () => box(500, 600, 700)), box(50, 3, 400), box(50, 3, 400), ex("YZ", 9.9)]);
-  ok("薄い部品が 3 個でも、全体の 4 割に満たなければ知らせない（立体 8 個 + 扉 3 枚）", r.total === 11 && r.thin === 3 && r.warn === false, r);
-  r = T([box(500, 600, 700), ex("XY", 5), ex("XY", 5), ex("XZ", 5, { heightMm: 900 }), ex("YZ", 5)]);
-  ok("平面図の形は高さ、正面図・側面図の形は押し出す長さで見る（XZ の heightMm は見ない）", r.thin === 4 && r.warn === true, r);
-  r = T([box(500, 600, 10), ex("XZ", 10), ex("YZ", 10.0), box(10, 10, 10)]);
+  ok("薄い部品が 2 個だけなら知らせない", r.thin === 2 && r.warn === false, r);
+  // 境目: 立体の体積が、0.1 ×（いちばん大きい板の面積）^1.5 より小さいときだけ
+  const A = 1000 * 1000, need = 0.1 * Math.pow(A, 1.5); // = 1e8 mm³
+  r = T([box(1000, 3, 1000), box(1000, 3, 1000), box(1000, 3, 1000), box(1000, 1000, 99)]);
+  ok("境目: いちばん大きい板 1 m² に対し、立体が 0.099 m³（目安 0.1 m³ 未満）→ 知らせる", r.warn === true && near(need, 1e8, 1), r);
+  r = T([box(1000, 3, 1000), box(1000, 3, 1000), box(1000, 3, 1000), box(1000, 1000, 100)]);
+  ok("境目: 立体がちょうど 0.1 m³ → 知らせない", r.warn === false, r);
+  r = T([box(500, 600, 10), ex("XZ", 10, 1e6), ex("YZ", 10.0, 1e6), box(10, 10, 10)]);
   ok("ちょうど 10 mm は、薄い部品に数えない（10 mm 未満だけ）", r.thin === 0 && r.warn === false, r);
-  r = T([box(50, 3, 400, { enabled: false }), box(50, 3, 400, { enabled: false }), box(50, 3, 400, { enabled: false }), box(500, 600, 700)]);
+  r = T([ex("XY", 5, 1e6), ex("XY", 5, 1e6), ex("XZ", 5, 1e6, { heightMm: 900 }), ex("YZ", 5, 1e6)]);
+  ok("平面図の形は高さ、正面図・側面図の形は押し出す長さで見る（XZ の heightMm は見ない）", r.thin === 4 && r.warn === true, r);
+  r = T([box(1000, 3, 1000, { enabled: false }), box(1000, 3, 1000, { enabled: false }), box(1000, 3, 1000, { enabled: false }), box(50, 60, 70)]);
   ok("OFF の部品は数えない", r.total === 1 && r.thin === 0 && r.warn === false, r);
-  r = T([{ kind: "BOX", name: "寸法なし", enabled: true }, ex("XZ", null), { kind: "CYLINDER", name: "c", diameterMm: 5, heightMm: null, enabled: true }, { kind: "UNSUPPORTED", name: "u", enabled: true }, null, box(1, 1, 1), box(1, 1, 1), box(1, 1, 1)]);
+  r = T([{ kind: "BOX", name: "寸法なし", enabled: true }, ex("XZ", null, 1e6), { kind: "CYLINDER", name: "c", diameterMm: 5, heightMm: null, enabled: true }, { kind: "UNSUPPORTED", name: "u", enabled: true }, null, 7, "x", box(100, 1, 100), box(100, 1, 100), box(100, 1, 100)]);
   ok("寸法の無い部品・作れない部品・壊れた行は数えない（落ちない）", r.total === 3 && r.thin === 3 && r.warn === true, r);
-  r = T([{ kind: "CYLINDER", name: "細い管", diameterMm: 6, heightMm: 500, enabled: true }, { kind: "CYLINDER", name: "円板", diameterMm: 300, heightMm: 4, enabled: true }, { kind: "CYLINDER", name: "N# の径", nozzleId: "N1", heightMm: 3, enabled: true }, { kind: "CYLINDER", name: "太い管", diameterMm: 200, heightMm: 500, enabled: true }]);
-  ok("円筒は、直径と長さの小さいほう（直径が無いときは長さ）", r.total === 4 && r.thin === 3 && r.warn === true, r);
-  r = T([box("50", "3", "400"), box(50, 3, 400), box(50, 3, 400), box(NaN, 3, 400), box(-5, 3, 400), box(Infinity, 3, 400)]);
-  ok("数値の文字列は数値として読む。数値でない・0 以下・無限大の寸法がある部品は数えない", r.total === 3 && r.thin === 3, r);
+  // 判断できないときは、知らせない
+  r = T([ex("XZ", 3, 1e6), ex("XZ", 3, 1e6), ex("XZ", 3, 1e6), ex("XZ", 500, null)]);
+  ok("立体の部品の体積が分からない（輪郭の面積が渡されていない）ときは、知らせない", r.thin === 3 && r.solidUnknown === 1 && r.warn === false, r);
+  r = T([ex("XZ", 3, null), ex("XZ", 3, null), ex("XZ", 3, null)]);
+  ok("板の面積がどれも分からないときは、知らせない（縮尺が未設定のとき）", r.thin === 3 && r.maxFaceMm2 === 0 && r.warn === false, r);
+  r = T([{ kind: "CYLINDER", name: "細い棒", diameterMm: 6, heightMm: 500, enabled: true }, { kind: "CYLINDER", name: "円板", diameterMm: 300, heightMm: 4, enabled: true }, { kind: "CYLINDER", name: "径なし", nozzleId: "N1", heightMm: 3, enabled: true }, { kind: "CYLINDER", name: "太い管", diameterMm: 200, heightMm: 500, enabled: true }]);
+  ok("円筒は、直径と長さの小さいほうを厚さにする。太い管（立体）があれば知らせない", r.total === 4 && r.thin === 3 && near(r.maxFaceMm2, Math.PI * 300 * 300 / 4, 1) && r.warn === false, r);
+  r = T([box("1000", "3", "1000"), box(1000, 3, 1000), box(1000, 3, 1000), box(NaN, 3, 400), box(-5, 3, 400), box(Infinity, 3, 400)]);
+  ok("数値の文字列は数値として読む。数値でない・0 以下・無限大の寸法がある部品は数えない", r.total === 3 && r.thin === 3 && r.warn === true, r);
   ok("部品が無い・配列でないときも落ちない", T([]).warn === false && T(null).total === 0 && T(undefined).thin === 0 && T("x").total === 0);
   ok("名前は 3 個まで返す（画面に並べる分）。名前の無い部品は「(名前なし)」", T([box(1, 1, 1), box(1, 1, 1), box(1, 1, 1), box(1, 1, 1), box(1, 1, 1)]).names.length === 3 && T([{ kind: "BOX", widthMm: 1, depthMm: 1, heightMm: 1 }]).names[0] === "(名前なし)");
+
+  // 【見直しの指摘】平面図の輪郭は置く位置を変えられない: 同じ輪郭を、重なる高さで 2 回以上使う回答を知らせる
+  const rec = (bodies) => BR.parseV8RecipeText("```json\n" + JSON.stringify({ schema: "v8_recipe", unit: "mm", scale: 1, scaleBasis: "寸法 500 ÷ L1.wRaw 500 = 1.0", originLoopId: "L1", bodies, flanges: [] }) + "\n```");
+  const lp = (name, o = {}) => ({ name, kind: "EXTRUDE_LOOP", sourceId: "L1", zStartMm: 0, heightMm: 100, isAssumed: false, ...o });
+  let q = rec([lp("脚1", { xMm: 1000, yMm: 0 }), lp("脚2", { xMm: 2000, yMm: 0 }), lp("脚3", { xMm: 3000, yMm: 0 })]);
+  ok("平面図の同じ輪郭を、同じ高さで 3 回（xMm だけ変えて）使う回答 → 「同じ場所に重なります」と知らせる（2 件）", q.ok && q.recipe.unknowns.filter((u) => /同じ輪郭 L1 を、重なる高さの範囲で使っています/.test(u)).length === 2 && /「脚1」と「脚2」/.test(q.recipe.unknowns.join(" ")), q.ok ? q.recipe.unknowns : q.error);
+  q = rec([lp("下段"), lp("上段", { zStartMm: 100, heightMm: 50 })]);
+  ok("同じ輪郭でも、高さの範囲が重ならない（積み重ね）なら知らせない", q.ok && !q.recipe.unknowns.some((u) => /同じ輪郭/.test(u)), q.ok ? q.recipe.unknowns : q.error);
+  q = rec([lp("正面1", { workPlane: "XZ", xMm: 0, yMm: 0, extrudeMm: 50 }), lp("正面2", { workPlane: "XZ", xMm: 500, yMm: 0, extrudeMm: 50 })]);
+  ok("正面図・側面図の形（XZ / YZ）は、置く位置を変えられるので知らせない", q.ok && !q.recipe.unknowns.some((u) => /同じ輪郭/.test(u)), q.ok ? q.recipe.unknowns : q.error);
+  ok("指示文: 同じ輪郭の使い回しは XZ / YZ だけ。平面図の形は位置を変えられない、と書く", /正面図・側面図の形（workPlane が XZ \/ YZ）は、同じ輪郭の番号を、置く位置を変えて何回使ってもよい。平面図の形（XY）は置く位置を変えられないので/.test(normal) && /無ければ外形の四角で作り、isAssumed を true にして reason に「断面は外形の四角」と書く/.test(normal));
 }
 
 console.log(ng === 0 ? "ALL OK" : `NG ${ng}`);

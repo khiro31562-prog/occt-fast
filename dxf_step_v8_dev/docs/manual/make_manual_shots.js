@@ -364,6 +364,22 @@ const VERSION = (fs.readFileSync(path.join(APP, 'dxf_worker.js'), 'utf8').match(
     await shot('29_ai_shapes_2d');
     await page.locator('#chkShowRegions').check().catch(() => {});
     await page.click('#btnLayoutSplit'); await page.waitForTimeout(300);
+
+    // ---- 30. 薄い板ばかりの回答の知らせ（V8.16）
+    const recipeThin = Object.assign({}, recipeP, {
+      bodies: [
+        { name: '本体の正面の板', kind: 'EXTRUDE_LOOP', sourceId: 'P1', workPlane: 'XZ', xMm: 100, yMm: 0, zStartMm: 100, extrudeMm: 3, color: '#cbd5e1', isAssumed: false, reason: '正面図の本体の形を、板の厚さ 3 だけ押し出し' },
+        { name: 'ダクトの正面の板', kind: 'EXTRUDE_LOOP', sourceId: 'P2', workPlane: 'XZ', xMm: 1700, yMm: 200, zStartMm: 300, extrudeMm: 3, color: '#94a3b8', isAssumed: false, reason: '正面図のダクトの形を、板の厚さ 3 だけ押し出し' },
+        { name: '側面の板', kind: 'BOX', xMm: 100, yMm: 0, zStartMm: 100, widthMm: 3, depthMm: 800, heightMm: 1000, color: '#cbd5e1', isAssumed: false, reason: '側面の板 t3' },
+        { name: '脚', kind: 'BOX', xMm: 0, yMm: 0, zStartMm: 0, widthMm: 100, depthMm: 800, heightMm: 100, color: '#a8a29e', isAssumed: false, reason: '脚 100×800×100' }
+      ]
+    });
+    await paste('```json\n' + JSON.stringify(recipeThin, null, 2) + '\n```');
+    await waitBuilt();
+    await openCard('card-step3');
+    await page.locator('#recipe-thin-box').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await shot('30_thin_warn', '#recipe-thin-box', 10);
   }
 
   // ---- 21. index.html を直接開いたときの案内（黒い窓を通さない file:// で開く）

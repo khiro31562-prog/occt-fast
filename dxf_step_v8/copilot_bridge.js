@@ -55,7 +55,7 @@ export const V8_MAX_AI_SHAPE_POINTS = 600; // P# 1 つの頂点の数の上限�
 export const V8_ATTACH_MAX_PRIMS = 60000; // 添付用の図面データに入れる線・円弧・円の数の上限
 export const V8_THIN_BODY_MM = 10;        // これより薄い部品を「薄い板のような部品」と数える（知らせるだけ。止めない）
 export const V8_THIN_WARN_MIN_COUNT = 3;  // 薄い部品がこの数以上で、
-export const V8_THIN_WARN_MIN_RATIO = 0.4; // かつ ON の部品のこの割合以上のとき、知らせる
+export const V8_THIN_WARN_VOL_FACTOR = 0.1; // かつ 立体の部品の体積の合計 < この値 ×（いちばん大きい板の面積）^1.5 のとき、知らせる
 export const V8_MAX_TEXT_CHARS = 200; // 図面の文字 1 件を指示文に入れるときの上限（超えた分は切り詰めて知らせる）
 
 export const LOOP_PALETTE = [
@@ -362,6 +362,7 @@ export function buildV8PromptPackage({
       "4. 部品ごとに、その形が見えている図を選ぶ。ツールの番号（L# / S# / R#）がその部品の形に合っていれば、それを使う。合う番号が無い・複数の部品がつながって 1 つの番号になっている・余分な所を含む、というときは、自分で頂点を決めて shapes に P# として書く（下の A-2）。",
       "5. 押し出す方向の位置と長さは、別の図の同じ部品の寸法（寸法文字、または 図面上の長さ × scale）から決める。",
       "6. 答える前に、全部品の X / Y / Z の範囲をプログラムで計算し、図面の全体寸法（全長・全幅・全高）と合うことを確かめる。合わないときは直す。直せなかった所は unknowns に書く。",
+      "7. 下の【作る部品の範囲】の種類ごとに、図面にある数と作った数を数え、足りない種類を足す。",
       ""
     ] : []),
     ...(A ? [] : ["添付の「ID番号付き2D図面画像（PNG）」と下記の「DXF抽出サマリJSON」を照合し、図面に描かれた対象物の全体（本体・脚や架台・付属の箱や筒・フランジなど）を1回で3D構築するための「V8 3DレシピJSON」を出力してください。"]),
@@ -375,12 +376,12 @@ export function buildV8PromptPackage({
     "- 座標系は mm です。X = 平面図・正面図の左右、Y = 奥行（平面図の上下。正面図で見えている面が Y の小さい側）、Z = 高さ（床面または最下面を Z=0）。",
     "- originLoopId には「平面図で基準にする外形の輪郭」を指定します。その輪郭の左下 (minX, minY) が (X=0, Y=0) です。平面図が無い図面では、基準にした図（正面図など）の外形の輪郭（S# でもよい）を指定してください。",
     "",
-    "【部品の作り方（kind は 3 種類だけ）】",
+    "【部品の作り方（kind は 3 種類だけ。フランジは D）】",
     "A. EXTRUDE_LOOP … 輪郭を押し出す。sourceId に L# / S# / R# のどれかを指定する。",
     "   - workPlane を省略または \"XY\": 平面図の輪郭を上（+Z）へ押し出す。zStartMm（下面の高さ）と heightMm（押し出す高さ）を指定。位置は originLoopId との位置関係から自動で決まるので、originLoopId と同じ図（同じ平面図）の輪郭だけに使うこと。",
     "   - workPlane \"XZ\": 正面図の輪郭を奥（+Y）へ押し出す。図の左右→X、図の上下→Z。輪郭を囲む四角の左下を (xMm, zStartMm) に置き、yMm から奥へ extrudeMm だけ押し出す。",
     "   - workPlane \"YZ\": 側面図の輪郭を右（+X）へ押し出す。図の左右→Y、図の上下→Z。輪郭を囲む四角の左下を (yMm, zStartMm) に置き、xMm から右へ extrudeMm だけ押し出す。",
-    "   - XZ / YZ で、図の左右が上の向きと逆になる図（左側面図・背面図など）の輪郭には \"mirror\": true を付ける。",
+    "   - XZ / YZ で、図の左右が上の向きと逆になる図（左側面図・背面図など）の輪郭には \"mirror\": true を付ける。mirror は、輪郭の形を、囲む四角の中で左右に裏返すだけです。置く位置（囲む四角の左下）は、裏返したあとの位置を自分で計算して書くこと。",
     "   - 斜めの面・段・切り欠き・曲がりのある形は、その形が見えている図の輪郭（正面図なら XZ、側面図なら YZ、平面図なら XY）を押し出して作ること。直方体（BOX）に置き換えないこと。",
     ...(A ? [
       "A-2. 自分で形を決める（shapes の P#）… 合う番号（L# / S# / R#）が無いときは、輪郭の頂点を自分で決めて、レシピの shapes に書く。",
@@ -394,17 +395,23 @@ export function buildV8PromptPackage({
     "B. BOX … 直方体。左手前下の角 (xMm, yMm, zStartMm) と、widthMm（X方向）・depthMm（Y方向）・heightMm（Z方向）を寸法値で指定する。どの図で見ても四角い部品と、使える輪郭 (L# / S# / R#) が無い部分だけに使う。",
     "C. CYLINDER … 円筒。nozzleId に平面図上の円 N# を指定する（位置は自動）か、xMm, yMm を指定する。zStartMm、diameterMm、heightMm（長さ）、axisDir（+Z / -Z / +X / -X / +Y / -Y。省略時は +Z＝上向き）、中空なら wallThicknessMm。",
     "   - 横向き（axisDir が +X / -X / +Y / -Y）の円筒は、平面図では円に見えません。始まりの面の中心を xMm, yMm, zStartMm（中心の高さ）に数値で書くこと。そこから axisDir の向きへ heightMm だけ伸びます。正面図・側面図の円 N# を nozzleId に書いてもよいが、位置には xMm / yMm が使われます。",
+    "   - 曲がりのある管は、まっすぐな部分だけを CYLINDER で作り、曲がりの部分は作らずに unknowns に書く。",
+    "D. フランジ（flanges 配列）の向きと位置 … axisDir は、フランジの面が向く向き（省略時は +Z＝上向き）。projectionLengthMm は、取付面（管の根元）からフランジの面までの長さ。",
+    "   - 上向き・下向き（+Z / -Z）: 位置は nozzleId の円 N#（平面図上の円）から決まる。zBaseMm は取付面の高さ。",
+    "   - 横向き（+X / -X / +Y / -Y）: 平面図では円に見えないので、取付面の中心を xMm, yMm, zBaseMm の 3 つで必ず書くこと（zBaseMm は中心の高さ。取付面の位置は、±X なら xMm、±Y なら yMm）。例: 右の面 X=3360 から右へ出る口 → \"axisDir\": \"+X\", \"xMm\": 3360, \"yMm\": 700, \"zBaseMm\": 600。正面図・側面図の円 N# を nozzleId に書いてもよい（位置には xMm / yMm が使われ、N# は規格の寸法との見比べに使われます）。",
     "- これ以外の形（鏡板・円錐・球・2 方向に傾いた面・ねじれた面・くり抜きなど、1 方向の押し出しで作れない形）はこのツールでは作れません。近い形で代用せず unknowns に記載すること。",
-    "- ボルト・ナット・蝶番・取手・銘板・弁の内部など、外形にほとんど影響しない細かい部品は作らなくて構いません。ただし、扉・点検口・ひさし・吊り金具・架台の部材・配管・接続口・付属の箱は「細かい部品」ではありません（下の【作る部品の範囲】のとおり作ること）。作らなかったものは、理由と一緒に unknowns に書くこと。",
+    "- ボルト・ナット・蝶番・取手・銘板・弁の内部など、外形にほとんど影響しない細かい部品は作らなくて構いません。ただし、下の【作る部品の範囲】にある種類は省かないこと。作らなかったものは、理由と一緒に unknowns に書くこと。",
     "",
     "【作る部品の範囲（外形モデル）】",
-    "- 目的は、据え付けや干渉の検討に使う「外形モデル」です。箱・カバー・ダクト・架台などは、板 1 枚ずつではなく、外形どおりの中身の詰まった立体として作ること。",
-    "- 正面図・側面図の形を押し出す長さ（extrudeMm）は、板の厚さではなく、その部品の奥行（幅）です。厚さが 10 mm に満たない部品は、扉・ふたのような、もともと薄い板の部品だけにすること。",
-    "- 図面の線・文字・引出線・寸法・表から、次の種類の部品を全部拾うこと（この図面に無い種類は書かない）: 本体の箱・槽／架台・ベース（長手の部材と、それをつなぐ短手の部材）／脚・柱／吊り金具／屋根・カバー・ひさし／ダクト・フード／ルーバー・ガラリ／扉・点検口・ふた／配管（横引き・立ち上がり・ドレン）／接続口・ノズル・フランジ／付属の箱。",
-    "- 扉・点検口・ふたなど、本体の面に重なる部品は、本体の面から外へ、厚さの分だけ出した薄い板として、1 枚ずつ作る（本体を 1 つの立体にしたからといって省かない）。厚さが図から読めなければ、仮の厚さにして isAssumed を true にする。",
-    "- 図に描かれていない側（裏面など）の部品は、ほかの図・注記・数の表記（「6 枚」「4 か所」など）から有ると読めるときは作る。読めないが有る可能性が高いときは、isAssumed を true にして作り、reason に根拠を書く。",
-    "- 位置や寸法の一部が図から読めない部品（1 つの図にしか描かれていない管など）は、省かずに、読めない値だけを仮に決めて isAssumed を true にして作り、reason に「どの値が仮か」を書くこと。名前や中身が分からない箱も、外形が読めれば外形だけ作る。",
-    "- 答える前に、上の種類ごとに「図面にある数」と「作った数」を数え、足りない種類があれば足すこと。その表を、JSON の前に短く書くこと。回答が長くなるときは reason を短くし、部品は減らさないこと。",
+    "- 目的は、据え付けや干渉の検討に使う「外形モデル」です。箱・カバー・ダクトは、板 1 枚ずつではなく、外形どおりの中身の詰まった立体として作ること。架台・ベースは、全体を 1 つのかたまりにせず、部材 1 本ずつを作ること（断面は、図に輪郭があればその形。無ければ外形の四角で作り、isAssumed を true にして reason に「断面は外形の四角」と書く）。",
+    "- extrudeMm は、板の厚さではなく、押し出す向きの長さです（正面図の形なら奥行 = Y 方向、側面図の形なら幅 = X 方向）。厚さが 10 mm に満たない部品は、扉・ふた・ひさし・吊り金具・補強の板のような、実物が 1 枚の板の部品だけにすること（箱・カバー・ダクトの面を、板 1 枚ずつで作らない）。",
+    "- 図面の線（隠れ線も）・文字・引出線・寸法・表から、次の種類の部品を全部拾うこと（この図面に無い種類は書かない）: 本体の箱・槽／架台・ベース（長手の部材と、それをつなぐ短手の部材）／脚・柱／吊り金具／屋根・カバー・ひさし／ダクト・フード／ルーバー・ガラリ／扉・点検口・ふた／配管（横引き・立ち上がり・ドレン）／接続口・ノズル・フランジ／付属の箱。",
+    "- 扉・点検口・ふたなど、本体の面に重なる四角い部品は、BOX で、本体の面の外側に 1 枚ずつ作る（本体を 1 つの立体にしたからといって省かない）。正面の扉は yMm = 本体の手前の面の Y − 厚さ、depthMm = 厚さ。裏面の扉は yMm = 本体の奥の面の Y、depthMm = 厚さ。左右の面の扉は、同じ考え方で xMm と widthMm = 厚さ。厚さが図から読めなければ、仮の厚さにして isAssumed を true にする。扉の厚さの分だけ図面の全体寸法と合わなくなるときは、本体を縮めずに、assumptions にそのことを書く。",
+    "- 同じ形の部品が何か所もあるとき（吊り金具・脚・短手の部材など）は、数の分だけ作る。正面図・側面図の形（workPlane が XZ / YZ）は、同じ輪郭の番号を、置く位置を変えて何回使ってもよい。平面図の形（XY）は置く位置を変えられないので、平面図に描かれたそれぞれの輪郭を使うか、BOX で作る。1 つの図で断面（小さい四角やコの字）に見える部材は、その断面を、別の図で読んだ長さだけ押し出す。",
+    "- 図に描かれていない側（裏面など）の部品は、ほかの図・注記・数の表記（「6 枚」「4 か所」など）から有ると読めるときだけ作る（isAssumed を true にして、reason に根拠を書く）。図面のどこにも根拠が無い部品は、作らないこと（「この種の機器には普通ある」は根拠にならない）。unknowns に「裏面の扉の有無は図から読めない」のように書く。",
+    "- 図面に描かれているが、位置や寸法の一部が読めない部品（1 つの図にしか描かれていない管など）は、省かずに、読めない値だけを仮に決めて isAssumed を true にして作り、reason に「どの値が仮か」を書くこと。仮の値は、その部品が付く面の上や中央など、図から説明できる位置にする。名前や中身が分からない箱も、外形が読めれば外形だけ作る。",
+    "- ただし、フランジの規格・呼び圧力・呼び径は、仮に決めないこと。図から読めない口は flanges に入れず、管の部分だけを CYLINDER で作り、unknowns に「フランジの規格が読めない」と書く。",
+    "- 答える前に、上の種類ごとに「図面にある数」と「作った数」を数え、足りない種類があれば足すこと。その表は、JSON の前に、ふつうの文で数行だけ書く（``` で囲まない）。足りないままのものは unknowns にも書く（ツールは JSON しか読みません）。回答が長くなるときは reason を短くし、部品は減らさないこと。",
     "",
     "【形の作り方の方針】",
     "- 対象物を「奥行（または幅）が同じかたまり」に分けて考え、かたまりごとに 1 つの部品にする。直方体を積み上げるだけの回答にしないこと（図に斜めの辺や段が見えているのに BOX だけで組むのは誤り）。",
@@ -418,9 +425,8 @@ export function buildV8PromptPackage({
     "",
     "【厳守ルール（安全原則）】",
     "1. 縮尺 scale（図面上の長さ 1 が実寸で何 mm か）は、必ず「寸法値 ÷ 対象の輪郭（L# / S# / R#）の wRaw（および hRaw での確かめ）」の根拠を scaleBasis に明記すること（部分ピッチ寸法と誤認しないこと）。詳細図・拡大図など縮尺の違う図の L# / S# / R# / N# は、縮尺の根拠にも sourceId / nozzleId にも使わないこと。",
-    "2. フランジの詳細寸法（OD・PCD・ボルト穴等）は絶対に暗記で書かないこと。flanges 配列に standard / rating / nominalSize / facing / hasBlindFlange と nozzleId (N#等) だけを指定すれば、ローカルツールが検証済み規格マスターから厳密生成します。フランジの無い図面では flanges を空の配列 [] にすること。",
+    "2. フランジの詳細寸法（OD・PCD・ボルト穴等）は絶対に暗記で書かないこと。flanges 配列には、規格については standard / rating / nominalSize / facing / hasBlindFlange だけを書くこと（寸法は書かない）。ローカルツールが検証済み規格マスターから厳密生成します（位置と向きの書き方は、上の D）。フランジの無い図面では flanges を空の配列 [] にすること。",
     "2-1. standard / rating / nominalSize / facing は availableFlangeMasterKeys にある表記（例: \"JIS\" / \"10K\" / \"100A\" / \"FF\"、\"JPI\" / \"150#\" / \"4B\" / \"RF\"）に合わせること。図面の規格・呼び径が一覧に無い場合は、近い規格・近い呼び径に置き換えず、図面の記載どおりに書いて unknowns に「規格マスター未登録」と記載すること。",
-    "2-2. フランジの向きと位置: axisDir は、フランジの面が向く向き（省略時は +Z＝上向き）。zBaseMm は取付面（管の根元）の位置、projectionLengthMm は取付面からフランジの面までの長さです。横向き（axisDir が +X / -X / +Y / -Y）のフランジは、平面図では円に見えません。取付面の中心を xMm, yMm, zBaseMm（中心の高さ）に数値で書くこと。正面図・側面図の円 N# を nozzleId に書いてもよい（位置には xMm / yMm が使われ、N# は規格の寸法との見比べに使われます）。",
     "3. 図面に明記されていない数値（例：フランジ突出長・板厚・取付位置など）を便宜上設定する場合は、必ず該当パーツに \"isAssumed\": true を付け、assumptions 配列に「仮定モデルとして設定した理由」を明記すること。読み取れない寸法を、推測で確定値として書かないこと。",
     "4. 部品どうしの高さ関係（脚や架台の上に本体、本体の上に屋根やふた など）は、正面図・側面図・仕様表の寸法から zStartMm を積み上げて整合させること（例：脚の高さが 100 なら、脚を Z=0..100、本体を zStartMm=100 から）。",
     "5. 返答の最後に必ず ```json ... ``` コードブロックで schema:\"v8_recipe\" のJSONを1つだけ出力してください。",
@@ -619,35 +625,48 @@ const AXIS_DIRS = ["+Z", "-Z", "+X", "-X", "+Y", "-Y"];
 export const V8_MAX_ABS_MM = 1000000;
 
 /**
- * 【V8.16】薄い板のような部品が多い回答かどうかを数える（知らせるためだけ。3D の作成は止めない）。
+ * 【V8.16】薄い板ばかりの回答かどうかを数える（知らせるためだけ。3D の作成は止めない）。
  *   正面図の形を「板の厚さ」だけ押し出した回答は、部品の数は多くても、立体としては中身が無い。
- *   厚さ = BOX は幅・奥行・高さのいちばん小さい値、押し出しは押し出す長さ（平面図の形は高さ）、円筒は直径と長さの小さいほう。
- *   前提: mm の値。輪郭そのものの大きさ（図の中での幅）は見ない。OFF の部品・寸法の無い部品は数えない。
+ *   一方、本体が立体で、扉・ふた・吊り金具が薄い板、という回答は正しい（指示文もそう求めている）。
+ *   そこで「薄い部品が 3 個以上あり、かつ、いちばん大きい板に見合う立体の部品がほとんど無い」ときだけ知らせる。
+ *     厚さ = BOX は幅・奥行・高さのいちばん小さい値、押し出しは押し出す長さ（平面図の形は高さ）、円筒は直径と長さの小さいほう。
+ *     見合う立体が無い = 立体（薄くない部品）の体積の合計 < 0.1 ×（いちばん大きい板の面積）^1.5
+ *       （面積 A の板が箱の 1 面だとすると、箱の体積は A^1.5 くらい。その 1 割にも満たない、という目安）
+ *   前提: mm の値。押し出しの面の面積は、呼ぶ側が faceAreaMm2（輪郭の面積 × 縮尺²）で渡す。
+ *     面積・体積が分からない部品があって判断できないときは、知らせない。OFF の部品・寸法の無い部品は数えない。
  */
 export function summarizeThinBodies(bodies, limitMm = V8_THIN_BODY_MM) {
   const pos = (v) => (v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
-  let total = 0;
+  let total = 0, solidVolMm3 = 0, solidUnknown = 0, maxFaceMm2 = 0;
   const thinNames = [];
   for (const b of Array.isArray(bodies) ? bodies : []) {
-    if (!b || b.enabled === false) continue;
-    let t = null;
+    if (!b || typeof b !== "object" || b.enabled === false) continue;
+    let t = null, face = null, vol = null;
     if (b.kind === "BOX") {
       const d = [pos(b.widthMm), pos(b.depthMm), pos(b.heightMm)];
-      if (d.every((v) => v !== null)) t = Math.min(...d);
+      if (d.every((v) => v !== null)) { d.sort((x, y) => x - y); t = d[0]; face = d[1] * d[2]; vol = d[0] * d[1] * d[2]; }
     } else if (b.kind === "EXTRUDE_LOOP") {
       t = b.workPlane === "XZ" || b.workPlane === "YZ" ? pos(b.extrudeMm) : pos(b.heightMm);
+      face = pos(b.faceAreaMm2);
+      if (t !== null && face !== null) vol = face * t;
     } else if (b.kind === "CYLINDER") {
-      const d = [pos(b.diameterMm), pos(b.heightMm)].filter((v) => v !== null);
-      if (pos(b.heightMm) !== null) t = Math.min(...d);
+      const h = pos(b.heightMm), dia = pos(b.diameterMm);
+      if (h !== null) {
+        t = dia !== null ? Math.min(dia, h) : h;
+        if (dia !== null) { vol = (Math.PI * dia * dia / 4) * h; face = h <= dia ? Math.PI * dia * dia / 4 : dia * h; }
+      }
     }
     if (t === null) continue;
     total++;
-    if (t < limitMm) thinNames.push(String(b.name || "(名前なし)"));
+    if (t < limitMm) { thinNames.push(String(b.name || "(名前なし)")); if (face !== null && face > maxFaceMm2) maxFaceMm2 = face; }
+    else if (vol !== null) solidVolMm3 += vol;
+    else solidUnknown++;
   }
   const thin = thinNames.length;
+  const needVolMm3 = V8_THIN_WARN_VOL_FACTOR * Math.pow(maxFaceMm2, 1.5);
   return {
-    total, thin, names: thinNames.slice(0, 3),
-    warn: thin >= V8_THIN_WARN_MIN_COUNT && total > 0 && thin / total >= V8_THIN_WARN_MIN_RATIO
+    total, thin, names: thinNames.slice(0, 3), maxFaceMm2, solidVolMm3, solidUnknown,
+    warn: thin >= V8_THIN_WARN_MIN_COUNT && maxFaceMm2 > 0 && solidUnknown === 0 && solidVolMm3 < needVolMm3
   };
 }
 
@@ -956,6 +975,22 @@ export function parseV8RecipeText(rawText, opts = {}) {
       reason: withFillNote(b.reason, filled)
     };
   });
+
+  // 【V8.16】平面図の輪郭（上へ押し出す形）は、置く位置を変えられない（位置は輪郭そのものの位置。xMm / yMm は使わない）。
+  //   同じ輪郭を、重なる高さの範囲で 2 回以上使っている回答は、同じ場所に同じ形が重なる。黙って重ねずに知らせる。
+  {
+    const seen = new Map();
+    for (const b of bodies) {
+      if (b.kind !== "EXTRUDE_LOOP" || !b.sourceId || b.workPlane === "XZ" || b.workPlane === "YZ" || !(b.heightMm > 0)) continue;
+      const z0 = Number(b.zStartMm) || 0, z1 = z0 + b.heightMm;
+      const prev = (seen.get(b.sourceId) || []).find((q) => z0 < q.z1 - 1e-6 && q.z0 < z1 - 1e-6);
+      if (prev) {
+        const note = `「${prev.name}」と「${b.name}」は、同じ輪郭 ${b.sourceId} を、重なる高さの範囲で使っています。平面図の輪郭は置く位置を変えられないため（xMm / yMm は使いません）、同じ場所に重なります。どちらかを OFF にするか、AI に作り直してもらってください。`;
+        if (!autoUnknowns.includes(note)) autoUnknowns.push(note);
+      }
+      seen.set(b.sourceId, [...(seen.get(b.sourceId) || []), { name: b.name, z0, z1 }]);
+    }
+  }
 
   // Support both V8 `flanges` and legacy V6 `interfaceProposals`
   const rawFlangesAll = Array.isArray(parsed.flanges) ? parsed.flanges : (Array.isArray(parsed.interfaceProposals) ? parsed.interfaceProposals : []);
