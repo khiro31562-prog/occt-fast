@@ -236,6 +236,22 @@ const views = () => [
   st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), ...grid(0, 0), ...boxTexts(0, 0), ...tiny], 0.05, true, {});
   ok("見分け: ごく短い斜めの線（矢印の先など）が多くても、表のまま", Boolean(find(st, 1000).table));
 
+  // 表の中の「同じ形の繰り返し」（空欄の斜線・改訂の △）は、図の線に数えない（別の視点の見直しで見つかった取り違え）
+  const slashes = [0, 110, 220, 330, 440].map((d) => line(500, d, 1000, d + 110)); // 右の列の空欄 5 つに斜線
+  st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), ...grid(0, 0), ...boxTexts(0, 0), ...slashes], 0.05, true, {});
+  ok("見分け: 空欄の斜線（同じ形が 5 本）がある表は、表のまま", Boolean(find(st, 1000).table));
+  const tri = (x, y) => [line(x, y, x + 60, y), line(x, y, x + 30, y + 52), line(x + 30, y + 52, x + 60, y)];
+  st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), ...grid(0, 0), ...boxTexts(0, 0), ...tri(400, 20), ...tri(400, 130), ...tri(400, 240)], 0.05, true, {});
+  ok("見分け: 改訂の △ が 3 個（斜めの線 6 本・同じ形）ある表は、表のまま", Boolean(find(st, 1000).table));
+  // 細長い表（2000×140）の中の、小さな斜めの線（長さ 12）は数えない
+  {
+    const thinTexts = Array.from({ length: 10 }, (_, i) => text(20 + i * 200, 30 + (i % 2) * 70, "A" + i, 25));
+    const thinGrid = [line(0, 70, 2000, 70), ...[200, 400, 600, 800, 1000, 1200, 1400, 1600, 1800].map((x) => line(x, 0, x, 140))];
+    const small4 = [line(150, 20, 160, 27), line(550, 90, 558, 99), line(950, 20, 961, 25), line(1350, 90, 1356, 100)];
+    const st2 = G.detectV6Structure([...other(), ...rect(0, 0, 2000, 140), ...thinGrid, ...thinTexts, ...small4], 0.05, true, {});
+    ok("見分け: 細長い表の中の、小さな斜めの線 4 本は数えない（表のまま）", Boolean(st2.tables.find((t) => t.widthRaw === 2000)), JSON.stringify([st2.tables.length, st2.loops.map((l) => [l.id, l.widthRaw, l.viewFrame])]));
+  }
+
   // 6-3 円弧: 中心が枠の外でも、描かれている部分が枠の中なら数える（扉の開き角など）
   const arcs = [arc(500, -700, 900, 80, 100), arc(500, -700, 1000, 80, 100), arc(500, -700, 1100, 80, 100), arc(500, -700, 1200, 82, 98)];
   st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), ...grid(0, 0), ...boxTexts(0, 0), ...arcs], 0.05, true, {});

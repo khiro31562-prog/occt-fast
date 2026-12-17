@@ -1080,16 +1080,28 @@
     selAiAmount.value = aiAmount;
     selAiAmount.addEventListener("change", () => {
       if (!Object.prototype.hasOwnProperty.call(V8_AI_AMOUNTS, selAiAmount.value)) { selAiAmount.value = aiAmount; return; }
+      // 渡る件数（輪郭・円・文字）が変わるかどうかを、変える前後で比べる
+      const sentCounts = () => {
+        if (!parsedData || !v6Struct) return "";
+        try { const t = buildCurrentPromptPackage().truncation; return `${t.loops.sent}/${t.nozzles.sent}/${t.texts.sent}`; } catch (_) { return "?" + Math.random(); }
+      };
+      const before = sentCounts();
       aiAmount = selAiAmount.value;
       try { localStorage.setItem("v8_ai_amount", aiAmount); } catch (_) {}
+      if (!parsedData || !v6Struct) return;
+      const c = aiCaps();
+      const head = `AI に渡す件数を変えました（輪郭 ${c.loops}・円 ${c.nozzles}・文字 ${c.texts} まで）。番号はそのままです。`;
+      if (sentCounts() === before) {
+        // この図面では、渡る中身は変わらない（どちらの上限にも収まっている）
+        renderStructNote(); renderAutoOverlays(); renderRecipeUI();
+        setStatus(head + "この図面では、AI に渡す中身は変わりません（渡し直しは不要です）。");
+        return;
+      }
       // 指示文と図の中身が変わるので、渡し直してもらう（番号はそのままなので、受け取り済みの回答は使える）
       document.getElementById("prompt-copy-status").textContent = "";
       handoff.prompt = false; handoff.png = false;
-      if (parsedData && v6Struct) {
-        renderStructNote(); renderAutoOverlays(); refreshHandoffMarks(); evaluateV8Gates();
-        const c = aiCaps();
-        setStatus(`AI に渡す件数を変えました（輪郭 ${c.loops}・円 ${c.nozzles}・文字 ${c.texts} まで）。番号はそのままです。① 指示文と ② 図を、もう一度 AI に渡してください。`);
-      }
+      renderStructNote(); renderAutoOverlays(); renderRecipeUI(); refreshHandoffMarks(); evaluateV8Gates();
+      setStatus(head + "① 指示文と ② 図を、もう一度 AI に渡してください。");
     });
 
     /** 範囲で外している図形の一覧を作り直す（範囲を足した・戻した・図面を開いたとき） */
@@ -1121,6 +1133,28 @@
       if ((ent.rawType === "TEXT" || ent.rawType === "MTEXT") && !chkShowText.checked && !ignoreTextToggle) return false;
       return true;
     }
+
+    /** 有効な部品が使っている図形の番号（L# / N#） */
+    function recipeRefIds() {
+      const ids = new Set();
+      const r = userState.v8Recipe;
+      if (!r) return ids;
+      for (const b of r.bodies || []) {
+        if (!b.enabled) continue;
+        const id = b.kind === "EXTRUDE_LOOP" ? b.sourceId : (b.kind === "CYLINDER" ? b.nozzleId : "");
+        if (id) ids.add(String(id).trim().toUpperCase());
+      }
+      for (const f of r.flanges || []) if (f.enabled && f.nozzleId) ids.add(String(f.nozzleId).trim().toUpperCase());
+      return ids;
+    }
+    /** いまの「AI に渡す件数」では、AI に渡していない番号か（L90 など） */
+    function isBeyondAiCap(id) {
+      const m = /^([LN])(\d+)$/.exec(String(id || "").trim().toUpperCase());
+      if (!m) return false;
+      return Number(m[2]) > (m[1] === "L" ? aiCaps().loops : aiCaps().nozzles);
+    }
+    const beyondCapBadge = (id) => (id && findV6Item(id) && isBeyondAiCap(id)
+      ? ` <span class="badge-warn" title="いまの「AI に渡す件数」では、この番号を AI に渡していません。AI がこの番号を答えた場合は、2D で図形を確かめてください（件数を減らす前に受け取った回答なら、そのまま使えます）。">AI に渡していない番号 ${escapeHtml(String(id).toUpperCase())}</span>` : "");
 
     function findV6Item(id) {
       if (!v6Struct || !id) return null;
@@ -2098,7 +2132,7 @@
       }
       const viewFrames = loopsShown.filter((l) => l.viewFrame);
       if (viewFrames.length > 0) {
-        html += `<br>${idList(viewFrames)} は、中に図の線と文字がある四角です（罫線のそろった表ではありません）。詳細図などを囲む枠とみて、表としては読んでいません（輪郭として番号を付けています。中の文字は「図面の文字」として AI に渡ります）。`;
+        html += `<br>${idList(viewFrames)} は、中に図らしい線（斜めの線・円弧・短い線）と文字がある四角です。詳細図などを囲む枠とみて、表としては読んでいません（輪郭として番号を付けています。もし表だった場合も、中の文字は「図面の文字」として AI に渡ります）。`;
       }
       const boxes = loopsShown.filter((l) => l.tableCandidate);
       if (boxes.length > 0) {
@@ -2111,7 +2145,10 @@
         html += `<br><span class="badge-warn">文字が非表示</span> 2D 画面上の「文字」のチェックを外しているため、図面の文字（寸法・表・注記）は AI に渡りません。表も、表としては読まれません（枠だけの輪郭になります）。AI に渡す前にチェックを入れてください。`;
       }
       if (s.loopCount > aiCaps().loops || s.nozzleCount > aiCaps().nozzles) {
-        html += `<br><span class="badge-warn">件数上限</span> 画面・図・AI 用データに出すのは L1〜L${Math.min(s.loopCount, aiCaps().loops)} / N1〜N${Math.min(s.nozzleCount, aiCaps().nozzles)} までです（全部で 輪郭 ${s.loopCount} 個・円 ${s.nozzleCount} 個）。${aiAmount === "large" ? "不要なレイヤーや範囲を外すと減らせます。" : "下の「AI に渡す件数」を増やすか、不要なレイヤーや範囲を外してください。"}`;
+        const capParts = [];
+        if (s.loopCount > aiCaps().loops) capParts.push(`輪郭は L1〜L${aiCaps().loops}（全部で ${s.loopCount} 個）`);
+        if (s.nozzleCount > aiCaps().nozzles) capParts.push(`円は N1〜N${aiCaps().nozzles}（全部で ${s.nozzleCount} 個）`);
+        html += `<br><span class="badge-warn">件数上限</span> 画面・図・AI 用データに出すのは、${capParts.join("、")}までです。${aiAmount === "large" ? "不要なレイヤーや範囲を外すと減らせます。" : "下の「AI に渡す件数」を増やすか、不要なレイヤーや範囲を外してください。"}`;
       }
       const noteEl = document.getElementById("dxf-struct-note");
       noteEl.innerHTML = html;
@@ -2300,13 +2337,8 @@
       }
 
       if (copiedVia) {
-        const truncNote = pkg.truncatedKinds.length > 0
-          ? `<br><span class="badge-warn">件数上限のため一部のみ送信</span> ${escapeHtml(pkg.truncatedKinds.join(" / "))}（${aiAmount === "large" ? "不要なレイヤーや範囲を外すと減らせます" : "下の「AI に渡す件数」を増やすか、不要なレイヤーや範囲を外すと、全部が入ります"}）`
-          : "";
-        // 長い指示文は、AI の入力欄に入りきらないことがある（上限は AI の種類・契約によって違うので、ツールでは決めつけない）
-        const longNote = pkg.charCount > 20000 && aiAmount !== "small"
-          ? `<br><span class="badge-info">長い指示文</span> AI の入力欄に入りきらないときは、下の「AI に渡す件数」を「少なめ」にするか、不要なレイヤーや範囲を外してください。`
-          : "";
+        const truncNote = promptTruncNote(pkg);
+        const longNote = promptLongNote(pkg);
         const noTextNote = chkShowText.checked ? "" : `<br><span class="badge-warn">文字が非表示</span> 図面の文字（寸法・注記）は入っていません。`;
         statusEl.innerHTML = `<span class="badge-ok">コピー完了</span> ${pkg.charCount.toLocaleString()}文字 (L:${pkg.summaryCounts.loops}, N:${pkg.summaryCounts.nozzles}, T:${pkg.summaryCounts.tables} / 表の外の文字 ${pkg.summaryCounts.texts} 件)${truncNote}${longNote}${noTextNote}`;
         if (pkg.truncatedKinds.length > 0) addCadLog(`[WARN] AI用プロンプト: 件数上限のため一部のみ送信 (${pkg.truncatedKinds.join(" / ")})`);
@@ -2318,10 +2350,23 @@
         const a = document.createElement("a"); a.href = url; a.download = "v8_ai_prompt.txt"; a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         statusEl.innerHTML = `<span class="badge-warn">ファイル保存</span> コピーできなかったため v8_ai_prompt.txt に保存しました。メモ帳で開き、全部を選んで AI に貼り付けてください。` +
-          (pkg.truncatedKinds.length > 0 ? `<br><span class="badge-warn">件数上限のため一部のみ送信</span> ${escapeHtml(pkg.truncatedKinds.join(" / "))}` : "");
+          promptTruncNote(pkg) + promptLongNote(pkg);
         handoff.prompt = true; refreshHandoffMarks(); evaluateV8Gates();
       }
     });
+    /** 指示文に入りきらなかったものの知らせ（件数の上限で減ったときだけ、件数を増やす方法を書く） */
+    function promptTruncNote(pkg) {
+      if (pkg.truncatedKinds.length === 0) return "";
+      const t = pkg.truncation;
+      const byCount = t.loops.sent < t.loops.total || t.nozzles.sent < t.nozzles.total || t.texts.sent < t.texts.total;
+      const advice = !byCount ? "" : (aiAmount === "large" ? "（不要なレイヤーや範囲を外すと減らせます）" : "（下の「AI に渡す件数」を増やすか、不要なレイヤーや範囲を外すと、全部が入ります）");
+      return `<br><span class="badge-warn">${byCount ? "件数上限のため一部のみ送信" : "一部を短くして送信"}</span> ${escapeHtml(pkg.truncatedKinds.join(" / "))}${advice}`;
+    }
+    /** 長い指示文の知らせ。AI の入力欄に入る長さは AI の種類・契約によって違うので、ツールでは決めつけない */
+    function promptLongNote(pkg) {
+      if (!(pkg.charCount > 20000)) return "";
+      return `<br><span class="badge-info">長い指示文</span> AI の入力欄に入りきらないときは、${aiAmount === "small" ? "" : "下の「AI に渡す件数」を「少なめ」にするか、"}不要なレイヤーや範囲を外してください。`;
+    }
     /** 「AI に渡す」ボタンの済み印（✓）。図面や抽出条件が変わったら外す。 */
     function refreshHandoffMarks() {
       document.getElementById("btnCopyV8Prompt").textContent = handoff.prompt ? "① 指示文をコピー ✓（もう一度コピーできます）" : "① 指示文をコピー";
@@ -2343,7 +2388,7 @@
       const innerIds = loopsForAi.filter((l) => l.droppedInnerEdges > 0).map((l) => l.id);
       if (innerIds.length > 0) readNotes.push(`${innerIds.join(", ")} は外周だけを 1 つの輪郭にしたもので、内側の仕切り線は含みません`);
       const viewIds = loopsForAi.filter((l) => l.viewFrame).map((l) => l.id);
-      if (viewIds.length > 0) readNotes.push(`${viewIds.join(", ")} は、中に図と文字がある四角で、詳細図・拡大図などを囲む枠の可能性があります（部品の外形と決めつけないこと。枠の中の図は縮尺が違うことがあります）`);
+      if (viewIds.length > 0) readNotes.push(`${viewIds.join(", ")} は、中に図と文字がある四角で、詳細図・拡大図などを囲む枠の可能性があります（表の可能性もあります。部品の外形と決めつけないこと。枠の中の図は縮尺が違うことがあります）`);
       const boxIds = loopsForAi.filter((l) => l.tableCandidate).map((l) => l.id);
       if (boxIds.length > 0) readNotes.push(`${boxIds.join(", ")} は文字の入った四角で、表の可能性があります（表としては読んでいません。中の文字は drawingTexts を参照）`);
       if (visibleTexts.some((t) => t.derivedFromMeasurement)) readNotes.push("寸法文字の一部は、CAD の表示文字ではなく実測値から作っています（src が measured のもの）");
@@ -2409,6 +2454,11 @@
     }
 
     /** 図の範囲を「拡大中の範囲だけ」にしているときの注意（指示文は図面全体のまま） */
+    /** 番号の札が重なった図を作ったときの知らせ（図形が密集していて、空いている所が無かった） */
+    function pngCrowdedNote(blob) {
+      const n = Number(blob && blob.v8CrowdedBadges) || 0;
+      return n > 0 ? ` ※番号の札 ${n} 枚が、ほかの札と重なっています（図形が密集）。読みにくいときは、その部分を 2D で拡大し、図の範囲を「いま見えている範囲だけ」にした図を追加で渡すか、「AI に渡す件数」を「少なめ」にしてください。` : "";
+    }
     function pngScopeNote() {
       return document.getElementById("selPngScope").value === "VIEWPORT"
         ? " ※図は「いま見えている範囲だけ」ですが、指示文には図面全体（表示中のレイヤーすべて）の文字と図形が入っています。" : "";
@@ -2429,7 +2479,7 @@
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a"); a.href = url; a.download = `V8_drawing_${currentExtractionId() || "png"}.png`; a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        setStatus("番号付きの図を保存しました。AI に添付し、返ってきた回答を「コピー」してください。" + pngScopeNote());
+        setStatus("番号付きの図を保存しました。AI に添付し、返ってきた回答を「コピー」してください。" + pngScopeNote() + pngCrowdedNote(blob));
         handoff.png = true; refreshHandoffMarks(); evaluateV8Gates();
       } catch (err) { showError(`図（PNG）を作れませんでした: ${err?.message || err}`); }
     });
@@ -2439,7 +2489,7 @@
         const blob = await buildCurrentPngBlob();
         if (navigator.clipboard && window.ClipboardItem) {
           await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-          setStatus("番号付きの図をコピーしました（AI の入力欄で Ctrl+V で貼り付けられます）。");
+          setStatus("番号付きの図をコピーしました（AI の入力欄で Ctrl+V で貼り付けられます）。" + pngCrowdedNote(blob));
           handoff.png = true; refreshHandoffMarks(); evaluateV8Gates();
         } else throw new Error("未対応");
       } catch (_) { showNotice("このブラウザでは図をコピーできませんでした。\n「② 図を保存」でファイルに保存し、AI に添付してください。"); }
@@ -2675,6 +2725,7 @@
             : (b.kind === "BOX" ? `直方体 ${b.widthMm}×${b.depthMm}`
               : (b.kind === "CYLINDER" ? `円筒 ${diaTxt}${b.nozzleId ? ` (${b.nozzleId})` : ""}` : "作れない種類"));
           const extraBadges =
+            beyondCapBadge(refId) +
             (b.booleanOp === "CUT" ? ` <span class="badge-warn" title="この部品より前に並んでいる部品から、この形をくり抜きます">くり抜き</span>` : "") +
             (b.booleanOp === "ADD_FUSE" ? ` <span class="badge-warn" title="前の部品と一体にします">一体化</span>` : "") +
             (elev && b.mirror ? ` <span class="badge-info" title="図の左右を裏返して使います（左側面図・背面図など）">裏返し</span>` : "") +
@@ -2801,7 +2852,7 @@
                 <input type="checkbox" data-f-chk="${idx}" ${f.enabled ? "checked" : ""} title="チェックを外すと、このフランジを 3D に入れません" />
                 <strong class="part-name" title="${escapeHtml(`No.${f.tagNo} ${f.name}`)}">No.${escapeHtml(f.tagNo)} ${escapeHtml(f.name)}</strong>
                 ${f.nozzleId ? `<span class="badge-info">${escapeHtml(f.nozzleId)}</span>` : ""}
-                ${spBadge}${importBadge}${dupBadge}
+                ${spBadge}${importBadge}${dupBadge}${beyondCapBadge(f.nozzleId)}
                 <button class="mini-btn ${f.isAssumed ? "warn-btn" : "success"}" data-f-ass="${idx}" title="${f.isAssumed ? "図面に無い値を仮に決めた部品です。値を確かめたら、押して「確定」にします" : "確かめた部品です。押すと「仮定」に戻せます"}">${f.isAssumed ? "仮定モデル" : "確定"}</button>
                 ${f.nozzleId && findV6Item(f.nozzleId) ? `<button class="mini-btn" data-f-hi="${escapeHtml(f.nozzleId)}" title="2D の図面で、このフランジの元になった円を表示します">2Dで見る</button>` : ""}
                 <button class="mini-btn danger" data-f-del="${idx}">×</button>
@@ -3302,8 +3353,13 @@
         parts.push(`<g class="auto-badge" data-autoid="${tb.id}"><rect x="${b.minX}" y="${-b.maxY - bh}" width="${bw}" height="${bh}" fill="#475569"/><text x="${b.minX + bw / 2}" y="${-b.maxY - 4 / view.zoom}" text-anchor="middle" fill="#fff" font-size="${fsN}" font-weight="bold" font-family="Consolas,sans-serif">${tb.id}</text></g>`);
       });
 
-      v6Struct.loops.slice(0, aiCaps().loops).forEach((lp, idx) => {
-        if (!showSmall && lp.areaRaw < maxArea * 0.04) return;
+      // 選んでいる番号・部品の行で指している番号・部品が使っている番号は、件数の上限や「小さい図形の番号」の
+      // チェックに関係なく描く（どの図形から作った部品かを、いつでも 2D で確かめられるようにする）
+      const mustShow = recipeRefIds();
+      if (activeAutoId) mustShow.add(activeAutoId);
+      if (hoverAutoId) mustShow.add(hoverAutoId);
+      v6Struct.loops.forEach((lp, idx) => {
+        if (!mustShow.has(lp.id) && (idx >= aiCaps().loops || (!showSmall && lp.areaRaw < maxArea * 0.04))) return;
         const col = LOOP_PALETTE[idx % LOOP_PALETTE.length];
         const isAct = activeAutoId === lp.id || hoverAutoId === lp.id;
         parts.push(`<path class="auto-shape" data-autoid="${lp.id}" d="${segmentsToSvgPathD(lp.loop, true, true)}" fill="${col}" fill-opacity="${isAct ? 0.25 : 0.1}" stroke="${col}" stroke-width="${isAct ? 3.2 : 1.9}"/>`);
@@ -3311,7 +3367,8 @@
         parts.push(`<g class="auto-badge" data-autoid="${lp.id}"><rect x="${cx - bw / 2}" y="${cy - bh / 2}" width="${bw}" height="${bh}" rx="${3 / view.zoom}" fill="${col}" stroke="#000" stroke-width="${1 / view.zoom}"/><text x="${cx}" y="${cy + 4 / view.zoom}" text-anchor="middle" fill="#fff" font-size="${fsL}" font-weight="bold" font-family="Consolas,sans-serif">${lp.id}</text></g>`);
       });
 
-      v6Struct.nozzles.slice(0, aiCaps().nozzles).forEach((nz) => {
+      v6Struct.nozzles.forEach((nz, idx) => {
+        if (idx >= aiCaps().nozzles && !mustShow.has(nz.id)) return;
         const isAct = activeAutoId === nz.id || hoverAutoId === nz.id;
         const col = nz.isArcComposed ? "#0284c7" : "#ea580c";
         const cx = nz.center.x, cy = -nz.center.y, r = nz.radiusRaw;

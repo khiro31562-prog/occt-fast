@@ -69,14 +69,20 @@ ok("#24 線分 20,000 本を 5 秒以内に処理", ms < 5000 && r.unclosed.leng
   const pkgStd = buildV8PromptPackage({ v6Struct: { loops, nozzles, tables: [] }, visibleTexts: texts, flangeMaster: [] });
   eq("V8.13 既定の件数（標準）では、円 60 個・文字 300 個が全部入る", [pkgStd.truncatedKinds, pkgStd.summaryCounts.nozzles, pkgStd.summaryCounts.texts, /"truncated"/.test(pkgStd.promptText)], [[], 60, 300, false]);
   eq("V8.13 件数の 3 段階", [BR.V8_AI_AMOUNTS.small, BR.V8_AI_AMOUNTS.standard, BR.V8_AI_AMOUNTS.large], [{ loops: 25, nozzles: 45, texts: 180 }, { loops: 80, nozzles: 150, texts: 300 }, { loops: 200, nozzles: 400, texts: 600 }]);
-  const manyL = Array.from({ length: 100 }, (_, i) => ({ id: "L" + (i + 1), widthRaw: 10, heightRaw: 6, bbox: { minX: i * 20, minY: 0, maxX: i * 20 + 10, maxY: 6 }, center: { x: i * 20 + 5, y: 3 }, segmentCount: 4, isMinor: i >= 3, insideCircleCount: i === 5 ? 2 : 0 }));
+  // L1〜L3 は大きい輪郭（100×60）。L4 以降は面積の小さい輪郭（isMinor）。そのうち L7 だけは細長い板（90×1）
+  const manyL = Array.from({ length: 100 }, (_, i) => {
+    const w = i < 3 ? 100 : (i === 6 ? 90 : 10), h = i < 3 ? 60 : (i === 6 ? 1 : 6);
+    return { id: "L" + (i + 1), widthRaw: w, heightRaw: h, bbox: { minX: i * 200, minY: 0, maxX: i * 200 + w, maxY: h }, center: { x: i * 200 + w / 2, y: h / 2 }, segmentCount: 4, isMinor: i >= 3, insideCircleCount: i === 5 ? 2 : 0 };
+  });
   const manyN = Array.from({ length: 200 }, (_, i) => ({ id: "N" + (i + 1), center: { x: i, y: i }, diameterRaw: 5, boltHoleCount: 0 }));
   const pkgMany = buildV8PromptPackage({ v6Struct: { loops: manyL, nozzles: manyN, tables: [] }, visibleTexts: texts.concat(texts), flangeMaster: [] });
   eq("V8.13 標準の上限を超えたら、その旨を通知", pkgMany.truncatedKinds, ["閉ループ 80/100件", "円 150/200件", "図面文字 300/600件"]);
   const payMany = JSON.parse(pkgMany.promptText.slice(pkgMany.promptText.lastIndexOf("【DXF抽出サマリJSON】")).match(/```json\n([\s\S]*?)\n```/)[1]);
   eq("V8.13 大きい輪郭は全項目、小さい輪郭は項目を減らして渡す（small: true。中心は囲む四角の中心）", [payMany.bodyLoops[0], payMany.bodyLoops[5]],
-    [{ id: "L1", wRaw: 10, hRaw: 6, minX: 0, minY: 0, cx: 5, cy: 3, segs: 4 }, { id: "L6", wRaw: 10, hRaw: 6, cx: 105, cy: 3, small: true, innerCircles: 2 }]);
-  ok("V8.13 小さい輪郭の省略を、AI 用データの説明に書く", /\\"small\\":true の輪郭は小さい輪郭/.test(pkgMany.promptText));
+    [{ id: "L1", wRaw: 100, hRaw: 60, minX: 0, minY: 0, cx: 50, cy: 30, segs: 4 }, { id: "L6", wRaw: 10, hRaw: 6, cx: 1005, cy: 3, small: true, innerCircles: 2 }]);
+  eq("V8.13 面積は小さいが細長い板（長い辺が、いちばん長い辺の 1/4 以上）は、小さい輪郭にしない（全項目）", payMany.bodyLoops[6], { id: "L7", wRaw: 90, hRaw: 1, minX: 1200, minY: 0, cx: 1245, cy: 0.5, segs: 4 });
+  eq("V8.13 小さい輪郭の見分け（isSmallLoopForAi）", [BR.isSmallLoopForAi({ isMinor: true, widthRaw: 24.9, heightRaw: 3 }, 100), BR.isSmallLoopForAi({ isMinor: true, widthRaw: 3, heightRaw: 25 }, 100), BR.isSmallLoopForAi({ isMinor: false, widthRaw: 3, heightRaw: 3 }, 100), BR.isSmallLoopForAi(null, 100), BR.maxLoopLongSide(manyL), BR.maxLoopLongSide(null)], [true, false, false, false, 100, 0]);
+  ok("V8.13 小さい輪郭の省略と、「要らない部品という意味ではない」ことを、AI 用データの説明に書く", /\\"small\\":true は、面積も長さも小さい輪郭という印で、minX\/minY\/segs を省いている/.test(pkgMany.promptText) && /要らない部品という意味ではない/.test(pkgMany.promptText));
   const pkgLg = buildV8PromptPackage({ v6Struct: { loops: manyL, nozzles: manyN, tables: [] }, visibleTexts: texts.concat(texts), flangeMaster: [], maxLoops: BR.V8_AI_AMOUNTS.large.loops, maxNozzles: BR.V8_AI_AMOUNTS.large.nozzles, maxTexts: BR.V8_AI_AMOUNTS.large.texts });
   eq("V8.13 「多め」では、輪郭 100 個・円 200 個・文字 600 個が全部入る", pkgLg.truncatedKinds, []);
   ok("#20 数字を含む文字（3,360）を優先して残す", pkg.promptText.includes('"3,360"'));

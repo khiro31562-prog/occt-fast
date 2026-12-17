@@ -2290,8 +2290,10 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
     return { h: ch.n, v: cv.n, rulingRatio: total > 0 ? (ch.full + cv.full) / total : 0 };
   };
 
-  // 四角の中に「図」らしい線（斜めの線・円弧・円）がいくつあるか。
-  // 詳細図・拡大図を囲む枠は、文字が多く罫線のような線もあるため、表と取り違えやすい。表の中には、ふつう斜めの線や円弧は無い。
+  // 四角の中に「図」らしい線（斜めの線・円弧・円）が、形の違うものとして何種類あるか。
+  // 詳細図・拡大図を囲む枠は、文字が多く罫線のような線もあるため、表と取り違えやすい。
+  // 表の中にも斜めの線や丸はある（空欄の斜線・改訂の △・丸数字）が、同じ形の繰り返しになる。
+  // 図の線は長さ・向きがまちまちなので、「大きさの違う形が何種類あるか」で数える（同じ形は何本あっても 1 種類）。
   let drawingLikeCache = null;
   const countDrawingLikeInside = (b) => {
     if (!drawingLikeCache) {
@@ -2300,7 +2302,7 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
         if (e.fromAcadTable || e.rawType === "TEXT" || e.rawType === "MTEXT" || e.rawType === "POINT") continue;
         if (e.rawType === "CIRCLE" && e.geometry?.center && Number.isFinite(e.geometry.radius)) {
           const c = e.geometry.center, r = e.geometry.radius;
-          drawingLikeCache.push({ minX: c.x - r, maxX: c.x + r, minY: c.y - r, maxY: c.y + r, size: r * 2 });
+          drawingLikeCache.push({ minX: c.x - r, maxX: c.x + r, minY: c.y - r, maxY: c.y + r, size: r * 2, kind: "C" });
           continue;
         }
         let prims = [];
@@ -2309,26 +2311,30 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
           if (pr.type === "LINE" && pr.start && pr.end) {
             const dx = Math.abs(pr.end.x - pr.start.x), dy = Math.abs(pr.end.y - pr.start.y), len = Math.hypot(dx, dy);
             if (!(len > 0) || Math.min(dx, dy) < len * 0.08) continue; // 水平・垂直（±約 5°）の線は数えない
-            drawingLikeCache.push({ minX: Math.min(pr.start.x, pr.end.x), maxX: Math.max(pr.start.x, pr.end.x), minY: Math.min(pr.start.y, pr.end.y), maxY: Math.max(pr.start.y, pr.end.y), size: len });
+            drawingLikeCache.push({ minX: Math.min(pr.start.x, pr.end.x), maxX: Math.max(pr.start.x, pr.end.x), minY: Math.min(pr.start.y, pr.end.y), maxY: Math.max(pr.start.y, pr.end.y), size: len, kind: "L" });
           } else if (pr.type === "ARC" && pr.center && Number.isFinite(pr.radius)) {
             // 円弧は、描かれている部分だけの範囲で判定する（扉の開き角のような、中心が枠の外にある円弧も数える）
             let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
             let pts = [];
             try { pts = [pr.start, pr.end, ...arcExtremePoints(pr)]; } catch (_) { pts = [pr.start, pr.end]; }
             for (const q of pts) { if (!q) continue; if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y; }
-            if (Number.isFinite(x0)) drawingLikeCache.push({ minX: x0, maxX: x1, minY: y0, maxY: y1, size: Math.hypot(x1 - x0, y1 - y0) });
+            if (Number.isFinite(x0)) drawingLikeCache.push({ minX: x0, maxX: x1, minY: y0, maxY: y1, size: Math.hypot(x1 - x0, y1 - y0), kind: "A" });
           } else if (pr.type === "CIRCLE" && pr.center && Number.isFinite(pr.radius)) {
-            drawingLikeCache.push({ minX: pr.center.x - pr.radius, maxX: pr.center.x + pr.radius, minY: pr.center.y - pr.radius, maxY: pr.center.y + pr.radius, size: pr.radius * 2 });
+            drawingLikeCache.push({ minX: pr.center.x - pr.radius, maxX: pr.center.x + pr.radius, minY: pr.center.y - pr.radius, maxY: pr.center.y + pr.radius, size: pr.radius * 2, kind: "C" });
           }
         }
       }
     }
-    const minSize = Math.min(b.width, b.height) * 0.05;
-    let n = 0;
+    // ごく短いもの（矢印の先・文字の飾りなど）は数えない: 短い辺の 5%、細長い四角では長い辺の 2% より短いもの
+    const minSize = Math.max(Math.min(b.width, b.height) * 0.05, Math.max(b.width, b.height) * 0.02);
+    const q = minSize * 0.4; // この幅より近い大きさは「同じ形」とみなす
+    const shapes = new Set();
     for (const d of drawingLikeCache) {
-      if (d.size >= minSize && d.minX >= b.minX && d.maxX <= b.maxX && d.minY >= b.minY && d.maxY <= b.maxY) n++;
+      if (d.size >= minSize && d.minX >= b.minX && d.maxX <= b.maxX && d.minY >= b.minY && d.maxY <= b.maxY) {
+        shapes.add(`${d.kind}:${Math.round((d.maxX - d.minX) / q)}:${Math.round((d.maxY - d.minY) / q)}`);
+      }
     }
-    return n;
+    return shapes.size;
   };
 
   // 表枠 T1, T2... と 本体ループ L1, L2... の堅牢分離
@@ -2404,7 +2410,7 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
     const hasRulings = rulings.h >= 1 && rulings.v >= 1;
     // 文字が多いだけで表とみなす場合（見出し語が無い場合）は、中に図らしい線があれば表にしない（詳細図の枠）
     const tableByTexts = manyTexts && (!needsRulings || hasRulings);
-    //   図らしい線 = 斜めの線・円弧・円が 4 本以上、または、内側の線の大半が罫線でない短い線（罫線の割合が 3 割未満）
+    //   図らしい線 = 形の違う斜めの線・円弧・円が 4 種類以上、または、内側の線の大半が罫線でない短い線（罫線の割合が 3 割未満）
     const drawingInside = tableByTexts && !(hasTableKeyword && insideTextValues.length >= 4)
       ? (countDrawingLikeInside(b) >= 4 || (needsRulings && rulings.rulingRatio < 0.3))
       : false;

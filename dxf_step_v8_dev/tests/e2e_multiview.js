@@ -8,6 +8,7 @@
 //     K5 正面図・側面図の輪郭を立てて押し出す（位置と大きさ・裏返し）／足りない値では止まる
 //     K6 作業の保存 → 開き直しで、外した範囲と部品の指定が保たれる
 //     L1 AI に渡す件数（標準・少なめ・多め）／番号は変わらない　L2 番号付きの図に全部の札があり、重ならない（V8.13）
+//     L3 上限の外の番号を 2D で確かめられる／密集した図面では札の重なりを知らせる／中身が変わらないなら渡し直しを求めない
 const { chromium } = require('playwright');
 const { installUi, openCards } = require('./_ui_helper.js');
 const { multiViewBoxDxf, manyShapesDxf } = require('./_dxf_writer.js');
@@ -24,6 +25,8 @@ const BOX_SPLIT_DXF = path.join(OUT, 'multiview_box_split.dxf');
 fs.writeFileSync(BOX_SPLIT_DXF, multiViewBoxDxf({ splitFrame: true }).toString());
 const MANY_DXF = path.join(OUT, 'many_shapes.dxf');
 fs.writeFileSync(MANY_DXF, manyShapesDxf().toString());
+const DENSE_DXF = path.join(OUT, 'many_shapes_dense.dxf');
+fs.writeFileSync(DENSE_DXF, manyShapesDxf({ dense: true }).toString());
 const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8_recipe', unit: 'mm', scale: 1, scaleBasis: '平面図の幅 500 ÷ L1.wRaw 500 = 1.0', originLoopId: 'L1' }, o)) + '\n```';
 
 (async () => {
@@ -342,7 +345,7 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await T.loadDxf(MANY_DXF);
     ok('（前提）輪郭 100 個・円 200 個の図面', /L:100 \/ N:200 \/ T:0/.test(await T.txt('dxf-struct-badge')), await T.txt('dxf-struct-badge'));
     let note = await T.note();
-    ok('L1 標準: 上限を超えていることと、増やし方を画面で知らせる', /件数上限 画面・図・AI 用データに出すのは L1〜L80 \/ N1〜N150 までです（全部で 輪郭 100 個・円 200 個）。下の「AI に渡す件数」を増やすか/.test(note), note.slice(note.indexOf('件数上限'), note.indexOf('件数上限') + 140));
+    ok('L1 標準: 上限を超えていることと、増やし方を画面で知らせる', /件数上限 画面・図・AI 用データに出すのは、輪郭は L1〜L80（全部で 100 個）、円は N1〜N150（全部で 200 個）までです。下の「AI に渡す件数」を増やすか/.test(note), note.slice(note.indexOf('件数上限'), note.indexOf('件数上限') + 140));
     const pStd = await T.copyPrompt();
     const stStd = (await T.txt('prompt-copy-status')).replace(/\s+/g, ' ');
     ok('L1 標準: 輪郭 80・円 150 まで渡し、一部だけであることを AI にも伝える', pStd.payload.bodyLoops.length === 80 && pStd.payload.nozzleGroups.length === 150 && /件数上限のため一部のみ送信: 閉ループ 80\/100件 \/ 円 150\/200件/.test(pStd.payload.meta.truncated || '') && /件数上限のため一部のみ送信 閉ループ 80\/100件 \/ 円 150\/200件（下の「AI に渡す件数」を増やすか/.test(stStd), stStd.slice(0, 200));
@@ -391,6 +394,13 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     const pSm = await T.copyPrompt();
     ok('L1 少なめ: 輪郭 25・円 45 まで', pSm.payload.bodyLoops.length === 25 && pSm.payload.nozzleGroups.length === 45 && /閉ループ 25\/100件 \/ 円 45\/200件/.test(pSm.payload.meta.truncated || '') && pSm.xid === pStd.xid);
     ok('L1 少なめ: 2D 画面の番号も N45 まで', await page.locator('g.auto-badge[data-autoid="N45"]').count() === 1 && await page.locator('g.auto-badge[data-autoid="N46"]').count() === 0);
+    // 選んでいる番号は、上限の外でも 2D に出たまま（「多め」で N200 を選んでから「少なめ」にしても、見えない図形を選んだ状態にならない）
+    await page.selectOption('#selAiAmount', 'large'); await page.waitForTimeout(400);
+    await page.locator('g.auto-badge[data-autoid="N200"]').dispatchEvent('click'); await page.waitForTimeout(300);
+    const popOpen = await page.locator('#balloonPopover.open').count();
+    await page.selectOption('#selAiAmount', 'small'); await page.waitForTimeout(400);
+    ok('L3 選んでいる番号（N200）は、件数を減らしても 2D に出たまま', popOpen === 1 && await page.locator('g.auto-badge[data-autoid="N200"]').count() === 1 && await page.locator('g.auto-badge[data-autoid="N199"]').count() === 0, String(popOpen));
+    await page.keyboard.press('Escape'); await page.waitForTimeout(200);
     // 上限の外の番号（L90）を使った回答でも、同じ図形を指して 3D を作れる
     await T.paste(recipeOf({ extractionId: pSm.xid, scaleBasis: '寸法 1200 ÷ L1.wRaw 1200 = 1.0', bodies: [
       { name: '本体', kind: 'EXTRUDE_LOOP', sourceId: 'L1', zStartMm: 0, heightMm: 500, isAssumed: false },
@@ -399,6 +409,8 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     const l90 = pLg.payload.bodyLoops[89];
     const done = (await page.evaluate(() => window.__done)).pop();
     const kg = done.find((b) => b.name === '金具');
+    const rowsSm = await T.bodies();
+    ok('L3 上限の外の番号を使う部品には「AI に渡していない番号 L90」と出し、その図形を 2D に出す（上限内の L1 には出さない）', /AI に渡していない番号 L90/.test(rowsSm[1] || '') && !/AI に渡していない番号/.test(rowsSm[0] || '') && await page.locator('g.auto-badge[data-autoid="L90"]').count() === 1 && await page.locator('g.auto-badge[data-autoid="L89"]').count() === 0, (rowsSm[1] || '').slice(0, 120));
     ok('L1 件数を減らしたあとでも、上限の外の番号（L90）は同じ図形を指す（位置と大きさが合う）', Boolean(kg) && Math.abs((kg.max[0] - kg.min[0]) - l90.wRaw) < 0.2 && Math.abs((kg.min[0] + kg.max[0]) / 2 - (l90.cx - pLg.payload.bodyLoops[0].minX)) < 0.2 && kg.min[2] === 500 && kg.max[2] === 520, JSON.stringify([kg, l90]));
 
     // --- 設定を覚える／でたらめな設定は無視する
@@ -413,6 +425,33 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await T.loadDxf(MANY_DXF);
     const pBad = await T.copyPrompt();
     ok('L2 保存領域にでたらめな設定があっても、無視して「標準」で動く', v1 === 'standard' && v2 === 'standard' && pBad.payload.bodyLoops.length === 80 && pBad.payload.nozzleGroups.length === 150, `${v1} / ${v2}`);
+    await page.evaluate(() => localStorage.removeItem('v8_ai_amount'));
+
+    // --- 図形が密集した図面: 札を置く場所が足りないときは、重ねて置いた枚数を図の見出しと画面で知らせる（黙って重ねない）
+    await page.selectOption('#selAiAmount', 'large'); await page.waitForTimeout(300);
+    await T.loadDxf(DENSE_DXF);
+    const pd = await pngCheck(200, 200, 'dense');
+    const stD = await T.status();
+    const mH = /番号の札 (\d+) 枚が重なっています（図形が密集）/.exec(pd.head), mS = /番号の札 (\d+) 枚が、ほかの札と重なっています（図形が密集）。.*「いま見えている範囲だけ」.*「少なめ」/.exec(stD);
+    ok('L3 密集した図面: 札は全部描き、重ねて置いた枚数を図の見出しと画面で知らせる', pd.allL && pd.allN && pd.ov > 0 && Boolean(mH) && Boolean(mS) && mH[1] === mS[1] && Number(mH[1]) > 0, JSON.stringify([pd.ov, pd.head.slice(-40), stD.slice(-150)]));
+    // 密集部を拡大して「いま見えている範囲だけ」の図にすれば、重ならない
+    await page.selectOption('#selPngScope', 'VIEWPORT');
+    await page.locator('#chkShowSmallLoops').check(); await page.waitForTimeout(300);
+    const bb = await page.locator('path.auto-shape[data-autoid="L50"]').boundingBox();
+    await page.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    for (let i = 0; i < 14; i++) { await page.mouse.wheel(0, -300); await page.waitForTimeout(80); }
+    await page.waitForTimeout(300);
+    const pv = await pngCheck(0, 0, 'dense_zoom');
+    ok('L3 密集部を拡大して「いま見えている範囲だけ」の図にすると、札は重ならず、知らせも出ない', pv.ov === 0 && pv.n >= 4 && !/重なっています/.test(pv.head) && !/重なっています/.test(await T.status()), JSON.stringify([pv.n, pv.ov, pv.head.slice(-30)]));
+    await page.selectOption('#selPngScope', { index: 0 });
+    await page.evaluate(() => localStorage.removeItem('v8_ai_amount'));
+
+    // --- 上限に収まっている図面では、件数を変えても渡し直しを求めない
+    await page.reload(); await page.waitForTimeout(800);
+    await T.loadDxf(BOX_DXF);
+    await T.copyPrompt();
+    await page.selectOption('#selAiAmount', 'large'); await page.waitForTimeout(500);
+    ok('L3 上限に収まっている図面では、件数を変えても「渡し済み」の印を消さない（渡し直しは不要と知らせる）', /✓/.test(await page.locator('#btnCopyV8Prompt').innerText()) && /この図面では、AI に渡す中身は変わりません（渡し直しは不要です）/.test(await T.status()), await T.status());
     await page.evaluate(() => localStorage.removeItem('v8_ai_amount'));
     ok('L ページのエラー 0 件・外部への通信 0 件', S.errors.length === 0 && S.ext.length === 0, S.errors.concat(S.ext).join(' | '));
     await T.ctx.close();
