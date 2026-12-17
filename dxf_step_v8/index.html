@@ -780,6 +780,7 @@
       V8_MAX_ABS_MM,
       V8_THIN_BODY_MM,
       summarizeThinBodies,
+      findStackedPlanOutlines,
       buildV8PromptPackage,
       parseV8RecipeText,
       renderAnnotatedPngBlob
@@ -1376,11 +1377,15 @@
         if (b.kind === "CYLINDER" && !(Number(b.diameterMm) > 0)) { const nz = b.nozzleId ? findV6Item(b.nozzleId) : null; return { ...b, diameterMm: kMm && nz?.diameterRaw > 0 ? nz.diameterRaw * kMm : null }; }
         return b;
       }));
+      const dup = findStackedPlanOutlines(r.bodies);
+      const dupHtml = dup.length > 0
+        ? `<div class="badge-warn" id="dup-warn" style="display:block;white-space:normal;margin-bottom:6px;padding:6px;"><strong>⚠ 同じ場所に、同じ形が重なっています:</strong><br>・${dup.slice(0, 5).map((d) => `「${escapeHtml(d.a)}」と「${escapeHtml(d.b)}」は、同じ輪郭 ${escapeHtml(d.sourceId)} を、重なる高さの範囲で使っています`).join("<br>・")}${dup.length > 5 ? `<br>・ほか ${dup.length - 5} 組` : ""}<br>平面図の輪郭は、置く位置を変えられません（xMm / yMm は使いません）。どちらかを OFF にするか、数だけ要るときは、AI に「直方体（BOX）で、位置を書いて作って」と頼んでください。<div style="margin-top:3px; opacity:0.8;">※これは知らせるだけで、3D の作成は止めません。</div></div>`
+        : "";
       const m2 = (v) => (v / 1e6).toLocaleString(undefined, { maximumFractionDigits: 2 });
       const m3 = (v) => (v / 1e9).toLocaleString(undefined, { maximumFractionDigits: 3 });
-      box.innerHTML = thin.warn
+      box.innerHTML = dupHtml + (thin.warn
         ? `<div class="badge-warn" id="thin-warn" style="display:block;white-space:normal;margin-bottom:6px;padding:6px;"><strong>⚠ 薄い板のような部品が多い回答です:</strong> ON の部品 ${thin.total} 個のうち ${thin.thin} 個が、厚さ ${V8_THIN_BODY_MM} mm 未満です（${thin.names.map(escapeHtml).join("、")}${thin.thin > thin.names.length ? " ほか" : ""}）。いちばん大きい板は 約 ${m2(thin.maxFaceMm2)} m² ありますが、立体の部品は、合わせて 約 ${m3(thin.solidVolMm3)} m³ しかありません。<br>正面から見た形を、板の厚さだけ押し出した回答かもしれません。3D で確かめて、板ばかりのときは、AI に次のように頼んで作り直してもらってください:「箱・カバー・ダクトは、板ではなく、中身の詰まった立体として作ってください。押し出す長さは、板の厚さではなく、その部品の奥行にしてください。」<div style="margin-top:3px; opacity:0.8;">※これは知らせるだけで、3D の作成は止めません（本体が立体で、扉・ふたが薄い板、という回答では出ません）。</div></div>`
-        : "";
+        : "");
     }
 
     function flagGapClosedBodies(r) {
@@ -1422,11 +1427,32 @@
      * 人が「確定」にしていても、黙って動かしたまま確定にはしない。仮定に戻して知らせる。
      */
     function demoteMovedSideParts(r) {
-      if (!r || !v6Struct) return 0;
-      const hit = sideNozzleParts(r).filter((pt) => hasExplicitXY(pt));
+      if (!r) return 0;
+      // 円 N# が、いまの抽出結果にあるかどうかは見ない（レイヤーを非表示にしたまま開くと、あとで表示に戻したときに
+      // 確定のまま動いてしまうため。N# が無い部品は、もともと X・Y の値に置かれていたので、戻しすぎても害は無い）
+      const hit = [...(r.bodies || []).filter((b) => b.kind === "CYLINDER"), ...(r.flanges || [])]
+        .filter((pt) => isSideAxisPart(pt) && pt.nozzleId && hasExplicitXY(pt));
       for (const pt of hit) { pt.isAssumed = true; pt.confirmedByUser = false; }
       if (hit.length > 0 && Array.isArray(r.assumptions) && !r.assumptions.includes(OLD_POS_RULE_ASSUMPTION)) r.assumptions.push(OLD_POS_RULE_ASSUMPTION);
       return hit.length;
+    }
+    /**
+     * 【V8.16】フランジの向き・X・Y を画面で変えたとき: 置く位置（または、その決め方）が変わったら、「確定」のままにしない。
+     * before = 変える前の resolvePartXYMm の結果。縮尺が未設定で座標を比べられないときは、決め方（円 N# / X・Y の値）で比べる。
+     * 戻したときは、理由の文を返す（戻さなかったときは ""）。
+     */
+    function demoteFlangeIfPositionChanged(f, before, what) {
+      const after = resolvePartXYMm(f);
+      const viaOf = (ps) => (ps.ok ? ps.via : (ps.pendingScale ? "NOZZLE" : "NONE"));
+      const cmp = before.ok && after.ok;
+      const moved = cmp ? (before.x !== after.x || before.y !== after.y) : (viaOf(before) !== viaOf(after) && viaOf(before) !== "NONE" && viaOf(after) !== "NONE");
+      const sideNoXY = Boolean(after.sideNoXY) || (Boolean(after.pendingScale) && isSideAxisPart(f));
+      if (f.isAssumed || !(moved || sideNoXY)) return "";
+      f.isAssumed = true; f.confirmedByUser = false;
+      const why = moved ? (cmp ? `置く位置が X ${before.x} / Y ${before.y} から X ${after.x} / Y ${after.y} に変わりました` : "置く位置の決め方（円の位置 / X・Y の値）が変わりました") : "横向きなのに X・Y の値がありません";
+      addCadLog(`[仮定に戻す] No.${f.tagNo} ${f.name}: ${what}ため、${why}。位置を確かめてください。`);
+      setStatus(`No.${f.tagNo} ${f.name}: ${what}ため、${why}。「仮定」に戻しました。位置を確かめてください。`);
+      return why;
     }
     /** 現在の抽出結果に対して、レシピ各部品の参照IDの指紋を記録する（レシピ受信時・手動追加時） */
     function stampRecipeRefSigs(onlyMissing = false) {
@@ -2454,6 +2480,7 @@
       handoff = { prompt: false, png: false }; refreshHandoffMarks();
       // 再抽出で L#/N# の番号が振り直されることがある。レシピが指す図形が変わっていないか照合する。
       const staleCnt = checkRecipeRefSigs();
+      if (userState.v8Recipe) flagSidePositionParts(userState.v8Recipe); // 再抽出で円 N# が見つかるようになった、横向きで X・Y の無い部品
       renderRecipeUI();
       markCadDirty();
       if (staleCnt > 0) {
@@ -3194,16 +3221,7 @@
           const f = r.flanges[+el.dataset.fDir];
           const before = resolvePartXYMm(f);
           f.axisDir = el.value;
-          const after = resolvePartXYMm(f);
-          // 向きを変えたことで、置く位置の決め方（円 N# の位置 ⇔ X・Y の値）が変わって部品が動くとき、
-          // または、横向きなのに X・Y の値が無いときは、「確定」のままにしない
-          const moved = before.ok && after.ok && (before.x !== after.x || before.y !== after.y);
-          if (!f.isAssumed && (moved || after.sideNoXY)) {
-            f.isAssumed = true; f.confirmedByUser = false;
-            const why = moved ? `置く位置が X ${before.x} / Y ${before.y} から X ${after.x} / Y ${after.y} に変わりました` : `横向きなのに X・Y の値がありません`;
-            addCadLog(`[仮定に戻す] No.${f.tagNo} ${f.name}: 向きを ${f.axisDir} に変えたため、${why}。位置を確かめてください。`);
-            setStatus(`No.${f.tagNo} ${f.name}: 向きを変えたため、${why}。「仮定」に戻しました。位置を確かめてください。`);
-          }
+          demoteFlangeIfPositionChanged(f, before, `向きを ${f.axisDir} に変えた`);
           renderRecipeUI(); markCadDirty();
         }));
         for (const [attr, key, lbl] of [["data-f-x", "xMm", "X"], ["data-f-y", "yMm", "Y"]]) {
@@ -3211,10 +3229,11 @@
             const f = r.flanges[+el.getAttribute(attr)];
             // 「12e」のような、数値として読めない入力は、ブラウザが空として返す。「空にした」と取り違えない
             if (el.validity && el.validity.badInput) { el.value = f[key] == null ? "" : String(f[key]); setStatus(`取付面の中心 ${lbl} は数値で入れてください（元の値に戻しました）。`); return; }
-            if (el.value.trim() === "") { f[key] = null; renderRecipeUI(); markCadDirty(); return; }
+            const before = resolvePartXYMm(f);
+            if (el.value.trim() === "") { f[key] = null; demoteFlangeIfPositionChanged(f, before, `取付面の中心 ${lbl} を空にした`); renderRecipeUI(); markCadDirty(); return; }
             const v = parseFloat(el.value);
             if (!Number.isFinite(v) || Math.abs(v) > V8_MAX_ABS_MM) { el.value = f[key] == null ? "" : String(f[key]); setStatus(`取付面の中心 ${lbl} は数値で入れてください（大きすぎる値も使えません。元の値に戻しました）。`); return; }
-            f[key] = v; renderRecipeUI(); markCadDirty();
+            f[key] = v; demoteFlangeIfPositionChanged(f, before, `取付面の中心 ${lbl} を変えた`); renderRecipeUI(); markCadDirty();
           }));
         }
         fEl.querySelectorAll("[data-f-hi]").forEach((el) => el.addEventListener("click", () => focusAndOpenPopover(el.dataset.fHi)));
@@ -3231,7 +3250,7 @@
       evaluateV8Gates();
     }
 
-    selUnit.addEventListener("change", () => { userState.v8Recipe.unit = selUnit.value; markCadDirty(); });
+    selUnit.addEventListener("change", () => { userState.v8Recipe.unit = selUnit.value; renderRecipeUI(); markCadDirty(); });
     inpScale.addEventListener("change", () => {
       const v = parseFloat(inpScale.value);
       if (v > 0 && Number.isFinite(v)) {
@@ -4184,6 +4203,7 @@
           if (reextractTimer) { clearTimeout(reextractTimer); reextractTimer = null; }
           if (filterSig() !== extractedFilterSig) { extractDxfStructure(); handoff = { prompt: false, png: false }; refreshHandoffMarks(); }
           const staleCnt = checkRecipeRefSigs();
+          if (userState.v8Recipe) flagSidePositionParts(userState.v8Recipe); // 再抽出で円 N# が見つかるようになった、横向きで X・Y の無い部品
           renderRecipeUI(); markCadDirty();
           workDirty = false; // 読み込んだ直後は、保存済みの内容と同じ
           if (staleCnt > 0) {

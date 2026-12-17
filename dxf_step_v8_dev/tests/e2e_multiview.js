@@ -953,6 +953,67 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await openCards(page);
     rows = await flRows();
     ok('O8 上向きの部品だけの古い作業ファイルは、確定のまま（位置の決め方は変わっていない）', !/仮定モデル/.test(rows[0]) && !/V8\.15 以前に保存した作業です/.test(await card3()), rows[0].slice(0, 140));
+    // --- O9: 【2 巡目の見直し】古い作業ファイルで、円 N# がいまの抽出に無い状態（レイヤーを非表示にしていた、など）でも、仮定に戻す
+    //   （あとで見えるように戻したとき、確定のまま、置く位置だけが変わるのを防ぐ）
+    //   ここでは、抽出に無い番号（N99）を指す作業ファイルで確かめる（表示の設定を変えると、あとの試験の番号が変わるため）
+    const wHid = JSON.parse(JSON.stringify(wOld));
+    wHid.v8Recipe.flanges[0].nozzleId = 'N99';
+    const wfHid = path.join(OUT, 'side_work_old_hidden.json'); fs.writeFileSync(wfHid, JSON.stringify(wHid));
+    await page.setInputFiles('#projectFileInput', wfHid); await page.waitForTimeout(1500);
+    await openCards(page);
+    rows = await flRows();
+    ok('（前提）フランジは、いまの抽出に無い円（N99）を指している', /N99/.test(rows[0]) && !p.payload.nozzleGroups.some((n) => n.id === 'N99'), rows[0].slice(0, 200));
+    ok('O9 【安全】【2 巡目の見直し】古い作業ファイルは、円 N# が見えない状態で開いても、横向き（X・Y あり）の確定の部品を仮定に戻す', /仮定モデル/.test(rows[0]) && /V8\.15 以前に保存した作業です。横向きの部品のうち/.test(await card3()), rows[0].slice(0, 200));
+
+    // --- O10: 【2 巡目の見直し】確定の横向きフランジの X・Y を画面で変える・空にする → 置く位置が動くので、仮定に戻す
+    await page.setInputFiles('#projectFileInput', wf); await page.waitForTimeout(1500);
+    await openCards(page);
+    ok('（前提）確定の横向きフランジ（X 0 / Y 300）', !/仮定モデル/.test((await flRows())[0]) && await page.locator('[data-f-x="0"]').inputValue() === '0');
+    await page.locator('[data-f-y="0"]').fill('200'); await page.locator('[data-f-y="0"]').dispatchEvent('change');
+    rows = await flRows();
+    ok('O10 【安全】確定のフランジの Y を 300 → 200 に変えると、仮定に戻して知らせる（記録にも残る）', /仮定モデル/.test(rows[0]) && /位置 X 0 \/ Y 200/.test(rows[0]) && /取付面の中心 Y を変えたため、置く位置が X 0 \/ Y 300 から X 0 \/ Y 200 に変わりました/.test(await T.status()) && /\[仮定に戻す\] No\.1 接続口: 取付面の中心 Y を変えたため/.test(await T.txt('cad-log')), rows[0].slice(0, 140) + ' / ' + (await T.status()));
+    await page.locator('[data-f-ass="0"]').click();
+    ok('（前提）もう一度、人が確定にした', !/仮定モデル/.test((await flRows())[0]));
+    await page.locator('[data-f-y="0"]').fill('200'); await page.locator('[data-f-y="0"]').dispatchEvent('change');
+    ok('O10 同じ値を入れ直しただけ（置く位置は変わらない）なら、確定のまま', !/仮定モデル/.test((await flRows())[0]));
+    await page.locator('[data-f-x="0"]').fill(''); await page.locator('[data-f-x="0"]').dispatchEvent('change');
+    rows = await flRows();
+    ok('O10 【安全】確定のフランジの X を空にすると、円 N# の位置（X 350 / Y 150）へ動くので、仮定に戻して知らせる', /仮定モデル/.test(rows[0]) && /横向き: 位置を確かめてください/.test(rows[0]) && /取付面の中心 X を空にしたため、置く位置が X 0 \/ Y 200 から X 350 \/ Y 150 に変わりました/.test(await T.status()), rows[0].slice(0, 140) + ' / ' + (await T.status()));
+
+    // --- O11: 【2 巡目の見直し】縮尺が未設定のとき（座標を比べられない）でも、向きを変えて置く位置の決め方が変わるなら、仮定に戻す
+    await T.paste(recipeOf({ extractionId: p.xid, scale: null, scaleBasis: '', bodies: [BODY], flanges: [Object.assign({}, FL, { axisDir: '+Z', zBaseMm: 700, xMm: 0, yMm: 300, isAssumed: false })] }));
+    rows = await flRows();
+    const scaleEmpty = await page.locator('#inpScale').inputValue();
+    ok('（前提）縮尺が未設定の回答（上向きで確定のフランジ。xMm 0 / yMm 300 もある）', scaleEmpty === '' && rows.length === 1 && !/仮定モデル/.test(rows[0]), scaleEmpty + ' / ' + (rows[0] || '').slice(0, 140));
+    await page.locator('[data-f-dir="0"]').selectOption('-Z');
+    ok('O11 縮尺が未設定でも、向きを -Z にしただけ（決め方は円 N# のまま）なら、確定のまま', !/仮定モデル/.test((await flRows())[0]));
+    await page.locator('[data-f-dir="0"]').selectOption('-X');
+    rows = await flRows();
+    ok('O11 【安全】縮尺が未設定でも、向きを -X にして決め方が「円の位置 → X・Y の値」に変わるときは、仮定に戻して知らせる', /仮定モデル/.test(rows[0]) && /向きを -X に変えたため、置く位置の決め方（円の位置 \/ X・Y の値）が変わりました/.test(await T.status()), rows[0].slice(0, 140) + ' / ' + (await T.status()));
+
+    // --- O12: 【2 巡目の見直し】単位を変えたら、薄い板の知らせを数え直す。同じ輪郭の重なりは、いまの部品の状態から知らせる
+    const bigBase = Object.assign({}, smallBase, { heightMm: 5000 });
+    n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [bigBase, ...plates], flanges: [] }));
+    await waitNext(n0);
+    ok('（前提）単位 mm では、立体の部品（台）が十分あるので、薄い板の知らせは出ない', await page.locator('#thin-warn').count() === 0);
+    await page.locator('#selUnit').selectOption('m');
+    ok('O12 【2 巡目の見直し】単位を m に変えると（図面の輪郭の板が 100 万倍の面積になる）、すぐ数え直して知らせる', await page.locator('#thin-warn').count() === 1, (await page.locator('#recipe-thin-box').innerText()).slice(0, 160));
+    await page.locator('#selUnit').selectOption('mm');
+    ok('O12 単位を mm に戻すと、知らせが消える', await page.locator('#thin-warn').count() === 0);
+    const LEG = { name: '脚1', kind: 'EXTRUDE_LOOP', sourceId: 'L1', zStartMm: 0, heightMm: 100, isAssumed: false };
+    n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [LEG, Object.assign({}, LEG, { name: '脚2', xMm: 2000 }), Object.assign({}, LEG, { name: '上段', zStartMm: 100, heightMm: 50 }), Object.assign({}, LEG, { name: 'くり抜き', booleanOp: 'CUT', zStartMm: 20, heightMm: 30 })], flanges: [] }));
+    await waitNext(n0);
+    const dw = (await page.locator('#dup-warn').innerText().catch(() => '')).replace(/\s+/g, ' ');
+    ok('O12 平面図の同じ輪郭を、同じ高さで 2 回使う回答 → 「同じ場所に、同じ形が重なっています」と知らせる（積み重ね・くり抜きは数えない）', /同じ場所に、同じ形が重なっています/.test(dw) && /「脚1」と「脚2」は、同じ輪郭 L1 を、重なる高さの範囲で使っています/.test(dw) && !/上段/.test(dw) && !/くり抜き/.test(dw), dw.slice(0, 300));
+    ok('O12 読み込み時の注意（黄色の枠）には、同じ文を二重に出さない', !/同じ輪郭 L1/.test(await page.locator('#recipe-unknowns-box').innerText().catch(() => '')));
+    await page.locator('[data-b-chk="1"]').uncheck();
+    ok('O12 【2 巡目の見直し】片方（脚2）を OFF にすると、知らせがすぐ消える', await page.locator('#dup-warn').count() === 0);
+    await page.locator('[data-b-chk="1"]').check();
+    ok('O12 ON に戻すと、もう一度出る', await page.locator('#dup-warn').count() === 1);
+    await page.locator('[data-b-h="1"]').fill('100'); await page.locator('[data-b-h="1"]').dispatchEvent('change');
+    ok('O12 高さを入れ直しても（重なったまま）、知らせは出たまま', await page.locator('#dup-warn').count() === 1);
     ok('O ページのエラー 0 件・外部への通信 0 件', S.errors.length === 0 && S.ext.length === 0, S.errors.concat(S.ext).join(' | '));
     await T.ctx.close();
   });

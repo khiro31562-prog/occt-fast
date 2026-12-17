@@ -395,7 +395,7 @@ export function buildV8PromptPackage({
     "B. BOX … 直方体。左手前下の角 (xMm, yMm, zStartMm) と、widthMm（X方向）・depthMm（Y方向）・heightMm（Z方向）を寸法値で指定する。どの図で見ても四角い部品と、使える輪郭 (L# / S# / R#) が無い部分だけに使う。",
     "C. CYLINDER … 円筒。nozzleId に平面図上の円 N# を指定する（位置は自動）か、xMm, yMm を指定する。zStartMm、diameterMm、heightMm（長さ）、axisDir（+Z / -Z / +X / -X / +Y / -Y。省略時は +Z＝上向き）、中空なら wallThicknessMm。",
     "   - 横向き（axisDir が +X / -X / +Y / -Y）の円筒は、平面図では円に見えません。始まりの面の中心を xMm, yMm, zStartMm（中心の高さ）に数値で書くこと。そこから axisDir の向きへ heightMm だけ伸びます。正面図・側面図の円 N# を nozzleId に書いてもよいが、位置には xMm / yMm が使われます。",
-    "   - 曲がりのある管は、まっすぐな部分だけを CYLINDER で作り、曲がりの部分は作らずに unknowns に書く。",
+    "   - 曲がりのある丸い管（エルボなど）は、まっすぐな部分だけを CYLINDER で作り、曲がりの部分は作らずに unknowns に書く（図の形を押し出すと、断面が四角になってしまうため）。",
     "D. フランジ（flanges 配列）の向きと位置 … axisDir は、フランジの面が向く向き（省略時は +Z＝上向き）。projectionLengthMm は、取付面（管の根元）からフランジの面までの長さ。",
     "   - 上向き・下向き（+Z / -Z）: 位置は nozzleId の円 N#（平面図上の円）から決まる。zBaseMm は取付面の高さ。",
     "   - 横向き（+X / -X / +Y / -Y）: 平面図では円に見えないので、取付面の中心を xMm, yMm, zBaseMm の 3 つで必ず書くこと（zBaseMm は中心の高さ。取付面の位置は、±X なら xMm、±Y なら yMm）。例: 右の面 X=3360 から右へ出る口 → \"axisDir\": \"+X\", \"xMm\": 3360, \"yMm\": 700, \"zBaseMm\": 600。正面図・側面図の円 N# を nozzleId に書いてもよい（位置には xMm / yMm が使われ、N# は規格の寸法との見比べに使われます）。",
@@ -416,8 +416,8 @@ export function buildV8PromptPackage({
     "【形の作り方の方針】",
     "- 対象物を「奥行（または幅）が同じかたまり」に分けて考え、かたまりごとに 1 つの部品にする。直方体を積み上げるだけの回答にしないこと（図に斜めの辺や段が見えているのに BOX だけで組むのは誤り）。",
     "- 平面図が無い図面、または平面図では形が分からない図面では、正面図の外形 S#（または領域 R#）を workPlane \"XZ\" で、側面図・平面図から読んだ奥行だけ押し出して本体にする。",
-    "- 正面図の外形のうち、奥行が本体と違う部分（ダクト・配管・付属の箱・架台など）は、その部分の R# / L# を別の部品にして、それぞれの奥行と位置（yMm と extrudeMm）で押し出す。このとき本体には、その部分を除いた R# を使うこと。同じ場所を二重に作らない（S# 全体を押し出したら、その中の R# を同じ範囲でもう一度作らない）。",
-    "- 側面図にだけ見えている出っ張り（側面へ出るダクト・エルボ・配管など）は、側面図の R# / L# / S# を workPlane \"YZ\" で押し出して足す。",
+    "- 正面図の外形のうち、奥行が本体と違う部分（ダクト・付属の箱・架台の部材など）は、その部分の R# / L# を別の部品にして、それぞれの奥行と位置（yMm と extrudeMm）で押し出す。このとき本体には、その部分を除いた R# を使うこと。同じ場所を二重に作らない（S# 全体を押し出したら、その中の R# を同じ範囲でもう一度作らない）。",
+    "- 側面図にだけ見えている出っ張り（側面へ出るダクト・フードなど）は、側面図の R# / L# / S# を workPlane \"YZ\" で押し出して足す。",
     "- 押し出す方向の範囲（XZ なら yMm 〜 yMm+extrudeMm、YZ なら xMm 〜 xMm+extrudeMm）は、もう一方の図（側面図・平面図）の寸法から決め、reason に根拠を書くこと。図から読めない場合は \"isAssumed\": true にする。",
     "- \"closedGaps\" の付いた S# と、\"fromGap\": true の R# は、線のすき間（ほかの部品の陰で線が切れている所など）を、ツールがまっすぐ結んでふさいだ形です。使う場合は \"isAssumed\": true にし、assumptions にその旨を書くこと。",
     "- \"beforeClosingOf\": \"S1\" の付いた S# は、S1 の、すき間をふさぐ前の形（図面の線どおりの形）です。すき間が、実物でも開いている所（切り欠き・溝など）であれば、こちらを使うこと。同じ図を、ふさいだ形とふさぐ前の形の両方で作らないこと。",
@@ -668,6 +668,29 @@ export function summarizeThinBodies(bodies, limitMm = V8_THIN_BODY_MM) {
     total, thin, names: thinNames.slice(0, 3), maxFaceMm2, solidVolMm3, solidUnknown,
     warn: thin >= V8_THIN_WARN_MIN_COUNT && maxFaceMm2 > 0 && solidUnknown === 0 && solidVolMm3 < needVolMm3
   };
+}
+
+/**
+ * 【V8.16】平面図の輪郭（上へ押し出す形）は、置く位置を変えられない（位置は輪郭そのものの位置。xMm / yMm は使わない）。
+ *   同じ輪郭を、重なる高さの範囲で 2 回以上使っている部品の組を返す（同じ場所に同じ形が重なる。知らせるためだけ）。
+ *   OFF の部品・くり抜き（CUT）・正面図 / 側面図の形（XZ / YZ）は数えない。高さがちょうど接するだけ（積み重ね）は重なりとしない。
+ */
+export function findStackedPlanOutlines(bodies) {
+  const out = [];
+  const seen = new Map();
+  for (const b of Array.isArray(bodies) ? bodies : []) {
+    if (!b || typeof b !== "object" || b.enabled === false || b.kind !== "EXTRUDE_LOOP" || !b.sourceId) continue;
+    if (b.workPlane === "XZ" || b.workPlane === "YZ" || b.booleanOp === "CUT") continue;
+    const h = Number(b.heightMm);
+    if (!(Number.isFinite(h) && h > 0)) continue;
+    const z0 = Number(b.zStartMm) || 0, z1 = z0 + h;
+    const list = seen.get(b.sourceId) || [];
+    const prev = list.find((q) => z0 < q.z1 - 1e-6 && q.z0 < z1 - 1e-6);
+    if (prev) out.push({ a: String(prev.name || "(名前なし)"), b: String(b.name || "(名前なし)"), sourceId: String(b.sourceId) });
+    list.push({ name: b.name, z0, z1 });
+    seen.set(b.sourceId, list);
+  }
+  return out;
 }
 
 function isBlank(v) {
@@ -975,22 +998,6 @@ export function parseV8RecipeText(rawText, opts = {}) {
       reason: withFillNote(b.reason, filled)
     };
   });
-
-  // 【V8.16】平面図の輪郭（上へ押し出す形）は、置く位置を変えられない（位置は輪郭そのものの位置。xMm / yMm は使わない）。
-  //   同じ輪郭を、重なる高さの範囲で 2 回以上使っている回答は、同じ場所に同じ形が重なる。黙って重ねずに知らせる。
-  {
-    const seen = new Map();
-    for (const b of bodies) {
-      if (b.kind !== "EXTRUDE_LOOP" || !b.sourceId || b.workPlane === "XZ" || b.workPlane === "YZ" || !(b.heightMm > 0)) continue;
-      const z0 = Number(b.zStartMm) || 0, z1 = z0 + b.heightMm;
-      const prev = (seen.get(b.sourceId) || []).find((q) => z0 < q.z1 - 1e-6 && q.z0 < z1 - 1e-6);
-      if (prev) {
-        const note = `「${prev.name}」と「${b.name}」は、同じ輪郭 ${b.sourceId} を、重なる高さの範囲で使っています。平面図の輪郭は置く位置を変えられないため（xMm / yMm は使いません）、同じ場所に重なります。どちらかを OFF にするか、AI に作り直してもらってください。`;
-        if (!autoUnknowns.includes(note)) autoUnknowns.push(note);
-      }
-      seen.set(b.sourceId, [...(seen.get(b.sourceId) || []), { name: b.name, z0, z1 }]);
-    }
-  }
 
   // Support both V8 `flanges` and legacy V6 `interfaceProposals`
   const rawFlangesAll = Array.isArray(parsed.flanges) ? parsed.flanges : (Array.isArray(parsed.interfaceProposals) ? parsed.interfaceProposals : []);

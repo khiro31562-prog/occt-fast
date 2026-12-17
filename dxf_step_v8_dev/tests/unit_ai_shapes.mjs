@@ -318,7 +318,7 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
     ok(`${lbl}: 【安全】図面に根拠の無い部品は作らせない。根拠のある裏面の部品・一部が読めない部品は、isAssumed を true にして根拠を書かせる`, /有ると読めるときだけ作る（isAssumed を true にして、reason に根拠を書く）/.test(pr) && /図面のどこにも根拠が無い部品は、作らないこと（「この種の機器には普通ある」は根拠にならない）/.test(pr) && /読めない値だけを仮に決めて isAssumed を true にして作り、reason に「どの値が仮か」を書く/.test(pr) && /厚さが図から読めなければ、仮の厚さにして isAssumed を true にする/.test(pr) && !/読めないが有る可能性が高いとき/.test(pr));
     ok(`${lbl}: 【安全】フランジの規格・呼び圧力・呼び径は、仮に決めさせない（読めない口は flanges に入れない）`, /フランジの規格・呼び圧力・呼び径は、仮に決めないこと。図から読めない口は flanges に入れず、管の部分だけを CYLINDER で作り、unknowns に「フランジの規格が読めない」と書く/.test(pr) && /規格については standard \/ rating \/ nominalSize \/ facing \/ hasBlindFlange だけを書くこと（寸法は書かない）/.test(pr));
     ok(`${lbl}: 横向きの円筒・フランジは、xMm / yMm と中心の高さを数値で書かせる（N# は位置に使わない）。zBaseMm の意味を向きごとに書く`, /横向き（axisDir が \+X \/ -X \/ \+Y \/ -Y）の円筒は、平面図では円に見えません。始まりの面の中心を xMm, yMm, zStartMm（中心の高さ）に数値で書くこと/.test(pr) && /D\. フランジ（flanges 配列）の向きと位置/.test(pr) && /上向き・下向き（\+Z \/ -Z）: 位置は nozzleId の円 N#（平面図上の円）から決まる。zBaseMm は取付面の高さ/.test(pr) && /取付面の中心を xMm, yMm, zBaseMm の 3 つで必ず書くこと（zBaseMm は中心の高さ。取付面の位置は、±X なら xMm、±Y なら yMm）/.test(pr) && /位置には xMm \/ yMm が使われ、N# は規格の寸法との見比べに使われます/.test(pr) && !/2-2\./.test(pr));
-    ok(`${lbl}: 曲がった管は、まっすぐな部分だけ作らせる（近い形で代用させない）。mirror は形を裏返すだけ、と書く`, /曲がりのある管は、まっすぐな部分だけを CYLINDER で作り、曲がりの部分は作らずに unknowns に書く/.test(pr) && /mirror は、輪郭の形を、囲む四角の中で左右に裏返すだけです/.test(pr));
+    ok(`${lbl}: 曲がった管は、まっすぐな部分だけ作らせる（近い形で代用させない）。mirror は形を裏返すだけ、と書く`, /曲がりのある丸い管（エルボなど）は、まっすぐな部分だけを CYLINDER で作り、曲がりの部分は作らずに unknowns に書く（図の形を押し出すと、断面が四角になってしまうため）/.test(pr) && !/エルボ・架台/.test(pr) && !/曲がったダクト/.test(pr) && /mirror は、輪郭の形を、囲む四角の中で左右に裏返すだけです/.test(pr));
     ok(`${lbl}: 【安全】これまでの決まり（フランジは暗記で書かない・近い形で代用しない・仮定は isAssumed・近い規格に置き換えない）は残っている`, /フランジの詳細寸法（OD・PCD・ボルト穴等）は絶対に暗記で書かないこと/.test(pr) && /近い形で代用せず unknowns に記載すること/.test(pr) && /"isAssumed": true を付け/.test(pr) && /近い規格・近い呼び径に置き換えず/.test(pr));
     ok(`${lbl}: 指示文そのものは、回答として読み込まない（例の値を部品として読まない）`, BR.looksLikeV8Prompt(pr) && BR.parseV8RecipeText(pr).ok === false);
   }
@@ -370,14 +370,30 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
   ok("名前は 3 個まで返す（画面に並べる分）。名前の無い部品は「(名前なし)」", T([box(1, 1, 1), box(1, 1, 1), box(1, 1, 1), box(1, 1, 1), box(1, 1, 1)]).names.length === 3 && T([{ kind: "BOX", widthMm: 1, depthMm: 1, heightMm: 1 }]).names[0] === "(名前なし)");
 
   // 【見直しの指摘】平面図の輪郭は置く位置を変えられない: 同じ輪郭を、重なる高さで 2 回以上使う回答を知らせる
-  const rec = (bodies) => BR.parseV8RecipeText("```json\n" + JSON.stringify({ schema: "v8_recipe", unit: "mm", scale: 1, scaleBasis: "寸法 500 ÷ L1.wRaw 500 = 1.0", originLoopId: "L1", bodies, flanges: [] }) + "\n```");
+  // （2 巡目の見直し）読み込み時の 1 回きりの注意書きではなく、いまの部品の状態から毎回数える（OFF・CUT は数えない）
   const lp = (name, o = {}) => ({ name, kind: "EXTRUDE_LOOP", sourceId: "L1", zStartMm: 0, heightMm: 100, isAssumed: false, ...o });
-  let q = rec([lp("脚1", { xMm: 1000, yMm: 0 }), lp("脚2", { xMm: 2000, yMm: 0 }), lp("脚3", { xMm: 3000, yMm: 0 })]);
-  ok("平面図の同じ輪郭を、同じ高さで 3 回（xMm だけ変えて）使う回答 → 「同じ場所に重なります」と知らせる（2 件）", q.ok && q.recipe.unknowns.filter((u) => /同じ輪郭 L1 を、重なる高さの範囲で使っています/.test(u)).length === 2 && /「脚1」と「脚2」/.test(q.recipe.unknowns.join(" ")), q.ok ? q.recipe.unknowns : q.error);
-  q = rec([lp("下段"), lp("上段", { zStartMm: 100, heightMm: 50 })]);
-  ok("同じ輪郭でも、高さの範囲が重ならない（積み重ね）なら知らせない", q.ok && !q.recipe.unknowns.some((u) => /同じ輪郭/.test(u)), q.ok ? q.recipe.unknowns : q.error);
-  q = rec([lp("正面1", { workPlane: "XZ", xMm: 0, yMm: 0, extrudeMm: 50 }), lp("正面2", { workPlane: "XZ", xMm: 500, yMm: 0, extrudeMm: 50 })]);
-  ok("正面図・側面図の形（XZ / YZ）は、置く位置を変えられるので知らせない", q.ok && !q.recipe.unknowns.some((u) => /同じ輪郭/.test(u)), q.ok ? q.recipe.unknowns : q.error);
+  const D = BR.findStackedPlanOutlines;
+  let d = D([lp("脚1", { xMm: 1000, yMm: 0 }), lp("脚2", { xMm: 2000, yMm: 0 }), lp("脚3", { xMm: 3000, yMm: 0 })]);
+  ok("平面図の同じ輪郭を、同じ高さで 3 回（xMm だけ変えて）使う回答 → 重なりを 2 件返す（脚1 と 脚2 など）", d.length === 2 && d[0].a === "脚1" && d[0].b === "脚2" && d[0].sourceId === "L1", d);
+  d = D([lp("下段"), lp("上段", { zStartMm: 100, heightMm: 50 })]);
+  ok("同じ輪郭でも、高さの範囲が重ならない（積み重ね・ちょうど接する）なら返さない", d.length === 0, d);
+  d = D([lp("下段"), lp("上段", { zStartMm: 99.9, heightMm: 50 })]);
+  ok("高さの範囲が 0.1 mm でも重なれば返す", d.length === 1, d);
+  d = D([lp("正面1", { workPlane: "XZ", xMm: 0, yMm: 0, extrudeMm: 50 }), lp("正面2", { workPlane: "XZ", xMm: 500, yMm: 0, extrudeMm: 50 }), lp("側面1", { workPlane: "YZ" }), lp("側面2", { workPlane: "YZ" })]);
+  ok("正面図・側面図の形（XZ / YZ）は、置く位置を変えられるので返さない", d.length === 0, d);
+  d = D([lp("本体"), lp("くり抜き", { booleanOp: "CUT" })]);
+  ok("くり抜き（CUT）は、同じ輪郭を重ねて使うのが普通なので返さない", d.length === 0, d);
+  d = D([lp("脚1"), lp("脚2", { enabled: false })]);
+  ok("OFF にした部品は数えない（片方を OFF にすれば、知らせは消える）", d.length === 0, d);
+  d = D([lp("脚1"), lp("別の輪郭", { sourceId: "L2" }), { name: "箱", kind: "BOX", widthMm: 1, depthMm: 1, heightMm: 100 }, lp("高さなし", { heightMm: null })]);
+  ok("輪郭が違う部品・BOX・高さの無い部品は返さない", d.length === 0, d);
+  ok("部品の一覧が配列でない・中身が壊れている → 例外にせず、空を返す", D(null).length === 0 && D(undefined).length === 0 && D([null, 1, "x", {}]).length === 0);
+  d = D([lp(undefined), lp("")]);
+  ok("名前の無い部品は「(名前なし)」で返す", d.length === 1 && d[0].a === "(名前なし)" && d[0].b === "(名前なし)", d);
+  {
+    const q = BR.parseV8RecipeText("```json\n" + JSON.stringify({ schema: "v8_recipe", unit: "mm", scale: 1, scaleBasis: "寸法 500 ÷ L1.wRaw 500 = 1.0", originLoopId: "L1", bodies: [lp("脚1"), lp("脚2")], flanges: [] }) + "\n```");
+    ok("読み込み時には unknowns へ書き足さない（画面の知らせ 1 か所だけにする。二重に出さない）", q.ok && !q.recipe.unknowns.some((u) => /同じ輪郭/.test(u)), q.ok ? q.recipe.unknowns : q.error);
+  }
   ok("指示文: 同じ輪郭の使い回しは XZ / YZ だけ。平面図の形は位置を変えられない、と書く", /正面図・側面図の形（workPlane が XZ \/ YZ）は、同じ輪郭の番号を、置く位置を変えて何回使ってもよい。平面図の形（XY）は置く位置を変えられないので/.test(normal) && /無ければ外形の四角で作り、isAssumed を true にして reason に「断面は外形の四角」と書く/.test(normal));
 }
 
