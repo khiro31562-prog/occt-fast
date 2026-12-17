@@ -3524,7 +3524,8 @@
       const srBadges = [];
       (v6Struct.outlines || []).forEach((ol) => {
         if (!showSR && !mustShow.has(ol.id)) return;
-        const bw = (ol.id.length * 8 + 12) / view.zoom, bh = 18 / view.zoom, x = ol.bbox.minX, y = -ol.bbox.maxY - bh - 2 / view.zoom;
+        // ふさぐ前の形の札は、ふさいだ外形の札（同じ角にある）の右どなりに置く
+        const bw = (ol.id.length * 8 + 12) / view.zoom, bh = 18 / view.zoom, x = ol.bbox.minX + (ol.beforeClosingOf ? (String(ol.beforeClosingOf).length * 8 + 15) / view.zoom : 0), y = -ol.bbox.maxY - bh - 2 / view.zoom;
         srBadges.push(`<g class="auto-badge" data-autoid="${ol.id}"><rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="${3 / view.zoom}" fill="${COL_S}" stroke="#000" stroke-width="${1 / view.zoom}"/><text x="${x + bw / 2}" y="${y + bh / 2 + 4.5 / view.zoom}" text-anchor="middle" fill="#fff" font-size="${fsL}" font-weight="bold" font-family="Consolas,sans-serif">${ol.id}</text></g>`);
       });
       (v6Struct.regions || []).forEach((rg, idx) => {

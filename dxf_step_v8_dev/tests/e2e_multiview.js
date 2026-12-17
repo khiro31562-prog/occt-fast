@@ -500,6 +500,9 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await dl.saveAs(path.join(OUT, 'cross_views_ai.png'));
     await page.waitForTimeout(300);
     const ft = await page.evaluate(() => window.__ft);
+    const sBox = async (id) => page.locator(`g.auto-badge[data-autoid="${id}"] rect`).boundingBox();
+    const b3 = await sBox('S3'), b4 = await sBox('S4');
+    ok('M1 ふさいだ外形 S3 と、ふさぐ前の形 S4 の札は、重ならない（S4 は S3 の右どなり）', b3 && b4 && b4.x >= b3.x + b3.width && Math.abs(b4.y - b3.y) < 1, JSON.stringify([b3, b4]));
     ok('M1 番号付きの図に、S1〜S4 と R1〜R7 の札がある。見出しにも書く', ['S1', 'S2', 'S3', 'S4', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7'].every((id) => ft.includes(id)) && ft.some((t) => /図の外形\(赤の破線\): S1〜S4 \/ 領域\(紫\): R1〜R7/.test(t)), ft.filter((t) => /^[SR]\d|AI に渡す/.test(t)).join(' , ').slice(0, 240));
 
     // --- M2: S# / R# を、正面図・側面図として押し出す
