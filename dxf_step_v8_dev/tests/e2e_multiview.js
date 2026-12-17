@@ -12,6 +12,9 @@
 //     M1 線が T 字でつながる図から、図の外形 S#・領域 R# を見つけて、2D・指示文・図に出す（V8.14）
 //     M2 S# / R# を正面図・側面図として押し出す（斜めの面がそのまま出る）　M3 すき間をふさいだ形は仮定モデル
 //     M4 2D で選んだ S# / R# を、手で部品にする／押し出す向きを画面で変える
+//     N1 Ⓐ 図面データ（.txt）・Ⓑ 添付用の指示文（V8.15）　N2 AI が座標で答えた形 P# を押し出す（図面の線どおりなら確定のまま）
+//     N3 図面に無い辺のある P# は仮定モデル　N4 使えない形・書き方の誤りで止まる　N5 作業の保存と開き直し
+//     N6 受け取ったときに使えなかった P# が、あとで使えるようになっても止まる　N7 原点にした P# の注意
 const { chromium } = require('playwright');
 const { installUi, openCards } = require('./_ui_helper.js');
 const { multiViewBoxDxf, manyShapesDxf, crossViewDxf } = require('./_dxf_writer.js');
