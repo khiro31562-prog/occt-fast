@@ -756,6 +756,11 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
       ok('N6 【安全】レイヤーを戻して P# が使えるようになっても、その部品は「指す図形が変わりました」で止まる（確定のまま 3D にしない）', /指す図形が変わりました/.test(rw[0]), (rw[0] || '').slice(0, 200));
       await page.click('#btnBuild3D'); await page.waitForTimeout(900);
       ok('N6 【安全】そのまま「3D を作る」を押しても、作らない', /3D にできない部品/.test(await T.status()), await T.status());
+      // 【見直し 2】ほかの部品を手で足しても、止まっている部品の「止まり」は消えない
+      await page.locator('g.auto-badge[data-autoid="L1"]').dispatchEvent('click'); await page.waitForTimeout(400);
+      await page.locator('#popActions [data-pop-add="XY"], [data-pop-add="XY"]').first().click(); await page.waitForTimeout(700);
+      rw = await T.bodies();
+      ok('N6 【安全】ほかの部品を手で足しても、止まっている P# の部品は止まったまま（指紋を付け直さない）', rw.length === 2 && /指す図形が変わりました/.test(rw[0]) && !/指す図形が変わりました/.test(rw[1]), rw.map((x) => x.slice(0, 80)).join(' | '));
       // 指紋を消した作業ファイル（手で書き換えたもの）も、同じく止まる
       const [dlW2] = await Promise.all([page.waitForEvent('download'), page.click('#btnSaveWork')]);
       const w2 = path.join(OUT, 'cross_work_nosig.json'); await dlW2.saveAs(w2);

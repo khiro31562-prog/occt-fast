@@ -1366,12 +1366,15 @@
       const r = userState.v8Recipe;
       if (!v6Struct || !r) return;
       for (const part of [...r.bodies, ...r.flanges]) {
-        if (onlyMissing && part.refSig) continue;
+        // onlyMissing: いま足した部品（指紋がまだ無い = undefined）だけに付ける。
+        // 指紋が null の部品（受け取ったときに、その番号の図形が無かった）や、止まっている部品には付けない
+        // （ここで付け直すと、「指す図形が変わりました」の停止が、別の部品を足しただけで消えてしまう）
+        if (onlyMissing && (part.refSig !== undefined || part.refStale)) continue;
         const id = partRefId(part);
         part.refSig = id ? refSigOf(findV6Item(id)) : null;
         part.refStale = false;
       }
-      if (!(onlyMissing && r.originSig)) {
+      if (!(onlyMissing && (r.originSig !== undefined || r.originStale))) {
         r.originSig = r.originLoopId ? refSigOf(findV6Item(r.originLoopId)) : null;
         r.originStale = false;
       }

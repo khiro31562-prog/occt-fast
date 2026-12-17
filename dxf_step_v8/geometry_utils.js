@@ -3512,13 +3512,15 @@ export function createDrawingMatcher(visibleEntities, eps = 0.05) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   const grow = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
   const fin = (q) => Boolean(q) && Number.isFinite(q.x) && Number.isFinite(q.y);
+  const exX = [], exY = []; // 線の端点（図の大きさを、外れ値に引きずられずに見積もるため）
+  const mark = (x, y) => { grow(x, y); exX.push(x); exY.push(y); };
   for (const ent of Array.isArray(visibleEntities) ? visibleEntities : []) {
     if (!ent || ent.fromDimension || ent.annotationOnly || ent.fromAcadTable || !ent.geometry) continue;
     if (ent.rawType === "CIRCLE") {
       const g = ent.geometry;
       if (fin(g.center) && g.radius > 0 && Number.isFinite(g.radius)) {
         prims.push({ t: 1, cx: g.center.x, cy: g.center.y, r: g.radius, a0: 0, sw: Math.PI * 2, dir: 1, full: true });
-        grow(g.center.x - g.radius, g.center.y - g.radius); grow(g.center.x + g.radius, g.center.y + g.radius);
+        mark(g.center.x - g.radius, g.center.y - g.radius); mark(g.center.x + g.radius, g.center.y + g.radius);
       }
       continue;
     }
@@ -3530,24 +3532,38 @@ export function createDrawingMatcher(visibleEntities, eps = 0.05) {
       if (p.type === "ARC" && fin(p.center) && p.radius > 0) {
         const sweep = arcSweepDeg(p);
         if (!(sweep > 0)) continue;
-        prims.push({ t: 1, cx: p.center.x, cy: p.center.y, r: p.radius, a0: Math.atan2(p.start.y - p.center.y, p.start.x - p.center.x), sw: (sweep * Math.PI) / 180, dir: p.cw ? -1 : 1, full: sweep >= 359.999,
+        const sw = (sweep * Math.PI) / 180;
+        // 一周とみなすのは、切れ目の長さが 0 のときだけ（半径の大きい円弧の、わずかな角度の切れ目を、線があるものとしない）
+        prims.push({ t: 1, cx: p.center.x, cy: p.center.y, r: p.radius, a0: Math.atan2(p.start.y - p.center.y, p.start.x - p.center.x), sw, dir: p.cw ? -1 : 1, full: (Math.PI * 2 - sw) * p.radius <= 1e-9,
           sx: p.start.x, sy: p.start.y, ex: p.end.x, ey: p.end.y });
-        grow(p.center.x - p.radius, p.center.y - p.radius); grow(p.center.x + p.radius, p.center.y + p.radius);
+        // 囲む四角は、円全体ではなく円弧そのもの（半径の大きい浅い円弧 1 本で、図の大きさを大きく見積もらない）
+        let ext = [];
+        try { ext = arcExtremePoints(p) || []; } catch (_) { ext = []; }
+        for (const q of [p.start, p.end, ...ext]) if (fin(q)) mark(q.x, q.y);
       } else if (p.type === "LINE") {
         prims.push({ t: 0, ax: p.start.x, ay: p.start.y, bx: p.end.x, by: p.end.y });
-        grow(p.start.x, p.start.y); grow(p.end.x, p.end.y);
+        mark(p.start.x, p.start.y); mark(p.end.x, p.end.y);
       }
     }
   }
   const empty = prims.length === 0;
   if (empty) { x0 = y0 = 0; x1 = y1 = 1; }
   const diag = Math.hypot(x1 - x0, y1 - y0) || 1;
+  // 図の大きさの見積もり: 端点の 1%〜99% の範囲（遠く離れた図形が少しあっても、引きずられない）
+  let extent = diag;
+  if (exX.length >= 200) {
+    const span = (arr) => { const s = Float64Array.from(arr).sort(); return s[Math.min(s.length - 1, Math.ceil(s.length * 0.99) - 1)] - s[Math.floor(s.length * 0.01)]; };
+    const e2 = Math.hypot(span(exX), span(exY));
+    if (e2 > 0) extent = Math.min(diag, e2);
+  }
   // 許容差: 線をつなぐ許容差の 2 倍。ただし図の大きさの 0.02% を超えない
   // （図の大きさに合わせて広げない: 離れた所に図形が 1 つあるだけで、形を太らせた答えが通ってしまうため）。
-  const tol = Math.min(Math.max((Number.isFinite(eps) && eps > 0 ? eps : 0.05) * 2, 1e-3), Math.max(diag * 2e-4, 2e-4));
-  let cell = Math.max(diag / Math.max(50, Math.min(1000, Math.sqrt(prims.length) * 2)), tol * 4);
+  const tol = Math.min(Math.max((Number.isFinite(eps) && eps > 0 ? eps : 0.05) * 2, 1e-3), Math.max(extent * 2e-4, 2e-4));
+  let cell = Math.max(extent / Math.max(50, Math.min(1000, Math.sqrt(prims.length) * 2)), tol * 4);
   let grid = new Map();
   const TWO_PI = Math.PI * 2;
+  // ます目の索引を作る。登録の数が budget を超えたら、途中でやめて -1 を返す（ます目が細かすぎる）
+  const budget = Math.max(6e6, prims.length * 12);
   const buildGrid = () => {
     grid = new Map();
     let total = 0;
@@ -3559,23 +3575,34 @@ export function createDrawingMatcher(visibleEntities, eps = 0.05) {
         if (a[a.length - 1] !== i) { a.push(i); total++; }
       }
     };
-    prims.forEach((p, i) => {
+    for (let i = 0; i < prims.length; i++) {
+      const p = prims[i];
       if (p.t === 0) {
         const len = Math.hypot(p.bx - p.ax, p.by - p.ay), n = Math.max(1, Math.ceil(len / (cell * 0.5)));
+        if (total + n > budget) return -1;
         for (let k = 0; k <= n; k++) reg(p.ax + (p.bx - p.ax) * (k / n), p.ay + (p.by - p.ay) * (k / n), i);
       } else {
         const n = Math.max(2, Math.ceil((p.r * p.sw) / (cell * 0.5)));
+        if (total + n > budget) return -1;
         for (let k = 0; k <= n; k++) { const a = p.a0 + p.dir * p.sw * (k / n); reg(p.cx + p.r * Math.cos(a), p.cy + p.r * Math.sin(a), i); }
       }
-    });
+      if (total > budget) return -1;
+    }
     return total;
   };
-  // 線が 1 か所に集まっている図（線に分解された文字・ロゴなど）では、ます目を細かくする
+  // ます目の大きさを決める。必ず「いまの cell で作った索引」で終わること（cell だけ変えて索引を作り直さないと、何も見つからなくなる）
+  let gridTotal = buildGrid();
+  // とても長い線がある図（遠くまで延びる線など）: 登録が多すぎたら、ます目を粗くする
+  for (let it = 0; gridTotal < 0 && it < 40; it++) { cell *= 4; gridTotal = buildGrid(); }
+  // 線が 1 か所に集まっている図（線に分解された文字・ロゴなど）: ます目を細かくする
   // （1 つのます目に線が多すぎると、照らし合わせに時間がかかり、画面が固まる）
-  for (let it = 0; it < 7; it++) {
-    const total = buildGrid();
-    if (total / Math.max(1, grid.size) <= 40 || cell / 2 < tol * 4 || total * 4 > 5e6) break;
+  for (let it = 0; it < 8 && gridTotal >= 0; it++) {
+    if (gridTotal / Math.max(1, grid.size) <= 40 || cell / 2 < tol * 4 || gridTotal * 4 > 5e6) break;
+    const prevCell = cell;
     cell /= 2;
+    const t2 = buildGrid();
+    if (t2 < 0) { cell = prevCell; gridTotal = buildGrid(); break; }
+    gridTotal = t2;
   }
   const distTo = (p, x, y) => {
     if (p.t === 0) {
@@ -3620,14 +3647,15 @@ export function createDrawingMatcher(visibleEntities, eps = 0.05) {
         const ce = dx * ux + dy * uy;
         const u0 = (a.x - p.ax) * ux + (a.y - p.ay) * uy, v0 = (a.x - p.ax) * -uy + (a.y - p.ay) * ux;
         let s0 = -Infinity, s1 = Infinity, okRect = true;
-        for (const [f0, c, lo2, hi2] of [[u0, ce, 0, L], [v0, cn, -tol, tol]]) {
+        // 線の端の先へは、許容差の 1/4 だけ延ばす（線をつなぐ許容差の半分。端どうしがその許容差でつながる線は、切れ目なしとみなす）。
+        // これより大きく延ばさない: 短い線が、すき間を空けて並んでいる所（破線のように描かれた線・目盛り）を、線があるものとしないため
+        for (const [f0, c, lo2, hi2] of [[u0, ce, -tol / 4, L + tol / 4], [v0, cn, -tol, tol]]) {
           if (Math.abs(c) < 1e-12) { if (f0 < lo2 || f0 > hi2) okRect = false; continue; }
           const t0 = (lo2 - f0) / c, t1 = (hi2 - f0) / c;
           s0 = Math.max(s0, Math.min(t0, t1)); s1 = Math.min(s1, Math.max(t0, t1));
         }
         if (okRect && s1 >= s0) add([s0, s1]);
       }
-      add(disc(p.ax, p.ay, tol)); add(disc(p.bx, p.by, tol));
       if (hi >= lo) push(lo, hi);
       return;
     }
@@ -3664,11 +3692,36 @@ export function createDrawingMatcher(visibleEntities, eps = 0.05) {
     // 図面の円弧・円の上の 2 点を結ぶ短い弦（中心角 15° 以下）は、その円弧をなぞったものとみなす
     for (const i of na) {
       const p = prims[i];
-      if (p.t === 1 && nb.includes(i) && len <= 2 * p.r * Math.sin((15.5 * Math.PI) / 360)) {
-        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, md = Math.hypot(mx - p.cx, my - p.cy);
-        // 弦の中点を円の上へ押し出した点が、その円弧の範囲にあること（円弧の切れ目をまたいでいない）
-        if (md > 0 && distTo(p, p.cx + (mx - p.cx) * p.r / md, p.cy + (my - p.cy) * p.r / md) <= tol) return true;
+      if (p.t !== 1 || len > 2 * p.r * Math.sin((15.5 * Math.PI) / 360)) continue;
+      // 同じ円の上にある円弧（中心・半径が許容差の中で同じ）を集める。b も、そのどれかの上にあること
+      const grp = [];
+      let bOn = false;
+      for (const j of new Set([...na, ...nb])) {
+        const q = prims[j];
+        if (q.t !== 1 || Math.hypot(q.cx - p.cx, q.cy - p.cy) > tol || Math.abs(q.r - p.r) > tol) continue;
+        grp.push(q); if (nb.includes(j)) bOn = true;
       }
+      if (!bOn) continue;
+      // a から b へ、円の上を近い方へ回る角度の範囲 [0, span] のうち、円弧のある範囲を足し合わせる
+      const ta = Math.atan2(a.y - p.cy, a.x - p.cx), tb = Math.atan2(b.y - p.cy, b.x - p.cx);
+      let dth = tb - ta; while (dth > Math.PI) dth -= TWO_PI; while (dth <= -Math.PI) dth += TWO_PI;
+      const span = Math.abs(dth), ds = dth >= 0 ? 1 : -1;
+      const av = [];
+      let whole = false;
+      for (const q of grp) {
+        if (q.full) { whole = true; break; }
+        // q のある範囲を、a からの回る向きで測った角度 u にする
+        const c0 = q.dir === 1 ? q.a0 : q.a0 - q.sw; // 反時計回りで見た始まり
+        let u0 = ds === 1 ? c0 - ta : ta - (c0 + q.sw);
+        u0 = ((u0 % TWO_PI) + TWO_PI) % TWO_PI;
+        for (const s of [u0, u0 - TWO_PI]) { const lo = Math.max(0, s), hi = Math.min(span, s + q.sw); if (hi >= lo) av.push([lo, hi]); }
+      }
+      if (whole) return true;
+      av.sort((m, n) => m[0] - n[0]);
+      let cov = 0, e = 0;
+      for (const [s0, s1] of av) { if (s1 <= e) continue; cov += s1 - Math.max(s0, e); e = s1; }
+      // 円弧の無い所の長さが、許容差以内（円弧の切れ目をまたいでいない）
+      if ((span - cov) * p.r <= tol) return true;
     }
     // 両端が、図面の線の上にあること
     if (na.length === 0 || nb.length === 0) return false;
@@ -3728,10 +3781,26 @@ export function buildAiShapeItem(id, pointsIn, matcher) {
     const t = 1e-9 * (Math.hypot(b.x - a.x, b.y - a.y) * Math.hypot(d.x - c.x, d.y - c.y) + 1e-30);
     return ((d1 > t && d2 < -t) || (d1 < -t && d2 > t)) && ((d3 > t && d4 < -t) || (d3 < -t && d4 > t));
   };
+  // 同じ点を 2 回通る形・来た道を戻る形・2 周している形は作らない（辺どうしが重なるだけの形は、下の「交わる」では見つからない）
+  let turnSum = 0;
+  {
+    const seen = new Set();
+    const q = Math.max(tol * 0.01, 1e-9);
+    for (const pt of pts) { const k = Math.round(pt.x / q) + "," + Math.round(pt.y / q); if (seen.has(k)) return fail("同じ点を 2 回通っています（1 周分の頂点を、1 回ずつ書いてください）"); seen.add(k); }
+    let turn = 0;
+    for (let i = 0; i < n; i++) {
+      const p0 = pts[(i + n - 1) % n], p1 = pts[i], p2 = pts[(i + 1) % n];
+      const ang = Math.atan2(o(p0, p1, p2), (p1.x - p0.x) * (p2.x - p1.x) + (p1.y - p0.y) * (p2.y - p1.y));
+      if (Math.abs(ang) > Math.PI - 1e-6) return fail("来た道を戻る辺があります（頂点の順番を確かめてください）");
+      turn += ang;
+    }
+    turnSum = turn;
+  }
   for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
     if (i === 0 && j === n - 1) continue;
     if (cross(pts[i], pts[(i + 1) % n], pts[j], pts[(j + 1) % n])) return fail("辺どうしが交わっています（頂点の順番を確かめてください）");
   }
+  if (Math.abs(Math.abs(turnSum) - Math.PI * 2) > 0.5) return fail("形が 1 周になっていません（2 周している形は使えません）");
   let a2 = 0;
   for (let i = 0; i < n; i++) { const p = pts[i], q = pts[(i + 1) % n]; a2 += p.x * q.y - q.x * p.y; }
   if (!(Math.abs(a2) / 2 > tol * tol)) return fail("面積がありません（頂点が 1 本の線の上に並んでいます）");

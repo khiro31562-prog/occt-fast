@@ -109,6 +109,59 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
     const q = G.buildAiShapeItem("P1", [[100, -35], [100, 0], [99.6, 0.046], [99.6, 25], [60, 25], [60, -35]], G.createDrawingMatcher(es, 0.05));
     ok("板厚の 2 本線（間隔 0.046）のあいだを斜めに渡る短い辺は、図面の線の上（ずれは許容差の中）", q.ok && q.item.offEdges === 0, q.ok ? q.item.offEdges : q.error);
   }
+  // ===== 2 回目の見直しで見つかったものの再発防止 =====
+  {
+    // (4) 遠くに図形が 1 つある・浅い円弧（囲む四角が円全体だと巨大になる）があっても、正しい形は図面の線の上のまま
+    const baseEs = () => { const es = [...rect(0, 0, 10000, 6000), ...rect(2000, 2000, 300, 200)]; for (let i = 0; i < 1000; i++) es.push(...rect(100 + (i % 50) * 190, 100 + Math.floor(i / 50) * 60, 150, 40)); return es; };
+    const outer = [[0, 0], [10000, 0], [10000, 6000], [0, 6000]], small = [[2000, 2000], [2300, 2000], [2300, 2200], [2000, 2200]];
+    const offOf = (es, pts) => { const q = G.buildAiShapeItem("P1", pts, G.createDrawingMatcher(es, 0.05)); return q.ok ? q.item.offEdges : q.error; };
+    const stray = [...baseEs(), line(3e6, 0, 3e6 + 10, 0)];
+    ok("【見直し 2】遠く（x=3,000,000）に図形が 1 つあっても、図面の線どおりの形は、図面の線の上のまま（ます目の作り直し忘れ）", offOf(stray, outer) === 0 && offOf(stray, small) === 0, [offOf(stray, outer), offOf(stray, small)]);
+    const stray2 = [...baseEs(), line(3e8, 0, 3e8 + 10, 0)];
+    const tS = Date.now();
+    ok("【見直し 2】もっと遠く（x=300,000,000）でも同じ。時間もかからない", offOf(stray2, outer) === 0 && offOf(stray2, small) === 0 && Date.now() - tS < 3000, [offOf(stray2, outer), Date.now() - tS]);
+    const longLine = [...baseEs(), line(0, -500, 3e8, -500)];
+    const tL = Date.now();
+    ok("【見直し 2】とても長い線（長さ 300,000,000）が 1 本あっても、索引を作れる（時間・メモリを使い切らない）", offOf(longLine, small) === 0 && Date.now() - tL < 4000, [offOf(longLine, small), Date.now() - tL]);
+    // 浅い円弧（弦 500・ふくらみ ごくわずか）のポリライン
+    const shallow = [...baseEs(), { entityId: "sh1", rawType: "LWPOLYLINE", layer: "0", geometry: { closed: false, vertices: [{ x: 4000, y: 3000, bulge: 2e-6 }, { x: 4500, y: 3000, bulge: 0 }] } }];
+    const ms = G.createDrawingMatcher(shallow, 0.05);
+    ok("【見直し 2】浅い円弧 1 本で、図の大きさを大きく見積もらない（囲む四角は、円弧そのもの）", ms.diag < 12000 && offOf(shallow, outer) === 0 && offOf(shallow, small) === 0, [Math.round(ms.diag), offOf(shallow, outer)]);
+  }
+  {
+    // (5) 小さい図（単位がメートル）に、半径の大きい浅い円弧があっても、許容差は広がらない
+    const es = [...rect(0, 0, 30, 20), arc(15, -390, 400, 88.5, 91.5)];
+    const mm = G.createDrawingMatcher(es, 0.05);
+    const q = G.buildAiShapeItem("P1", [[-0.07, -0.07], [30.07, -0.07], [30.07, 20.07], [-0.07, 20.07]], mm);
+    ok("【見直し 2・安全】30×20 の図に半径 400 の浅い円弧があっても、許容差は図の大きさの 0.02% のまま。0.07 太らせた形は図面に無い辺", mm.tol < 0.01 && q.ok && q.item.offEdges === 4, [mm.tol, q.ok ? q.item.offEdges : q.error]);
+  }
+  {
+    // (6) すき間を空けて並んだ短い線（破線のように描かれた線・目盛り）を、線があるものとしない
+    const es = [line(0, 500, 0, 0), line(0, 500, 1000, 500), line(1000, 500, 1000, 0)];
+    for (let x = 0; x < 1000; x += 5.19) es.push(line(x, 0, Math.min(1000, x + 5), 0)); // 長さ 5 の線が、0.19 のすき間を空けて並ぶ
+    const q = G.buildAiShapeItem("P1", [[0, 0], [1000, 0], [1000, 500], [0, 500]], G.createDrawingMatcher(es, 0.05));
+    ok("【見直し 2・安全】0.19 のすき間を空けて並んだ短い線（合わせて 36 の線が無い）に沿う辺は、図面に無い辺", q.ok && q.item.offEdges === 1, q.ok ? q.item.offEdges : q.error);
+  }
+  {
+    // (7) 半径の大きい円弧の、わずかな角度の切れ目（長さ 0.58）をまたぐ辺
+    const R = 50000, gapAng = (0.58 / R) * 180 / Math.PI;
+    const es = [arc(0, 0, R, 90 + gapAng / 2, 450 - gapAng / 2), line(-300, R + 200, 300, R + 200), line(-300, R + 200, -300, R - 0.9), line(300, R + 200, 300, R - 0.9)];
+    const yAt = (x) => Math.sqrt(R * R - x * x);
+    const q = G.buildAiShapeItem("P1", [[-300, yAt(300)], [-0.29, yAt(0.29)], [0.29, yAt(0.29)], [300, yAt(300)], [300, R + 200], [-300, R + 200]], G.createDrawingMatcher(es, 0.05));
+    ok("【見直し 2・安全】半径 50,000 の円弧の、長さ 0.58 の切れ目をまたぐ辺は、図面に無い辺（ほぼ一周の円弧を、円とみなさない）", q.ok && q.item.offEdges >= 1 && q.item.loop.some((sg) => sg.offDrawing && Math.abs(sg.start.x) < 1 && Math.abs(sg.end.x) < 1), q.ok ? q.item.offEdges : q.error);
+  }
+  {
+    // (8) 2 つの円弧で描かれた円を、つなぎ目をまたいで 12° 間隔でなぞる
+    const es = [arc(0, 0, 500, 0, 180), arc(0, 0, 500, 180, 360)];
+    const q = G.buildAiShapeItem("P1", onArc(0, 0, 500, 6, 354, 12), G.createDrawingMatcher(es, 0.05));
+    ok("【見直し 2】半円 2 つで描かれた円を、つなぎ目をまたいでなぞった形（30 角形）: 図面に無い辺 0 本", q.ok && q.item.offEdges === 0 && q.item.segmentCount === 30, q.ok ? [q.item.offEdges, q.item.segmentCount] : q.error);
+    const es3 = [arc(0, 0, 500, 0, 120), arc(0, 0, 500, 120, 240), arc(0, 0, 500, 240, 360)];
+    const q3 = G.buildAiShapeItem("P1", onArc(0, 0, 500, 6, 354, 12), G.createDrawingMatcher(es3, 0.05));
+    ok("【見直し 2】円弧 3 つで描かれた円でも同じ", q3.ok && q3.item.offEdges === 0, q3.ok ? q3.item.offEdges : q3.error);
+    const esGap = [arc(0, 0, 500, 0, 178), arc(0, 0, 500, 182, 360)];
+    const qg = G.buildAiShapeItem("P1", onArc(0, 0, 500, 6, 354, 12), G.createDrawingMatcher(esGap, 0.05));
+    ok("【見直し 2・安全】円弧どうしのあいだに 4° の切れ目があれば、そこをまたぐ弦は図面に無い辺", qg.ok && qg.item.offEdges === 1, qg.ok ? qg.item.offEdges : qg.error);
+  }
   // (3) 交わるだけの線は、数えない（線が込み入った所を通る辺）
   {
     const es = [...rect(0, 0, 1000, 500)];
@@ -132,7 +185,10 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
   const err = (pts) => { const q = sh(pts); return q.ok ? "(ok)" : q.error; };
   ok("辺どうしが交わる形は作らない", /辺どうしが交わっています/.test(err([[100, 100], [1700, 1100], [1700, 100], [100, 1100]])), err([[100, 100], [1700, 1100], [1700, 100], [100, 1100]]));
   ok("頂点が 2 つ以下・同じ点ばかりの形は作らない", /3 つ未満/.test(err([[0, 0], [100, 0]])) && /3 つ未満/.test(err([[0, 0], [0, 0], [0, 0], [100, 0]])));
-  ok("1 本の線の上に並んだ点は、面積が無いので作らない", /面積がありません/.test(err([[0, 0], [1000, 0], [2000, 0]])), err([[0, 0], [1000, 0], [2000, 0]]));
+  ok("1 本の線の上に並んだ点は、作らない（来た道を戻る形）", /来た道を戻る辺があります|面積がありません/.test(err([[0, 0], [1000, 0], [2000, 0]])), err([[0, 0], [1000, 0], [2000, 0]]));
+  ok("【見直し 2】同じ四角を 2 周する形は、作らない（面積が 2 倍になる）", /同じ点を 2 回通っています/.test(err([[100, 100], [1700, 100], [1700, 1100], [100, 1100], [100, 100], [1700, 100], [1700, 1100], [100, 1100]])), err([[100, 100], [1700, 100], [1700, 1100], [100, 1100], [100, 100], [1700, 100], [1700, 1100], [100, 1100]]));
+  ok("【見直し 2】頂点をずらして 2 周する形も、作らない", /1 周になっていません|来た道|交わっています/.test(err([[100, 100], [1700, 100], [1700, 1100], [100, 1100], [100, 200], [100, 101], [1699, 100], [1700, 1099], [101, 1100]])), err([[100, 100], [1700, 100], [1700, 1100], [100, 1100], [100, 200], [100, 101], [1699, 100], [1700, 1099], [101, 1100]]));
+  ok("【見直し 2】来た道を戻る辺（ひげ）のある形は、作らない", /来た道を戻る辺があります/.test(err([[100, 100], [1700, 100], [2500, 100], [1700, 100], [1700, 1100], [100, 1100]]) ) || /同じ点を 2 回/.test(err([[100, 100], [1700, 100], [2500, 100], [1700, 100], [1700, 1100], [100, 1100]])), err([[100, 100], [1700, 100], [2500, 100], [1700, 100], [1700, 1100], [100, 1100]]));
   ok("図面の範囲の外に出る点がある形は作らない（縮尺を掛けた座標で答えた、など）", /図面の範囲の外/.test(err([[100, 100], [85000, 100], [100, 55000]])));
   ok("数値でない座標（文字・NaN・無限大・欠け）は作らない", [[[0, 0], ["100", 0], [0, 100]], [[0, 0], [NaN, 0], [0, 100]], [[0, 0], [Infinity, 0], [0, 100]], [[0, 0], [100], [0, 100]], [[0, 0], null, [0, 100]]].every((pts) => /数値でない/.test(err(pts))));
   ok("points が一覧でないものは作らない", /頂点の一覧/.test(G.buildAiShapeItem("P1", "abc", m).error) && /頂点の一覧/.test(G.buildAiShapeItem("P1", undefined, m).error));
