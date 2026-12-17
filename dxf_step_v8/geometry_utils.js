@@ -2523,19 +2523,28 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
     const skipIds = new Set();
     for (const f of frames) for (const id of f.entityIds || []) skipIds.add(id);
     try {
-      const cr = detectCrossingRegions(visibleEntities, eps, { existingLoops: [...bodyLoops, ...tables, ...frames], excludeEntityIds: skipIds });
-      const inTable = (r) => tables.some((tb) => r.center.x >= tb.bbox.minX && r.center.x <= tb.bbox.maxX && r.center.y >= tb.bbox.minY && r.center.y <= tb.bbox.maxY);
-      outlines = cr.outlines.filter((r) => !inTable(r));
-      regions = cr.regions.filter((r) => !inTable(r));
-      outlines.forEach((r, i) => { r.id = `S${i + 1}`; });
-      regions.forEach((r, i) => {
-        r.id = `R${i + 1}`;
-        // どの図の外形の中にある領域か（同じ線のかたまりの外形）
-        const parent = outlines.find((o) => o.comp === r.comp);
-        r.outlineId = parent ? parent.id : null;
+      const cr = detectCrossingRegions(visibleEntities, eps, {
+        existingLoops: [...bodyLoops, ...tables, ...frames], excludeEntityIds: skipIds,
+        excludeBoxes: tables.map((tb) => tb.bbox), keepFrameLoops: Boolean(opts.keepFrameLoops)
       });
+      outlines = cr.outlines;
+      regions = cr.regions;
+      // どの図の外形の中にある領域か: 領域の中の点を含む外形のうち、いちばん小さいもの（すき間をふさぐ前の形は除く）
+      const inside = (o, pt) => {
+        let c = false;
+        for (const sg of o.loop) {
+          const a = sg.start, b = sg.end;
+          if ((a.y > pt.y) !== (b.y > pt.y) && pt.x < a.x + (b.x - a.x) * (pt.y - a.y) / (b.y - a.y)) c = !c;
+        }
+        return c;
+      };
+      for (const r of regions) {
+        const pt = r.labelPoint || r.center;
+        const parent = outlines.filter((o) => !o.beforeClosingOf && inside(o, pt)).sort((a, b) => a.areaRaw - b.areaRaw)[0];
+        r.outlineId = parent ? parent.id : null;
+      }
       for (const r of [...outlines, ...regions]) delete r.comp;
-      crossingNote = cr.skipped || "";
+      crossingNote = [cr.skipped, ...(cr.notes || [])].filter(Boolean).join(" / ");
     } catch (_) { outlines = []; regions = []; crossingNote = "交点で区切った領域を探す処理に失敗しました（輪郭 L# はこれまでどおり使えます）"; }
   }
 
@@ -2954,7 +2963,9 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
   const fin = (q) => Boolean(q) && Number.isFinite(q.x) && Number.isFinite(q.y);
 
   // ---- 1. 線分を集める（円弧は 12° 以下の弦に分ける）
+  const tooMany = `線が多すぎるため（${maxSegments.toLocaleString()} 本を超える）、交点で区切った領域は探していません`;
   const segs = [];
+  const arcs = [];
   for (const ent of visibleEntities) {
     if (!ent || ent.fromDimension || ent.annotationOnly || ent.fromAcadTable) continue;
     if (!["LINE", "ARC", "LWPOLYLINE", "POLYLINE"].includes(ent.rawType)) continue;
@@ -2966,21 +2977,68 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
       if (p.type === "ARC" && fin(p.center) && p.radius > 0) {
         const sweep = arcSweepDeg(p);
         if (!(sweep > 0)) continue;
-        const n = Math.max(2, Math.ceil(sweep / 12));
-        const a0 = Math.atan2(p.start.y - p.center.y, p.start.x - p.center.x);
-        const dir = p.cw ? -1 : 1, sw = (sweep * Math.PI) / 180;
-        let prev = { x: p.start.x, y: p.start.y };
-        for (let i = 1; i <= n; i++) {
-          const a = a0 + dir * sw * (i / n);
-          const cur = i === n ? { x: p.end.x, y: p.end.y } : { x: p.center.x + p.radius * Math.cos(a), y: p.center.y + p.radius * Math.sin(a) };
-          segs.push({ ax: prev.x, ay: prev.y, bx: cur.x, by: cur.y, id: ent.entityId });
-          prev = cur;
-        }
+        arcs.push({ p, id: ent.entityId, sw: (sweep * Math.PI) / 180, dir: p.cw ? -1 : 1, a0: Math.atan2(p.start.y - p.center.y, p.start.x - p.center.x) });
       } else if (p.type === "LINE") {
         segs.push({ ax: p.start.x, ay: p.start.y, bx: p.end.x, by: p.end.y, id: ent.entityId });
       }
     }
-    if (segs.length > maxSegments) { out.skipped = `線が多すぎるため（${maxSegments.toLocaleString()} 本を超える）、交点で区切った領域は探していません`; return out; }
+    if (segs.length + arcs.length > maxSegments) { out.skipped = tooMany; return out; }
+  }
+  if (arcs.length > 0) {
+    // 円弧を弦に分ける前に、「必ず頂点にする点」を決める:
+    //   - 上下左右の端（弦で切り落とすと、囲む四角の大きさが変わってしまう）
+    //   - ほかの線の端点が、円弧の上に乗っている所（円弧への T 字の突き当たり）
+    //   - 直線が円弧を横切る所
+    // こうしておくと、弦に分けたあとも、突き当たり・交差が同じ点でつながる。
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const s of segs) { x0 = Math.min(x0, s.ax, s.bx); x1 = Math.max(x1, s.ax, s.bx); y0 = Math.min(y0, s.ay, s.by); y1 = Math.max(y1, s.ay, s.by); }
+    for (const a of arcs) { x0 = Math.min(x0, a.p.center.x - a.p.radius); x1 = Math.max(x1, a.p.center.x + a.p.radius); y0 = Math.min(y0, a.p.center.y - a.p.radius); y1 = Math.max(y1, a.p.center.y + a.p.radius); }
+    const tolA = Math.max(eps, Math.hypot(x1 - x0, y1 - y0) * 1e-7);
+    const TWO_PI = Math.PI * 2;
+    const paramOf = (a, x, y) => { // 円弧の上での位置（0 = 始点, 1 = 終点）。円弧の範囲の外なら null
+      let d = (Math.atan2(y - a.p.center.y, x - a.p.center.x) - a.a0) * a.dir;
+      d = ((d % TWO_PI) + TWO_PI) % TWO_PI;
+      const u = d / a.sw;
+      return u > 0 && u < 1 ? u : null;
+    };
+    const searchPoints = arcs.length * (segs.length + arcs.length) <= 4000000; // 多すぎる図では、端点・交点は探さない（上下左右の端だけ）
+    for (const a of arcs) {
+      const c = a.p.center, r = a.p.radius;
+      const must = [];
+      const add = (x, y) => { const u = paramOf(a, x, y); if (u !== null && u * a.sw * r > tolA && (1 - u) * a.sw * r > tolA) must.push({ u, x, y }); };
+      for (let q = 0; q < 4; q++) add(c.x + r * Math.cos(q * Math.PI / 2), c.y + r * Math.sin(q * Math.PI / 2));
+      if (searchPoints) {
+        const onArc = (x, y) => { if (Math.abs(Math.hypot(x - c.x, y - c.y) - r) <= tolA) add(x, y); };
+        for (const s of segs) {
+          if (Math.max(s.ax, s.bx) < c.x - r - tolA || Math.min(s.ax, s.bx) > c.x + r + tolA || Math.max(s.ay, s.by) < c.y - r - tolA || Math.min(s.ay, s.by) > c.y + r + tolA) continue;
+          onArc(s.ax, s.ay); onArc(s.bx, s.by);
+          // 直線と円の交点（線分の途中にあるもの）
+          const dx = s.bx - s.ax, dy = s.by - s.ay, fx = s.ax - c.x, fy = s.ay - c.y;
+          const A = dx * dx + dy * dy; if (!(A > 0)) continue;
+          const B = 2 * (fx * dx + fy * dy), C = fx * fx + fy * fy - r * r, D = B * B - 4 * A * C;
+          if (D < 0) continue;
+          const sq = Math.sqrt(D);
+          for (const t of [(-B - sq) / (2 * A), (-B + sq) / (2 * A)]) if (t > 0 && t < 1) add(s.ax + dx * t, s.ay + dy * t);
+        }
+        for (const b of arcs) { if (b === a) continue; onArc(b.p.start.x, b.p.start.y); onArc(b.p.end.x, b.p.end.y); }
+      }
+      must.sort((m, n) => m.u - n.u);
+      const stops = [{ u: 0, x: a.p.start.x, y: a.p.start.y }];
+      for (const m of must) if ((m.u - stops[stops.length - 1].u) * a.sw * r > tolA) stops.push(m);
+      stops.push({ u: 1, x: a.p.end.x, y: a.p.end.y });
+      for (let k = 1; k < stops.length; k++) {
+        const s0 = stops[k - 1], s1 = stops[k];
+        const n = Math.max(1, Math.ceil(((s1.u - s0.u) * a.sw * 180 / Math.PI) / 12 - 1e-9));
+        let prev = { x: s0.x, y: s0.y };
+        for (let i = 1; i <= n; i++) {
+          const ang = a.a0 + a.dir * a.sw * (s0.u + (s1.u - s0.u) * (i / n));
+          const cur = i === n ? { x: s1.x, y: s1.y } : { x: c.x + r * Math.cos(ang), y: c.y + r * Math.sin(ang) };
+          segs.push({ ax: prev.x, ay: prev.y, bx: cur.x, by: cur.y, id: a.id });
+          prev = cur;
+        }
+      }
+      if (segs.length > maxSegments) { out.skipped = tooMany; return out; }
+    }
   }
   out.stats.segments = segs.length;
   if (segs.length < 3) return out;
@@ -3013,11 +3071,18 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
   };
 
   // ---- 3. 交点・突き当たりを探す（格子で近い線分だけを調べる）
-  const cell = Math.max(diag / 400, tol * 8);
+  //   ます目の大きさは、ふつうは対角の 1/400。短い線が大半の図（広い図面の中の細かい詳細図など）では、
+  //   線の長さ（中央値）に合わせて細かくする（1 つのます目に線が集まりすぎないように）。
+  const tooDense = "線が込み入りすぎているため、交点で区切った領域は探していません（不要なレイヤー・範囲を外すと、探せることがあります）";
+  for (const s of segs) { s.len = Math.hypot(s.bx - s.ax, s.by - s.ay); s.splits = []; }
+  const lens = segs.map((s) => s.len).filter((l) => l > tol).sort((a, b) => a - b);
+  const medLen = lens.length ? lens[Math.floor(lens.length / 2)] : diag;
+  const regCount = (c) => { let n = 0; for (const l of lens) n += Math.ceil(l / (c * 0.5)) * 2 + 2; return n; };
+  let cell = Math.max(tol * 8, Math.min(diag / 400, Math.max(medLen * 2, diag / 4000)));
+  if (regCount(cell) > 3000000) cell = Math.max(diag / 400, tol * 8);
+  if (regCount(cell) > 3000000) { out.skipped = tooDense; return out; }
   const grid = new Map();
   segs.forEach((s, i) => {
-    s.len = Math.hypot(s.bx - s.ax, s.by - s.ay);
-    s.splits = [];
     if (!(s.len > tol)) return;
     const steps = Math.max(1, Math.ceil(s.len / (cell * 0.5)));
     const seen = new Set();
@@ -3049,6 +3114,10 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
   };
   const pairSeen = new Set();
   const N = segs.length;
+  // 調べる組み合わせ・区切る点が多すぎる図は、途中でやめる（画面が固まらないように。数で決めるので、同じ図面ではいつも同じ結果）
+  let pairBudget = 0, splitCount = 0;
+  for (const list of grid.values()) pairBudget += list.length * (list.length - 1) / 2;
+  if (pairBudget > 6000000) { out.skipped = tooDense; return out; }
   for (const list of grid.values()) {
     for (let a = 0; a < list.length; a++) {
       const i = list[a], s1 = segs[i];
@@ -3076,6 +3145,7 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
         const ni = getNode(x, y);
         s1.splits.push({ t, node: ni });
         s2.splits.push({ t: u, node: ni });
+        if (++splitCount > 400000) { out.skipped = tooDense; return out; }
       }
     }
   }
@@ -3206,7 +3276,12 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
     }
     const areaRaw = Math.abs(a2) / 2;
     if (!(areaRaw > 0)) return null;
-    if (a2 < 0) pts.reverse(); // 反時計回りにそろえる
+    if (a2 < 0) {
+      // 反時計回りにそろえる。点 i の id / gap は「点 i から次の点への辺」のものなので、向きを変えたら 1 つずらす
+      pts.reverse();
+      const own = pts.map((p) => ({ id: p.id, gap: p.gap }));
+      pts = pts.map((p, i) => { const o = own[(i + 1) % pts.length]; const q = { x: p.x, y: p.y, id: o.id }; if (o.gap) q.gap = true; return q; });
+    }
     // 番号の札を置く点: 形の内側にある点（へこんだ形でも外へ出ないように、横線で切って、いちばん広い所の真ん中を使う）
     let labelPoint = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
     {
@@ -3302,11 +3377,13 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
       }
       if (!best) break;
       const { i, j } = best;
+      // 入り江の形: 最後の点から最初の点へ戻る辺が、ふさいだ辺（図面に無い線）
+      const bayOf = (arr) => arr.map((p, k) => (k === arr.length - 1 ? { x: p.x, y: p.y, id: null, gap: true } : { ...p }));
       if (best.inner) {
-        bays.push(pts.slice(i, j + 1).map((p) => ({ ...p })).reverse());
+        bays.push(bayOf(pts.slice(i, j + 1)));
         pts = [...pts.slice(0, i), { ...pts[i], gap: true, id: null }, ...pts.slice(j)];
       } else {
-        bays.push([...pts.slice(j), ...pts.slice(0, i + 1)].map((p) => ({ ...p })).reverse());
+        bays.push(bayOf([...pts.slice(j), ...pts.slice(0, i + 1)]));
         pts = [...pts.slice(i, j), { ...pts[j], gap: true, id: null }];
       }
     }
@@ -3332,12 +3409,30 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
       (isOuter ? outlineRecs : faceRecs).push(rec);
     }
   }
-  // 図面全体を囲むかたまり（図枠）は使わない
+  // 図面全体を囲む「四角い」かたまりで、中にほかの図があるものは、図枠とみて使わない
+  // （四角でない外形や、ほかの図を囲んでいない外形は、図そのものなので使う。利用者が「図枠にも番号を付ける」にしたときは外さない）
   const frameComps = new Set();
-  if (nComp > 1) for (const r of outlineRecs) if (r.widthRaw >= W * 0.85 && r.heightRaw >= H * 0.85) frameComps.add(r.comp);
-  let outlines = outlineRecs.filter((r) => !frameComps.has(r.comp)).sort((a, b) => b.areaRaw - a.areaRaw);
+  if (nComp > 1 && !opts.keepFrameLoops) {
+    for (const r of outlineRecs) {
+      if (!(r.widthRaw >= W * 0.85 && r.heightRaw >= H * 0.85)) continue;
+      if (r.areaRaw < r.widthRaw * r.heightRaw * 0.98) continue; // 四角でない
+      const t = tol * 4;
+      const enclosesOther = outlineRecs.some((o) => o.comp !== r.comp && o.bbox.minX >= r.bbox.minX - t && o.bbox.maxX <= r.bbox.maxX + t && o.bbox.minY >= r.bbox.minY - t && o.bbox.maxY <= r.bbox.maxY + t);
+      if (enclosesOther) frameComps.add(r.comp);
+    }
+  }
+  const notes = [];
+  if (frameComps.size > 0) notes.push("図面全体を囲む四角いかたまりは、図枠とみて、外形・領域にしていません");
+  // 表の中（ます目）は、はじめから数えない
+  const boxes = Array.isArray(opts.excludeBoxes) ? opts.excludeBoxes : [];
+  const inBox = (r) => boxes.some((b) => r.center.x >= b.minX && r.center.x <= b.maxX && r.center.y >= b.minY && r.center.y <= b.maxY);
+  const faceCount = new Map();
+  for (const r of faceRecs) faceCount.set(r.comp, (faceCount.get(r.comp) || 0) + 1);
+  let outlines = outlineRecs.filter((r) => !frameComps.has(r.comp) && !inBox(r)).sort((a, b) => b.areaRaw - a.areaRaw);
   const maxOutline = outlines.length ? outlines[0].areaRaw : 0;
   // 大きい外形は、小さなすき間から入り込んだ「入り江」をふさぐ（ふさいだ所は、領域としても返す）
+  // ふさぐ前の形（図面の線どおりの形）も、別の番号の外形として残す（切り欠きなど、実物でも開いている所かもしれないため）
+  const beforeClosing = [];
   if (opts.closeGaps !== false) {
     outlines = outlines.map((r) => {
       if (r.areaRaw < maxOutline * 0.02) return r;
@@ -3349,8 +3444,10 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
       if (!rec || !isSimplePolygon(rec.loop.map((sg) => sg.start))) return r;
       rec.comp = r.comp; rec.closedGaps = res.closed;
       for (const bay of res.bays) { const br = recordFromPoints(bay); if (br) { br.comp = r.comp; br.fromGap = true; faceRecs.push(br); } }
+      r.unclosedOf = rec; beforeClosing.push(r);
       return rec;
-    }).sort((a, b) => b.areaRaw - a.areaRaw);
+    });
+    outlines = outlines.concat(beforeClosing).sort((a, b) => b.areaRaw - a.areaRaw);
   }
   const compOutlineArea = new Map();
   for (const r of outlines) compOutlineArea.set(r.comp, Math.max(compOutlineArea.get(r.comp) || 0, r.areaRaw));
@@ -3358,26 +3455,37 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
   const thinComps = new Set();
   for (const r of outlines) {
     const lo = Math.min(r.widthRaw, r.heightRaw), hi = Math.max(r.widthRaw, r.heightRaw);
-    if (r.segmentCount <= 4 && lo < hi * 0.2) thinComps.add(r.comp);
+    // 中が仕切られているもの（補強のある梁など）は、部品の図なので残す
+    if (r.segmentCount <= 4 && lo < hi * 0.2 && (faceCount.get(r.comp) || 0) <= 1) thinComps.add(r.comp);
   }
   const maxOutlines = Math.max(1, Number(opts.maxOutlines) || 12);
   const simple = (r) => isSimplePolygon(r.loop.map((sg) => sg.start));
-  const keptOutlines = outlines
+  const allOutlines = outlines
     .filter(simple)
-    .filter((r) => !thinComps.has(r.comp) && r.areaRaw >= maxOutline * 0.02 && !existing.some((l) => sameShape(r, l)))
-    .slice(0, maxOutlines);
-  const keptRegions = faceRecs
-    .filter((r) => !thinComps.has(r.comp))
+    .filter((r) => !thinComps.has(r.comp) && r.areaRaw >= maxOutline * 0.02 && !existing.some((l) => sameShape(r, l)));
+  const keptOutlines = allOutlines.slice(0, maxOutlines);
+  if (allOutlines.length > keptOutlines.length) notes.push(`図の外形は、大きい順に ${keptOutlines.length} 個だけ番号を付けています（全部で ${allOutlines.length} 個）`);
+  const allRegions = faceRecs
+    .filter((r) => !thinComps.has(r.comp) && !inBox(r))
     .filter((r) => !frameComps.has(r.comp) && r.areaRaw >= (compOutlineArea.get(r.comp) || 0) * 0.015 && r.areaRaw >= maxOutline * 0.003)
     // ごく細長い領域（よろい戸の羽根・二重線のすき間など）は、部品の形としては使いにくいので返さない
     .filter((r) => Math.min(r.widthRaw, r.heightRaw) >= Math.max(r.widthRaw, r.heightRaw) * 0.05)
     .filter((r) => !existing.some((l) => sameShape(r, l)) && !outlines.some((o) => sameShape(r, o)))
     .sort((a, b) => b.areaRaw - a.areaRaw)
-    .filter(simple)
-    .slice(0, maxRegions);
+    .filter(simple);
+  const keptRegions = allRegions.slice(0, maxRegions);
+  if (allRegions.length > keptRegions.length) notes.push(`領域は、大きい順に ${keptRegions.length} 個だけ番号を付けています（全部で ${allRegions.length} 個）`);
   keptOutlines.forEach((r, i) => { r.id = `S${i + 1}`; r.outline = true; });
   keptRegions.forEach((r, i) => { r.id = `R${i + 1}`; r.region = true; });
+  // ふさぐ前の形には、ふさいだあとの外形の番号を持たせる（番号が付かなかったときは持たせない）
+  for (const r of keptOutlines) {
+    if (!r.unclosedOf) continue;
+    const parent = r.unclosedOf; delete r.unclosedOf;
+    if (keptOutlines.includes(parent)) r.beforeClosingOf = parent.id;
+  }
+  for (const r of beforeClosing) delete r.unclosedOf;
   out.outlines = keptOutlines;
   out.regions = keptRegions;
+  out.notes = notes;
   return out;
 }

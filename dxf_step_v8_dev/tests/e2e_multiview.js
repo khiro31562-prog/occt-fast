@@ -478,10 +478,10 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await T.loadDxf(CROSS_DXF);
     ok('（前提）端点どうしがつながった輪郭は、台の 3 個だけ', /L:3 \/ N:0 \/ T:0/.test(await T.txt('dxf-struct-badge')), await T.txt('dxf-struct-badge'));
     let note = await T.note();
-    ok('M1 カード 1 に、図の外形 S1〜S3 と領域 R1〜R7 を見つけたことを書く', /図の外形 S1〜S3（赤い破線） \/ 領域 R1〜R7（紫）/.test(note) && /正面図・側面図として押し出して作れます/.test(note), note.slice(0, 260));
-    ok('M1 すき間をふさいだ外形を知らせる（S3・1 か所。この形から作る部品は仮定モデル）', /すき間をふさぎました S3（1 か所） は、線の切れ目をまっすぐ結んでふさいだ形です/.test(note) && /黄色い点線/.test(note) && /仮定モデルになります/.test(note), note.slice(note.indexOf('すき間'), note.indexOf('すき間') + 160));
+    ok('M1 カード 1 に、図の外形 S1〜S4 と領域 R1〜R7 を見つけたことを書く', /図の外形 S1〜S4（赤い破線） \/ 領域 R1〜R7（紫）/.test(note) && /正面図・側面図として押し出して作れます/.test(note), note.slice(0, 260));
+    ok('M1 すき間をふさいだ外形を知らせる（S3・1 か所。この形から作る部品は仮定モデル）', /すき間をふさぎました S3（1 か所） は、線の切れ目をまっすぐ結んでふさいだ形です/.test(note) && /黄色い点線/.test(note) && /仮定モデルになります/.test(note) && /実物でも開いている所（切り欠き・溝など）なら、ふさぐ前の形 S4（S3 のふさぐ前） を使ってください/.test(note), note.slice(note.indexOf('すき間'), note.indexOf('すき間') + 240));
     const cnt = (sel) => page.locator(sel).count();
-    ok('M1 2D に S1〜S3 の外形と札、R1〜R7 の領域と札、ふさいだ所の印を描く', await cnt('path.auto-shape[data-autoid^="S"]') === 3 && await cnt('g.auto-badge[data-autoid^="S"]') === 3 && await cnt('path.auto-shape[data-autoid^="R"]') === 7 && await cnt('g.auto-badge[data-autoid^="R"]') === 7 && await cnt('line[data-gap-close="S3"]') === 1,
+    ok('M1 2D に S1〜S4 の外形と札、R1〜R7 の領域と札、ふさいだ所の印を描く', await cnt('path.auto-shape[data-autoid^="S"]') === 4 && await cnt('g.auto-badge[data-autoid^="S"]') === 4 && await cnt('path.auto-shape[data-autoid^="R"]') === 7 && await cnt('g.auto-badge[data-autoid^="R"]') === 7 && await cnt('line[data-gap-close="S3"]') === 1,
       JSON.stringify([await cnt('path.auto-shape[data-autoid^="S"]'), await cnt('path.auto-shape[data-autoid^="R"]'), await cnt('line[data-gap-close="S3"]')]));
     await page.uncheck('#chkShowRegions'); await page.waitForTimeout(200);
     ok('M1 「外形・領域 (S/R)」のチェックを外すと、S# / R# を隠す（L# は残る）', await cnt('[data-autoid^="S"]') === 0 && await cnt('[data-autoid^="R"]') === 0 && await cnt('path.auto-shape[data-autoid^="L"]') === 3);
@@ -489,7 +489,7 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
 
     const p = await T.copyPrompt();
     const vo = p.payload.viewOutlines || [], rg = p.payload.regions || [];
-    ok('M1 指示文のデータ: 図の外形 3 個（正面図 2000×1100・側面図 1050×1100・詳細図 800×350）', vo.length === 3 && vo.map((o) => `${o.id}:${o.wRaw}x${o.hRaw}`).join() === 'S1:2000x1100,S2:1050x1100,S3:800x350', JSON.stringify(vo));
+    ok('M1 指示文のデータ: 図の外形 4 個（正面図 2000×1100・側面図 1050×1100・詳細図 800×350 と、そのふさぐ前の形）', vo.length === 4 && vo.map((o) => `${o.id}:${o.wRaw}x${o.hRaw}`).join() === 'S1:2000x1100,S2:1050x1100,S3:800x350,S4:800x350' && vo[3].beforeClosingOf === 'S3' && !('closedGaps' in vo[3]), JSON.stringify(vo));
     ok('M1 指示文のデータ: S1 は 12 辺・fill 0.89（四角でない）。S3 は closedGaps 1', vo[0].segs === 12 && vo[0].fill === 0.89 && vo[2].closedGaps === 1 && !('closedGaps' in vo[0]), JSON.stringify([vo[0], vo[2]]));
     const duct = rg.find((r) => r.wRaw === 300 && r.hRaw === 700), stub = rg.find((r) => r.wRaw === 200 && r.hRaw === 300);
     ok('M1 指示文のデータ: 領域 7 個。斜めのダクト（300×700・fill 0.79・S1 の中）と、側面の箱（200×300・S2 の中）がある', rg.length === 7 && Boolean(duct) && duct.fill === 0.79 && duct.in === 'S1' && duct.minX === 1700 && duct.minY === 300 && Boolean(stub) && stub.in === 'S2', JSON.stringify(rg));
@@ -500,7 +500,7 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await dl.saveAs(path.join(OUT, 'cross_views_ai.png'));
     await page.waitForTimeout(300);
     const ft = await page.evaluate(() => window.__ft);
-    ok('M1 番号付きの図に、S1〜S3 と R1〜R7 の札がある。見出しにも書く', ['S1', 'S2', 'S3', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7'].every((id) => ft.includes(id)) && ft.some((t) => /図の外形\(赤の破線\): S1〜S3 \/ 領域\(紫\): R1〜R7/.test(t)), ft.filter((t) => /^[SR]\d|AI に渡す/.test(t)).join(' , ').slice(0, 240));
+    ok('M1 番号付きの図に、S1〜S4 と R1〜R7 の札がある。見出しにも書く', ['S1', 'S2', 'S3', 'S4', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7'].every((id) => ft.includes(id)) && ft.some((t) => /図の外形\(赤の破線\): S1〜S4 \/ 領域\(紫\): R1〜R7/.test(t)), ft.filter((t) => /^[SR]\d|AI に渡す/.test(t)).join(' , ').slice(0, 240));
 
     // --- M2: S# / R# を、正面図・側面図として押し出す
     const WHOLE = { name: '全体', kind: 'EXTRUDE_LOOP', sourceId: 'S1', workPlane: 'XZ', xMm: 0, yMm: 0, zStartMm: 0, extrudeMm: 800, isAssumed: false };
@@ -532,6 +532,14 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     ok('M3 仮定の理由を画面に書く／確定 STEP は保存できない', /線のすき間をツールがまっすぐ結んでふさいだ形を使っている部品があります/.test(card3) && await page.locator('#btnSaveVerifiedStep').isDisabled() && !(await page.locator('#btnSaveAssumedStep').isDisabled()));
     done = (await page.evaluate(() => window.__done)).pop();
     ok('M3 ふさいだ形（800×350 の四角）で 3D になる: X 0〜800 / Y 1000〜1200 / Z 0〜350', ext('詳細図の箱') === JSON.stringify([[0, 1000, 0], [800, 1200, 350]]) && by('詳細図の箱').assumed === true, ext('詳細図の箱'));
+    // ふさぐ前の形（図面の線どおり）は、仮定にしない
+    const n0b = (await page.evaluate(() => window.__done)).length;
+    await T.paste(cross({ bodies: [WHOLE, { name: '詳細図の箱', kind: 'EXTRUDE_LOOP', sourceId: 'S3', workPlane: 'XZ', xMm: 0, yMm: 1000, zStartMm: 0, extrudeMm: 200, isAssumed: false }, { name: 'ふさぐ前', kind: 'EXTRUDE_LOOP', sourceId: 'S4', workPlane: 'XZ', xMm: 0, yMm: 1500, zStartMm: 0, extrudeMm: 200, isAssumed: false }] }));
+    await page.waitForFunction((n) => window.__done.length > n, n0b, { timeout: 180000 });
+    await page.waitForTimeout(500);
+    rows = await T.bodies();
+    ok('M3 ふさぐ前の形 S4（図面の線どおり）から作る部品は、確定のまま（札も付かない）', /輪郭 S4（正面図として奥へ）/.test(rows[2]) && /確定/.test(rows[2]) && !/仮定モデル|すき間をふさいだ形/.test(rows[2]) && /仮定モデル/.test(rows[1]), rows.map((r) => r.slice(0, 60)).join(' | '));
+    await page.locator('[data-b-del="2"]').click(); await page.waitForTimeout(300);
     await page.locator('[data-b-ass="1"]').click(); await page.waitForTimeout(300);
     ok('M3 人が確かめて「確定」に切り替えることはできる', /確定/.test((await T.bodies())[1]) && !/仮定モデル/.test((await T.bodies())[1]));
 
@@ -541,6 +549,7 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await page.click('#popActions [data-pop-add="XZ"]'); await page.waitForTimeout(400);
     rows = await T.bodies();
     const iNew = rows.length - 1;
+    ok('M4 ほかの部品を手で足しても、人が確定にした「すき間をふさいだ形」の部品は、確定のまま', /確定/.test(rows[1]) && !/仮定モデル/.test(rows[1]) && /すき間をふさいだ形/.test(rows[1]), rows[1].slice(0, 90));
     ok('M4 「正面図として奥へ」で、仮定モデルの部品が増える。置く位置は、その図の外形の左下からの位置（X 1700 / Z 300）', rows.length === 3 && new RegExp(`輪郭 ${duct.id}（正面図として奥へ）`).test(rows[iNew]) && /仮定モデル/.test(rows[iNew]) && await page.locator(`[data-b-x="${iNew}"]`).inputValue() === '1700' && await page.locator(`[data-b-z="${iNew}"]`).inputValue() === '300' && await page.locator(`[data-b-ext="${iNew}"]`).inputValue() === '', rows[iNew].slice(0, 200));
     await page.click('#btnBuild3D'); await page.waitForTimeout(900);
     ok('M4 押し出す長さを入れるまでは、3D を作らずに止まる', /押し出す長さが未入力/.test(S.ui.join(' ') + (await T.status())), (await T.status()).slice(0, 120));
@@ -558,6 +567,38 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await page.selectOption('[data-b-wp="0"]', 'XY'); await page.waitForTimeout(300);
     rows = await T.bodies();
     ok('M4 確定の部品の向きを変えると、仮定モデルに戻る（人が確かめ直す）', /輪郭 S1 /.test(rows[0] + ' ') && !/正面図として奥へ/.test(rows[0]) && /仮定モデル/.test(rows[0]) && /高さ \/ 長さ/.test(rows[0]), rows[0].slice(0, 120));
+    ok('M4 向きを「上へ」に変えても、押し出す長さ（800）を高さに流用しない（高さは空欄。入れるまで 3D を作らない）', await page.locator('[data-b-h="0"]').inputValue() === '' && /押し出す向きを画面で変更/.test(rows[0]), await page.locator('[data-b-h="0"]').inputValue());
+    await page.click('#btnBuild3D'); await page.waitForTimeout(900);
+    ok('M4 高さが空欄のままでは、3D を作らずに止まる', /高さが未入力/.test(S.ui.join(' ') + (await T.status())), (await T.status()).slice(0, 120));
+    await page.selectOption('[data-b-wp="0"]', 'XZ'); await page.waitForTimeout(300);
+    ok('M4 「上へ」から「奥へ」に戻すと、押し出す長さは前の値（800）のまま。高さの値を流用しない', await page.locator('[data-b-ext="0"]').inputValue() === '800' && await page.locator('[data-b-x="0"]').inputValue() === '0');
+
+    // --- M5: 部品が使っている外形の形が変わったら、止まる（囲む四角が同じでも）
+    await T.paste(cross({ bodies: [WHOLE] }));
+    await page.waitForTimeout(1500);
+    ok('（前提）S1 を使う確定の部品が 1 つ', /確定/.test((await T.bodies())[0]) && !/指す図形が変わりました/.test((await T.bodies())[0]));
+    const pjPath = path.join(OUT, 'cross_work.json');
+    const [dlWork] = await Promise.all([page.waitForEvent('download'), page.click('#btnSaveWork')]);
+    await dlWork.saveAs(pjPath);
+    const work = JSON.parse(fs.readFileSync(pjPath, 'utf8'));
+    const sig = work.v8Recipe.bodies[0].refSig;
+    ok('M5 作業ファイルに、外形の指紋として 囲む四角のほかに 面積・辺の数・ふさいだ数 を残す', sig && sig.kind === 'LOOP' && sig.w === 2000 && sig.h === 1100 && sig.a === 1965000 && sig.n === 12 && sig.g === 0, JSON.stringify(sig));
+    const loadWork = async (mut, name) => {
+      const w = JSON.parse(JSON.stringify(work)); mut(w.v8Recipe.bodies[0].refSig);
+      const f = path.join(OUT, name); fs.writeFileSync(f, JSON.stringify(w));
+      await page.setInputFiles('#projectFileInput', f); await page.waitForTimeout(1200);
+      return (await T.bodies())[0] || '';
+    };
+    let row0 = await loadWork(() => {}, 'cross_work_same.json');
+    ok('M5 そのまま開き直せば、止まらない', !/指す図形が変わりました/.test(row0) && /確定/.test(row0), row0.slice(0, 100));
+    row0 = await loadWork((s) => { s.a = 2200000; s.n = 4; }, 'cross_work_shape.json');
+    ok('M5 囲む四角は同じでも、形（面積・辺の数）が違えば「指す図形が変わりました」で止まる', /指す図形が変わりました/.test(row0), row0.slice(0, 120));
+    await page.click('#btnBuild3D'); await page.waitForTimeout(900);
+    ok('M5 その状態では 3D を作らない', /3D にできない部品/.test(await T.status()), (await T.status()).slice(0, 100));
+    row0 = await loadWork((s) => { s.g = 1; }, 'cross_work_gap.json');
+    ok('M5 形は同じでも、ふさいだすき間の数が違えば止まる（確定のまま すき間をふさいだ形にすり替わらない）', /指す図形が変わりました/.test(row0), row0.slice(0, 120));
+    row0 = await loadWork((s) => { delete s.a; delete s.n; delete s.g; }, 'cross_work_old.json');
+    ok('M5 古い作業ファイル（指紋が囲む四角だけ）は、これまでどおり開ける', !/指す図形が変わりました/.test(row0), row0.slice(0, 100));
     await page.locator('g.auto-badge[data-autoid="S3"]').dispatchEvent('click'); await page.waitForTimeout(400);
     ok('M4 すき間をふさいだ外形の札を押すと、ふさいだ数と場所の見方を書く', /図の外形 S3/.test(await T.txt('popTitle')) && /すき間をふさぎました/.test(await T.txt('popBody')) && /線の切れ目 1 か所/.test(await T.txt('popBody')), await T.txt('popBody'));
     ok('M ページのエラー 0 件・外部への通信 0 件', S.errors.length === 0 && S.ext.length === 0, S.errors.concat(S.ext).join(' | '));

@@ -84,7 +84,10 @@ const gapView = (ox = 0) => [...rect(ox, -50, 800, 50), line(ox, 0, ox, 300), li
   const ents = gapView(0);
   const st = G.detectV6Structure(ents, 0.05, true, {});
   const s1 = st.outlines[0];
-  ok("すき間（幅 10）をまっすぐ結んで、外形を 800 × 350 の四角にする（面積 280,000）", st.outlines.length === 1 && dims(s1).join() === "800,350" && s1.segmentCount === 6 && near(s1.areaRaw, 280000, 1), st.outlines.map((o) => [dims(o), o.segmentCount, o.areaRaw]));
+  ok("すき間（幅 10）をまっすぐ結んで、外形 S1 を 800 × 350 の四角にする（面積 280,000）", st.outlines.length === 2 && dims(s1).join() === "800,350" && s1.segmentCount === 6 && near(s1.areaRaw, 280000, 1), st.outlines.map((o) => [dims(o), o.segmentCount, o.areaRaw]));
+  const s2 = st.outlines[1];
+  ok("ふさぐ前の形（図面の線どおり。8 辺・面積 277,000）も、別の番号 S2 で残す（S1 のふさぐ前、と分かる）", Boolean(s2) && s2.id === "S2" && s2.beforeClosingOf === "S1" && s2.segmentCount === 8 && near(s2.areaRaw, 277000, 1) && !s2.closedGaps && !s2.loop.some((s) => s.gapClose) && isSimple(s2), s2 && [s2.id, s2.beforeClosingOf, s2.segmentCount, s2.areaRaw]);
+  ok("領域は、ふさいだ外形 S1 の中にある、と示す（ふさぐ前の形 S2 ではなく）", st.regions.every((r) => r.outlineId === "S1"), st.regions.map((r) => r.outlineId));
   ok("ふさいだ数（closedGaps = 1）と、ふさいだ辺の印（gapClose）を持つ", s1.closedGaps === 1 && s1.loop.filter((s) => s.gapClose).length === 1, [s1.closedGaps, s1.loop.filter((s) => s.gapClose).length]);
   const gseg = s1.loop.find((s) => s.gapClose);
   ok("ふさいだ辺は、図面の線ではない（entityId が無い）。場所は、箱の上端のあいだ (400,300)-(410,300)", Boolean(gseg) && gseg.entityId === null && near(gseg.start.y, 300) && near(gseg.end.y, 300) && [gseg.start.x, gseg.end.x].sort().join() === "400,410", gseg);
@@ -133,7 +136,80 @@ const gapView = (ox = 0) => [...rect(ox, -50, 800, 50), line(ox, 0, ox, 300), li
   ok("線が上限より多い図では、探さずに理由を返す（止まらない）", sk.outlines.length === 0 && sk.regions.length === 0 && /多/.test(sk.skipped), sk.skipped);
   const t0 = Date.now();
   const big = G.detectCrossingRegions(many, 0.05, {});
-  ok("格子 60 × 60（交点 3,600）でも 3 秒以内で終わる。領域は上限（60）まで", Date.now() - t0 < 3000 && big.regions.length <= 60, [Date.now() - t0, big.regions.length]);
+  ok("格子 60 × 60（交点 3,600・ます目 3,481）でも 3 秒以内で終わる。外形は 590 × 590 の 1 つ", Date.now() - t0 < 3000 && big.outlines.length === 1 && dims(big.outlines[0]).join() === "590,590" && big.stats.faces > 3400, [Date.now() - t0, big.outlines.map(dims), big.stats.faces]);
+}
+
+// ===== 8. 別の視点での見直しで見つかった穴（再発防止） =====
+{
+  // (1) 図の中に、離れた閉じた四角（窓・銘板）があっても、図の外形を図枠と取り違えない
+  const win = G.detectV6Structure([...frontView(), ...rect(300, 400, 200, 150)], 0.05, true, {});
+  ok("図の中に離れた四角（窓など）があっても、図の外形 S1 と領域を返す（図枠と取り違えない）", win.outlines.length === 1 && dims(win.outlines[0]).join() === "2000,1100" && win.regions.length === 3 && !/図枠/.test(win.crossingNote), [win.outlines.map(dims), win.regions.length, win.crossingNote]);
+  // 図枠（四角で、中にほかの図を囲む。表題欄の線が T 字で付いている）は外形にしない。その旨を知らせる
+  const framed = [...rect(-500, -500, 3000, 2100), line(1500, -500, 1500, -200), line(1500, -200, 2500, -200), ...frontView()];
+  const fr = G.detectCrossingRegions(framed, 0.05, {});
+  ok("図面全体を囲む四角いかたまり（中にほかの図がある）は、図枠とみて外形にしない。その旨を返す", fr.outlines.length === 1 && dims(fr.outlines[0]).join() === "2000,1100" && fr.notes.some((n) => /図枠とみて/.test(n)), [fr.outlines.map(dims), fr.notes]);
+  const frKeep = G.detectCrossingRegions(framed, 0.05, { keepFrameLoops: true });
+  ok("利用者が「図枠にも番号を付ける」にしたときは、外形にする", frKeep.outlines.some((o) => dims(o).join() === "3000,2100"), frKeep.outlines.map(dims));
+
+  // (2) 円弧への T 字の突き当たり・円弧の上下左右の端
+  //     胴（四角）の上に半円の鏡板（半径 500）。鏡板の外から、ノズルの線 2 本が円弧に突き当たる
+  const yAt = (x) => 1000 + Math.sqrt(500 * 500 - (x - 500) * (x - 500));
+  const head = [line(0, 0, 1000, 0), line(1000, 0, 1000, 1000), line(0, 1000, 0, 0), line(0, 1000, 1000, 1000), arc(500, 1000, 500, 0, 180),
+    line(700, yAt(700), 700, 1700), line(800, yAt(800), 800, 1700), line(700, 1700, 800, 1700)];
+  const hd = G.detectV6Structure(head, 0.05, true, {});
+  const all = hd.outlines.concat(hd.regions, hd.loops);
+  const nozzle = hd.regions.find((r) => near(r.widthRaw, 100, 0.01) && r.bbox.maxY > 1699);
+  ok("円弧に外から突き当たる線（ノズル）も、領域になる（円弧を弦に分けても、突き当たりがつながる）", Boolean(nozzle) && near(nozzle.bbox.minX, 700, 0.01) && near(nozzle.bbox.maxY, 1700, 0.01), hd.regions.map((r) => [dims(r), r.segmentCount]));
+  const outer = hd.outlines[0];
+  ok("図の外形に、ノズルが含まれる（高さ 1700）", Boolean(outer) && near(outer.heightRaw, 1700, 0.01) && near(outer.widthRaw, 1000, 0.01), hd.outlines.map(dims));
+  const dome = all.find((r) => near(r.widthRaw, 1000, 0.01) && near(r.bbox.minY, 1000, 0.01) && r.bbox.maxY < 1501);
+  ok("半円の高さは、ちょうど半径（500）。弦で頂点を切り落とさない", Boolean(dome) && near(dome.heightRaw, 500, 1e-6), all.map((r) => [r.id, dims(r)]));
+
+  // (3) 上の辺に切り欠き（幅 50・深さ 150）のある板。線は角ではみ出している（端点どうしではつながらない）
+  const slot = [line(-20, 0, 1020, 0), line(0, -20, 0, 1020), line(1000, -20, 1000, 1020), line(-20, 1000, 475, 1000), line(525, 1000, 1020, 1000), line(475, 1000, 475, 850), line(475, 850, 525, 850), line(525, 850, 525, 1000)];
+  const sl = G.detectV6Structure(slot, 0.05, true, {});
+  const closed = sl.outlines.find((o) => o.closedGaps > 0), before = sl.outlines.find((o) => o.beforeClosingOf);
+  ok("切り欠きをふさいだ外形（面積 1,000,000）と、ふさぐ前の形（面積 992,500・切り欠きあり）の両方を選べる", Boolean(closed) && Boolean(before) && near(closed.areaRaw, 1000000, 1) && near(before.areaRaw, 992500, 1) && before.beforeClosingOf === closed.id && before.segmentCount === 8, sl.outlines.map((o) => [o.id, o.areaRaw, o.segmentCount, o.closedGaps, o.beforeClosingOf]));
+
+  // (4) 線が込み入りすぎた図: 止まらずに、探さなかったことを返す
+  const lots = [];
+  for (let i = 0; i < 1000; i++) { lots.push(line(0, i, 999, i)); lots.push(line(i, 0, i, 999)); }
+  let t1 = Date.now();
+  const dense = G.detectCrossingRegions(lots, 0.05, {});
+  ok("1000 × 1000 本の格子（交点 100 万）は、探さずに理由を返す（3 秒以内）", Date.now() - t1 < 3000 && dense.outlines.length === 0 && /込み入りすぎ/.test(dense.skipped), [Date.now() - t1, dense.skipped]);
+  // 広い図面の隅に、短い線 12,000 本が集まっている（細かい詳細図）
+  const tiny = [...rect(0, 0, 100000, 70000), ...frontView(20000, 20000)];
+  for (let i = 0; i < 12000; i++) { const x = 500 + (i % 120) * 1.5, y = 500 + Math.floor(i / 120) * 1.5; tiny.push(line(x, y, x + 1, y + 0.7)); }
+  t1 = Date.now();
+  let tinyRes = null, threw = "";
+  try { tinyRes = G.detectCrossingRegions(tiny, 0.05, {}); } catch (e) { threw = String(e && e.message); }
+  ok("短い線 12,000 本が 1 か所に集まった図でも、例外を出さずに終わり（10 秒以内）、ほかの図の外形は見つかる", threw === "" && Date.now() - t1 < 10000 && tinyRes.outlines.some((o) => dims(o).join() === "2000,1100"), [threw, Date.now() - t1, tinyRes && tinyRes.outlines.map(dims), tinyRes && tinyRes.skipped]);
+
+  // (5) 件数の上限で切ったときは、知らせる
+  const g8 = [];
+  for (let i = 0; i <= 8; i++) { g8.push(line(0, i * 100, 800, i * 100)); g8.push(line(i * 100, 0, i * 100, 800)); }
+  const cap = G.detectV6Structure(g8, 0.05, true, {});
+  ok("8 × 8 の格子（ます目 64 個）: 領域は 60 個まで。全部で 64 個あることを知らせる", cap.regions.length === 60 && /領域は、大きい順に 60 個だけ番号を付けています（全部で 64 個）/.test(cap.crossingNote), [cap.regions.length, cap.crossingNote]);
+
+  // (6) 角 1 点でつながった 2 つの図: 領域が、自分の入っている外形を指す
+  const pin = [...rect(0, 0, 400, 400), line(200, 0, 200, 400), ...rect(400, 400, 600, 600), line(700, 400, 700, 1000)];
+  const pn = G.detectV6Structure(pin, 0.05, true, {});
+  const inPoly = (o, pt) => { let c = false; for (const sg of o.loop) { const a = sg.start, b = sg.end; if ((a.y > pt.y) !== (b.y > pt.y) && pt.x < a.x + (b.x - a.x) * (pt.y - a.y) / (b.y - a.y)) c = !c; } return c; };
+  ok("角 1 点でつながった図でも、領域の「どの外形の中か」が正しい", pn.regions.length === 4 && pn.regions.every((r) => { const o = pn.outlines.concat(pn.loops).find((x) => x.id === r.outlineId); return r.outlineId === null || (o && inPoly(o, r.labelPoint)); }) && pn.regions.filter((r) => r.outlineId).every((r) => inPoly(pn.outlines.find((x) => x.id === r.outlineId), r.labelPoint)), pn.regions.map((r) => [dims(r), r.outlineId]).concat(pn.outlines.map((o) => [o.id, dims(o)])));
+
+  // (7) 細長い梁（3000 × 300）に補強の線 2 本: 領域を捨てない
+  const beam = [line(0, 0, 3000, 0), line(0, 300, 3000, 300), line(0, -20, 0, 320), line(3000, -20, 3000, 320), line(1000, 0, 1000, 300), line(2000, 0, 2000, 300)];
+  const bm = G.detectV6Structure(beam, 0.05, true, {});
+  ok("細長い梁でも、中が仕切られていれば、外形と領域 3 つを返す（寸法線の箱と取り違えない）", bm.outlines.length === 1 && dims(bm.outlines[0]).join() === "3000,300" && bm.regions.length === 3, [bm.outlines.map(dims), bm.regions.map(dims)]);
+
+  // (8) 辺ごとの「元の線」が、その辺と重なる線になっている／ふさいだ辺だけが「線なし」
+  const fv = frontView();
+  const s1 = G.detectV6Structure(fv, 0.05, true, {}).outlines[0];
+  const onEnt = (sg) => { const e = fv.find((x) => x.entityId === sg.entityId); if (!e) return false; const a = e.geometry.start, b = e.geometry.end; const d = (p) => Math.abs((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / Math.hypot(b.x - a.x, b.y - a.y); return d(sg.start) < 1e-6 && d(sg.end) < 1e-6; };
+  ok("外形の辺ごとの entityId は、その辺と重なる線のもの", s1.loop.every(onEnt), s1.loop.filter((sg) => !onEnt(sg)).length);
+  const gp = G.detectCrossingRegions([...gapView(0)], 0.05, {});
+  const bayLike = gp.outlines.concat(gp.regions).filter((r) => r.loop.some((s) => s.gapClose));
+  ok("ふさいだ辺（gapClose）は entityId が無く、ほかの辺は線の entityId を持つ", bayLike.length >= 1 && bayLike.every((r) => r.loop.every((s) => (s.gapClose ? s.entityId === null : typeof s.entityId === "string"))), bayLike.map((r) => r.loop.map((s) => [s.gapClose ? "G" : "", s.entityId])));
 }
 
 // ===== 7. 指示文に入る内容 =====
@@ -143,17 +219,18 @@ const gapView = (ox = 0) => [...rect(ox, -50, 800, 50), line(ox, 0, ox, 300), li
   const pkg = BR.buildV8PromptPackage({ v6Struct: st, visibleTexts: [], flangeMaster: [], extractionId: "X1-abc" });
   const head = pkg.promptText.slice(0, pkg.promptText.indexOf("【DXF抽出サマリJSON】"));
   const payload = JSON.parse(pkg.promptText.slice(pkg.promptText.lastIndexOf("【DXF抽出サマリJSON】")).match(/```json\n([\s\S]*?)\n```/)[1]);
-  ok("指示文のデータに viewOutlines（S#）と regions（R#）が入る", Array.isArray(payload.viewOutlines) && payload.viewOutlines.length === 2 && Array.isArray(payload.regions) && payload.regions.length === 5, [payload.viewOutlines?.length, payload.regions?.length]);
+  ok("指示文のデータに viewOutlines（S#）と regions（R#）が入る", Array.isArray(payload.viewOutlines) && payload.viewOutlines.length === 3 && Array.isArray(payload.regions) && payload.regions.length === 5, [payload.viewOutlines?.length, payload.regions?.length]);
   const s1 = payload.viewOutlines[0];
   ok("S1 のデータ: 大きさ・左下・辺の数・fill（囲む四角に対する割合）", s1.id === "S1" && s1.wRaw === 2000 && s1.hRaw === 1100 && s1.minX === 0 && s1.minY === 0 && s1.segs === 12 && s1.fill === 0.89, s1);
-  ok("すき間をふさいだ外形には closedGaps が付く", payload.viewOutlines[1].closedGaps === 1, payload.viewOutlines[1]);
+  ok("すき間をふさいだ外形には closedGaps が付く。ふさぐ前の形には beforeClosingOf が付く", payload.viewOutlines[1].closedGaps === 1 && payload.viewOutlines[2].beforeClosingOf === "S2" && !("closedGaps" in payload.viewOutlines[2]), payload.viewOutlines.slice(1));
+  ok("指示文: ふさぐ前の形の使い分け（実物でも開いている所なら、こちら。両方では作らない）", /beforeClosingOf/.test(head) && /すき間をふさぐ前の形（図面の線どおりの形）/.test(head) && /両方で作らないこと/.test(head));
   ok("領域には、どの外形の中か（in）が付く。四角い領域には fill を付けない", payload.regions.every((r) => /^S\d+$/.test(r.in)) && payload.regions.filter((r) => r.fill !== undefined).length === 1, payload.regions);
   ok("指示文: S# / R# の説明と、sourceId に使えること", /viewOutlines の S# は「図の外形」/.test(head) && /sourceId に L# \/ S# \/ R# のどれかを指定/.test(head));
   ok("指示文: 斜めの面・段は、見えている図の輪郭を押し出す（BOX に置き換えない）", /斜めの面・段・切り欠き・曲がりのある形は、その形が見えている図の輪郭/.test(head) && /直方体（BOX）に置き換えないこと/.test(head) && /直方体を積み上げるだけの回答にしないこと/.test(head));
   ok("指示文: 平面図が無い図面は、正面図の外形 S# を奥行だけ押し出す／二重に作らない", /正面図の外形 S#（または領域 R#）を workPlane \\"XZ\\"|正面図の外形 S#（または領域 R#）を workPlane "XZ"/.test(head) && /同じ場所を二重に作らない/.test(head));
   ok("指示文: すき間をふさいだ形は isAssumed を true にする", /closedGaps/.test(head) && /fromGap/.test(head) && /ツールがまっすぐ結んでふさいだ形/.test(head));
   ok("指示文: 「斜めの面は作れない」とは書いていない", !/円錐・球・斜めの面・くり抜き/.test(head));
-  ok("件数: 送った外形・領域の数を返す", pkg.summaryCounts.outlines === 2 && pkg.summaryCounts.regions === 5 && pkg.truncation.regions.sent === 5 && pkg.truncation.regions.total === 5, pkg.summaryCounts);
+  ok("件数: 送った外形・領域の数を返す", pkg.summaryCounts.outlines === 3 && pkg.summaryCounts.regions === 5 && pkg.truncation.regions.sent === 5 && pkg.truncation.regions.total === 5, pkg.summaryCounts);
   const cut = BR.buildV8PromptPackage({ v6Struct: st, visibleTexts: [], flangeMaster: [], maxRegions: 2 });
   ok("領域が上限を超えたら、大きい順に上限まで渡して、その旨を知らせる", cut.summaryCounts.regions === 2 && cut.truncatedKinds.includes("領域 2/5件") && /"truncated"/.test(cut.promptText), cut.truncatedKinds);
   const none = BR.buildV8PromptPackage({ v6Struct: G.detectV6Structure(rect(0, 0, 500, 300), 0.05, true, {}), visibleTexts: [], flangeMaster: [] });

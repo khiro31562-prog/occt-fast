@@ -1257,22 +1257,36 @@
     }
 
     // --- 参照ID (L# / N#) の「指紋」: 再抽出で番号が振り直された場合に検知する ---
+    //   輪郭（L# / S# / R#）は、囲む四角のほかに、面積・辺の数・すき間をふさいだ数も覚える
+    //   （外形 S# は、線を隠しても囲む四角が変わらないまま形だけ変わることがあるため）。
     function refSigOf(item) {
       if (!item?.bbox) return null;
       const b = item.bbox;
-      return {
+      const sig = {
         kind: item.kind,
         cx: (b.minX + b.maxX) / 2, cy: (b.minY + b.maxY) / 2,
         w: b.maxX - b.minX, h: b.maxY - b.minY
       };
+      if (item.kind === "LOOP" && Number.isFinite(item.areaRaw)) {
+        sig.a = item.areaRaw; sig.n = Number(item.segmentCount) || 0;
+        sig.g = Number(item.closedGaps) > 0 ? Number(item.closedGaps) : (item.fromGap ? 1 : 0);
+      }
+      return sig;
     }
     function refSigMatches(sig, item) {
       const cur = refSigOf(item);
       if (!sig || !cur) return false;
       const tol = Math.max(1e-6, 0.001 * Math.max(sig.w, sig.h, 1));
-      return sig.kind === cur.kind &&
+      if (!(sig.kind === cur.kind &&
         Math.abs(sig.cx - cur.cx) <= tol && Math.abs(sig.cy - cur.cy) <= tol &&
-        Math.abs(sig.w - cur.w) <= tol && Math.abs(sig.h - cur.h) <= tol;
+        Math.abs(sig.w - cur.w) <= tol && Math.abs(sig.h - cur.h) <= tol)) return false;
+      // 面積などを覚えている指紋（V8.14 以降に記録したもの）は、それも比べる。古い作業ファイルの指紋は、囲む四角だけで比べる
+      if (Number.isFinite(sig.a) && Number.isFinite(cur.a)) {
+        if (Math.abs(sig.a - cur.a) > Math.max(1e-9, 0.001 * Math.abs(sig.a))) return false;
+        if (Number.isFinite(sig.n) && sig.n !== cur.n) return false;
+        if (Number.isFinite(sig.g) && sig.g !== cur.g) return false;
+      }
+      return true;
     }
     /** 正面図・側面図の輪郭を押し出す部品か（workPlane XZ / YZ の EXTRUDE_LOOP） */
     function isElevated(b) {
@@ -1296,7 +1310,8 @@
       let n = 0;
       for (const b of r.bodies || []) {
         if (b.kind !== "EXTRUDE_LOOP" || !isGapClosedShape(b.sourceId)) continue;
-        if (!b.isAssumed) { b.isAssumed = true; b.confirmedByUser = false; n++; }
+        // 人がこの画面で確かめて「確定」にした部品は、そのままにする（形が変わったときは、指紋の照合で止まる）
+        if (!b.isAssumed && b.confirmedByUser !== true) { b.isAssumed = true; n++; }
       }
       if ((r.bodies || []).some((b) => b.kind === "EXTRUDE_LOOP" && isGapClosedShape(b.sourceId)) && Array.isArray(r.assumptions) && !r.assumptions.includes(GAP_ASSUMPTION)) r.assumptions.push(GAP_ASSUMPTION);
       return n;
@@ -2086,7 +2101,8 @@
         const gapS = (v6Struct.outlines || []).filter((o) => o.closedGaps > 0);
         html += `<br>線が交わる図・T 字でつながる図から: 図の外形 <strong>${rangeTxt("S", nS)}</strong>（赤い破線） / 領域 <strong>${rangeTxt("R", nR)}</strong>（紫）。斜めの面や段のある形は、これを正面図・側面図として押し出して作れます。` +
           (nR > aiCaps().regions ? ` AI に渡す領域は R1〜R${aiCaps().regions} までです。` : "") +
-          (gapS.length > 0 ? `<br><span class="badge-warn">すき間をふさぎました</span> ${gapS.map((o) => `<strong>${escapeHtml(o.id)}</strong>（${o.closedGaps} か所）`).join("・")} は、線の切れ目をまっすぐ結んでふさいだ形です（図面に無い線です。2D で黄色い点線の所を確かめてください。この形から作る部品は仮定モデルになります）。` : "");
+          (gapS.length > 0 ? `<br><span class="badge-warn">すき間をふさぎました</span> ${gapS.map((o) => `<strong>${escapeHtml(o.id)}</strong>（${o.closedGaps} か所）`).join("・")} は、線の切れ目をまっすぐ結んでふさいだ形です（図面に無い線です。2D で黄色い点線の所を確かめてください。この形から作る部品は仮定モデルになります）。` +
+            (() => { const bf = (v6Struct.outlines || []).filter((o) => o.beforeClosingOf); return bf.length > 0 ? `そこが実物でも開いている所（切り欠き・溝など）なら、ふさぐ前の形 ${bf.map((o) => `<strong>${escapeHtml(o.id)}</strong>（${escapeHtml(o.beforeClosingOf)} のふさぐ前）`).join("・")} を使ってください。` : ""; })() : "");
       }
       if (v6Struct.crossingNote) html += `<br><span class="badge-warn">外形・領域</span> ${escapeHtml(v6Struct.crossingNote)}`;
       if (s.loopCount === 0) {
@@ -2428,6 +2444,8 @@
       if ((v6Struct.frames || []).length > 0) readNotes.push("図面全体を囲む四角（図枠）には番号を付けていません");
       const gapIds = (v6Struct.outlines || []).filter((o) => o.closedGaps > 0).map((o) => o.id);
       if (gapIds.length > 0) readNotes.push(`${gapIds.join(", ")} は、線のすき間をツールがまっすぐ結んでふさいだ外形です（使う部品は isAssumed を true にすること）`);
+      const beforeIds = (v6Struct.outlines || []).filter((o) => o.beforeClosingOf).map((o) => `${o.id}（${o.beforeClosingOf} のふさぐ前）`);
+      if (beforeIds.length > 0) readNotes.push(`${beforeIds.join(", ")} は、すき間をふさぐ前の、図面の線どおりの外形です（すき間が、実物でも開いている切り欠き・溝であれば、こちらを使うこと。同じ図を、ふさいだ形と両方で作らないこと）`);
       if (v6Struct.crossingNote) readNotes.push(v6Struct.crossingNote);
       // 表題欄は外しているが、尺度の記載だけは参考として伝える（縮尺を確かめる手がかり。社名・図番などは伝えない）
       const tbScale = hiddenRegions.find((rg) => rg.auto && rg.scaleText);
@@ -2850,14 +2868,24 @@
         bEl.querySelectorAll("[data-b-wp]").forEach((el) => el.addEventListener("change", () => {
           const b = r.bodies[+el.dataset.bWp];
           const v = el.value;
+          const wasElev = isElevated(b);
+          const tag = "（押し出す向きを画面で変更）";
           if (v === "XZ" || v === "YZ") {
             b.workPlane = v;
-            if (b.extrudeMm == null && Number(b.heightMm) > 0) b.extrudeMm = Number(b.heightMm);
-            if (b.xMm == null) b.xMm = 0;
-            if (b.yMm == null) b.yMm = 0;
+            // 高さの値を「押し出す長さ」に流用しない（別の向きの寸法なので）。空欄のままなら、入れるまで 3D を作らない
+            if (!wasElev) {
+              const lp = findV6Item(b.sourceId);
+              const pos = lp && lp.kind === "LOOP" ? elevatedDefaultPos(lp) : null;
+              b.xMm = v === "XZ" && pos ? pos.u : 0; b.yMm = v === "YZ" && pos ? pos.u : 0;
+              if (pos) b.zStartMm = pos.z;
+              b.mirror = false;
+              b.reason = `${String(b.reason || "").replace(/（押し出す向きを画面で変更[^）]*）/g, "")}（押し出す向きを画面で変更。置く位置は${pos ? `、${pos.baseId} の左下を 0 として図の上で測った仮の値` : "仮に 0"}。押し出す長さを入れてください）`;
+            } else if (!String(b.reason || "").includes(tag.slice(0, -1))) b.reason = `${b.reason || ""}${tag}`;
           } else {
             delete b.workPlane;
-            if (!(Number(b.heightMm) > 0) && Number(b.extrudeMm) > 0) b.heightMm = Number(b.extrudeMm);
+            delete b.mirror; // 裏返しは、正面図・側面図の輪郭だけで使える
+            // 押し出す長さの値を「高さ」に流用しない。空欄のままなら、入れるまで 3D を作らない
+            b.reason = `${String(b.reason || "").replace(/（押し出す向きを画面で変更[^）]*）/g, "")}（押し出す向きを画面で変更。位置は、原点の輪郭との位置関係で決まります。高さを入れてください）`;
           }
           b.isAssumed = true; b.confirmedByUser = false;
           addCadLog(`[押し出す向きを変更] ${b.name}: ${v === "XZ" ? "奥へ（正面図の形）" : (v === "YZ" ? "右へ（側面図の形）" : "上へ（平面図の形）")}（仮定モデルに戻しました）`);
@@ -3002,7 +3030,9 @@
       const r = userState.v8Recipe;
       const targets = [
         ...(r.scale > 0 && r.scaleAssumed ? [{ label: "縮尺倍率 k", detail: `k = ${r.scale}（図面単位 ${r.unit}）`, reason: `根拠: ${r.scaleBasis || "なし"}`, apply: () => { r.scaleAssumed = false; r.scaleConfirmedByUser = true; } }] : []),
-        ...r.bodies.filter((b) => b.enabled && b.isAssumed).map((b) => ({ label: b.name, detail: `Z開始 ${b.zStartMm ?? 0} mm / 高さ・長さ ${b.heightMm ?? "未入力"} mm`, reason: b.reason || "", apply: () => { b.isAssumed = false; b.confirmedByUser = true; } })),
+        ...r.bodies.filter((b) => b.enabled && b.isAssumed).map((b) => ({ label: b.name, detail: isElevated(b)
+          ? `${b.workPlane === "XZ" ? "正面図として奥へ" : "側面図として右へ"} / 置く位置 X ${b.xMm ?? "未入力"}・Y ${b.yMm ?? "未入力"}・Z ${b.zStartMm ?? 0} mm / 押し出す長さ ${b.extrudeMm ?? "未入力"} mm${isGapClosedShape(b.sourceId) ? " / すき間をふさいだ形" : ""}`
+          : `Z開始 ${b.zStartMm ?? 0} mm / 高さ・長さ ${b.heightMm ?? "未入力"} mm${b.kind === "EXTRUDE_LOOP" && isGapClosedShape(b.sourceId) ? " / すき間をふさいだ形" : ""}`, reason: b.reason || "", apply: () => { b.isAssumed = false; b.confirmedByUser = true; } })),
         ...r.flanges.filter((f) => f.enabled && f.isAssumed).map((f) => ({ label: `No.${f.tagNo} ${f.name}`, detail: `取付Z ${f.zBaseMm ?? 0} mm / 突出長 ${f.projectionLengthMm} mm / 向き ${f.axisDir || "+Z"}`, reason: f.reason || "", apply: () => { f.isAssumed = false; f.confirmedByUser = true; } }))
       ];
       if (targets.length === 0) return;
@@ -3345,7 +3375,7 @@
         titleEl.textContent = `${item.outline ? "図の外形" : (item.region ? "領域" : "輪郭")} ${item.id}`;
         const dim = r.scale > 0 ? `実寸: ${(item.widthRaw * r.scale).toFixed(0)} × ${(item.heightRaw * r.scale).toFixed(0)} ${r.unit}` : `図面長: ${item.widthRaw.toFixed(1)} × ${item.heightRaw.toFixed(1)}`;
         const srNote = item.outline
-          ? `<br>線が交わる図・T 字でつながる図の、いちばん外側をなぞった形です。${item.closedGaps > 0 ? `<br><span class="badge-warn">すき間をふさぎました</span> 線の切れ目 ${item.closedGaps} か所を、まっすぐ結んでいます（黄色い点線の所。図面に無い線です）。` : ""}`
+          ? `<br>線が交わる図・T 字でつながる図の、いちばん外側をなぞった形です。${item.beforeClosingOf ? `<br><span class="badge-info">ふさぐ前の形</span> ${escapeHtml(item.beforeClosingOf)} の、すき間をふさぐ前の形（図面の線どおりの形）です。` : ""}${item.closedGaps > 0 ? `<br><span class="badge-warn">すき間をふさぎました</span> 線の切れ目 ${item.closedGaps} か所を、まっすぐ結んでいます（黄色い点線の所。図面に無い線です）。` : ""}`
           : (item.region ? `<br>線で囲まれた領域です${item.outlineId ? `（${escapeHtml(item.outlineId)} の中）` : ""}。${item.fromGap ? `<br><span class="badge-warn">すき間をふさいだ形</span> 外形の線の切れ目を、まっすぐ結んでできた領域です（図面に無い線を含みます）。` : ""}` : "");
         bodyEl.innerHTML = `${escapeHtml(dim)}<br>辺数: ${item.segmentCount}${item.outline || item.region ? "" : ` / 内部円: ${item.insideCircleCount || 0}`}${srNote}`;
       } else if (item.kind === "NOZZLE_GROUP") {
@@ -3842,7 +3872,8 @@
           if (!norm.ok) throw new Error(norm.error);
           const rec = norm.recipe;
           const numSig = (sg) => (sg && typeof sg === "object" && ["cx", "cy", "w", "h"].every((k) => Number.isFinite(Number(sg[k])))
-            ? { kind: String(sg.kind || ""), cx: Number(sg.cx), cy: Number(sg.cy), w: Number(sg.w), h: Number(sg.h) } : null);
+            ? { kind: String(sg.kind || ""), cx: Number(sg.cx), cy: Number(sg.cy), w: Number(sg.w), h: Number(sg.h),
+                ...(["a", "n", "g"].every((k) => Number.isFinite(Number(sg[k])) && sg[k] !== null && sg[k] !== "") ? { a: Number(sg.a), n: Number(sg.n), g: Number(sg.g) } : {}) } : null);
           // parseV8RecipeText は読めない要素（null など）を除くため、同じ条件で元データを絞ってから対応付ける
           const isObj = (x) => x && typeof x === "object" && !Array.isArray(x);
           const srcBodies = pr.bodies.filter(isObj), srcFlanges = pr.flanges.filter(isObj);
