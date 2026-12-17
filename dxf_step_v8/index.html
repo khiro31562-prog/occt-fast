@@ -1080,7 +1080,9 @@
       return { all: inR.length, texts: inR.filter((e) => e.rawType === "TEXT" || e.rawType === "MTEXT").length };
     }
 
-    function isEntityVisibleByFilters(ent) {
+    function isEntityVisibleByFilters(ent) { return entityPassesFilters(ent, false); }
+    /** ignoreTextToggle: 「文字」のチェックを外していても、文字を対象に入れる（表題欄の範囲を探すとき用。AI に渡す判定には使わない） */
+    function entityPassesFilters(ent, ignoreTextToggle) {
       if (!ent) return false;
       if (ent.overCap) return false; // 件数上限で画面に描いていない図形は、AI にも渡さない
       if (regionHiddenIds.has(ent.entityId)) return false; // 範囲で外したもの（表題欄など）
@@ -1090,7 +1092,7 @@
       if (!visibleColors.has(String(ent.effectiveColor))) return false;
       if (!visibleLinetypes.has(ent.effectiveLinetype)) return false;
       if (ent.rawType === "POINT" && !chkShowPoint.checked) return false;
-      if ((ent.rawType === "TEXT" || ent.rawType === "MTEXT") && !chkShowText.checked) return false;
+      if ((ent.rawType === "TEXT" || ent.rawType === "MTEXT") && !chkShowText.checked && !ignoreTextToggle) return false;
       return true;
     }
 
@@ -1909,7 +1911,8 @@
       // 表題欄らしい範囲（図枠・表題欄が本体と同じレイヤーにある図面）: 見出し語と罫線の四角で見つけたら、その範囲を外す。
       // 外したことは「外しているもの」に出し、［戻す］で戻せる。見つからないときは何もしない（利用者が範囲を指定して外せる）。
       try {
-        const tb = detectTitleBlockRegion(data.entities.filter(isEntityVisibleByFilters));
+        // 「文字」のチェックを外したまま図面を開いても、表題欄は探す（あとで文字を表示にしたとき、表題欄の文字が渡らないように）
+        const tb = detectTitleBlockRegion(data.entities.filter((e) => entityPassesFilters(e, true)));
         const covered = tb && hiddenRegions.some((rg) => rg.minX <= tb.bbox.minX && rg.minY <= tb.bbox.minY && rg.maxX >= tb.bbox.maxX && rg.maxY >= tb.bbox.maxY);
         if (tb && !covered) {
           hiddenRegions.push({ ...tb.bbox, why: `表題欄らしい範囲（見出し: ${tb.keywords.slice(0, 4).join("・")}）`, auto: true, scaleText: tb.scaleText || "" });
@@ -2025,7 +2028,7 @@
           ...hiddenRegions.map((rg, i) => {
             const nIn = parsedData.entities.filter((e) => regionHiddenIds.has(e.entityId) && isEntityInsideRegion(e, rg));
             const nTx = nIn.filter((e) => e.rawType === "TEXT" || e.rawType === "MTEXT").length;
-            return `<span style="white-space:nowrap;">${escapeHtml(rg.why || "指定した範囲")}（図形 ${nIn.length} 個・うち文字 ${nTx} 個） <button type="button" class="link-btn" data-show-region="${i}">場所を見る</button> <button type="button" class="link-btn" data-restore-region="${i}">戻す</button></span>`;
+            return `<span>${escapeHtml(rg.why || "指定した範囲")}（図形 ${nIn.length} 個・うち文字 ${nTx} 個） <span style="white-space:nowrap;"><button type="button" class="link-btn" data-show-region="${i}">場所を見る</button> <button type="button" class="link-btn" data-restore-region="${i}">戻す</button></span></span>`;
           })
         ];
         html += `<div id="hidden-list" style="margin-top:4px;">外しているもの（自動除外を含む。AI には渡しません）: ${chips.join("、 ")}</div>`;
@@ -2332,8 +2335,8 @@
       await openAppDialog({
         title: "AI に渡す内容（渡す前の確認）",
         okLabel: "閉じる",
-        html: `<div style="margin-bottom:6px;">下の 3 つが AI に渡ります。<strong>客先名・図番・人名など、渡したくない文字が入っていないか</strong>を見てください。入っていたら「設定・記録 → 表示する線」でそのレイヤーのチェックを外すと、ここから消えます。</div>
-          <div class="note" style="margin-bottom:6px;">表示にしているレイヤー（渡る）: ${escapeHtml(shownL.join("、") || "なし")}<br>外しているレイヤー（渡らない）: ${escapeHtml(hiddenL.join("、") || "なし")}</div>
+        html: `<div style="margin-bottom:6px;">下の 3 つが AI に渡ります。<strong>客先名・図番・人名など、渡したくない文字が入っていないか</strong>を見てください。入っていたら、「設定・記録 → 表示する線」でそのレイヤーのチェックを外すか、カード 1 の「範囲を指定して外す」でその場所を外すと、ここから消えます。</div>
+          <div class="note" style="margin-bottom:6px;">表示にしているレイヤー（渡る）: ${escapeHtml(shownL.join("、") || "なし")}<br>外しているレイヤー（渡らない）: ${escapeHtml(hiddenL.join("、") || "なし")}<br>外している範囲（その中にすっぽり入る線と文字は渡らない）: ${escapeHtml(hiddenRegions.map((rg) => rg.why || "指定した範囲").join("、") || "なし")}${hiddenRegions.some((rg) => rg.auto && rg.scaleText) ? "<br>表題欄の尺度の記載（参考として ② の指示文に入る）: " + escapeHtml(hiddenRegions.find((rg) => rg.auto && rg.scaleText).scaleText) : ""}</div>
           <strong>① 図面の文字（${textList.length} 件${chkShowText.checked ? "" : "・「文字」のチェックを外しているため 0 件"}。表の中の文字を含む）</strong>
           <div class="preview-box" id="previewTexts">${escapeHtml(textList.join(" ／ ") || "（なし）")}</div>
           <strong style="display:block; margin-top:8px;">② 指示文の全文（${pkg.charCount.toLocaleString()} 文字。数値だけの座標と、上の文字が入っています）</strong>

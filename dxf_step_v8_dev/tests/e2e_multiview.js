@@ -160,6 +160,23 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     const p2 = await T2.copyPrompt();
     ok('K1 図枠の線が表題欄の角で切れている図面でも、表題欄の範囲を外す', /表題欄らしい範囲（/.test(await T2.note()) && !/SECRET/.test(p2.prompt.slice(p2.prompt.lastIndexOf('【DXF抽出サマリJSON】'))) && p2.payload.bodyLoops[0].wRaw === 500, (await T2.note()).slice(0, 200));
     await T2.ctx.close();
+
+    // 「文字」のチェックを外したまま図面を開いても、表題欄は探す（あとで文字を表示にしても、表題欄の文字が渡らない）
+    const T3 = await open();
+    await T3.page.uncheck('#chkShowText');
+    await T3.loadDxf(BOX_DXF);
+    const n3 = await T3.note();
+    ok('K1 「文字」のチェックを外したまま開いても、表題欄らしい範囲を見つけて外す', /表題欄らしい範囲（見出し: /.test(n3) && /文字が非表示/.test(n3), n3.slice(0, 200));
+    await T3.page.check('#chkShowText'); await T3.page.waitForTimeout(1200);
+    const p3 = await T3.copyPrompt();
+    ok('K1 そのあとで「文字」を表示にしても、表題欄の文字は指示文に入らない（図名の文字は入る）', !/SECRET|DWG-/.test(p3.prompt.slice(p3.prompt.lastIndexOf('【DXF抽出サマリJSON】'))) && p3.payload.drawingTexts.some((x) => x.text === '平面図'), JSON.stringify(p3.prompt.match(/[A-Z-]*SECRET[^"]*/g)));
+    // 「AI に渡す内容を確かめる…」の窓に、外している範囲が出る
+    const u3 = T3.S.ui.length;
+    await T3.page.click('#btnPreviewHandoff'); await T3.page.waitForTimeout(1500);
+    const dlg3 = T3.S.ui.slice(u3).join(' ');
+    ok('K1 「AI に渡す内容を確かめる…」の窓に、外している範囲と、伝える尺度の記載が出る。表題欄の文字は出ない', /外している範囲（その中にすっぽり入る線と文字は渡らない）: 表題欄らしい範囲/.test(dlg3) && /表題欄の尺度の記載（参考として ② の指示文に入る）: 1:1/.test(dlg3) && /範囲を指定して外す/.test(dlg3) && !/SECRET|DWG-/.test(dlg3), dlg3.slice(0, 260));
+    ok('K1 ページのエラー 0 件', T3.S.errors.length === 0, T3.S.errors.join(' | '));
+    await T3.ctx.close();
   });
 
   // =====================================================================================

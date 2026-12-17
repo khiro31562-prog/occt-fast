@@ -335,12 +335,12 @@ export function getEntityBBox(ent) {
  */
 const TITLE_BLOCK_KEYWORDS = [
   ["図番", /図\s*番|図面\s*番号|DWG\.?\s*NO|DRAWING\s*NO/i, true],
-  ["尺度", /尺\s*度|縮\s*尺|SCALE/i, true],
+  ["尺度", /尺\s*度|縮\s*尺|\bSCALE\b/i, true],
   ["承認", /承\s*認|APPROVED|APPD|APP'D/i, true],
   ["検図", /検\s*図|照\s*査|CHECKED|CHKD|CHK'D/i, true],
   ["名称", /名\s*称|図\s*名|表\s*題|TITLE/i, false],
-  ["設計", /設\s*計|製\s*図|作\s*製|担\s*当|DRAWN|DESIGNED|DSGN/i, false],
-  ["日付", /日\s*付|作成日|年月日|DATE/i, false],
+  ["設計", /設\s*計(?!\s*(?:圧力|温度|条件|仕様|基準|荷重|値|流量|容量))|製\s*図|作\s*製|担\s*当|\bDRAWN\b|\bDESIGNED\b|\bDSGN\b/i, false],
+  ["日付", /日\s*付|作成日|年月日|\bDATE\b/i, false],
   ["客先", /客\s*先|顧\s*客|納入先|工事名|CUSTOMER|CLIENT|PROJECT/i, false],
   ["型式", /型\s*式|形\s*式|品\s*名|品\s*番|MODEL/i, false],
   ["社名", /株式会社|有限会社|（株）|\(株\)|㈱|CO\.?\s*,?\s*LTD|\bINC\b|\bCORP/i, false]
@@ -377,19 +377,28 @@ export function detectTitleBlockRegion(visibleEntities) {
   if (hits.length < 3) return null;
 
   // 2. いちばん見出し語の種類が多い集まり（幅は図面の 50%、高さは 22% までの窓）
+  //    見出し語が 3 種類以上で、うち「図番・尺度・承認・検図」が 2 種類以上。
+  //    または、見出し語が 4 種類以上で、うち「図番・尺度・承認・検図」が 1 種類以上
+  //    （「名称・型式・図番」だけの部品表の見出しや、仕様の表を取り違えないため）。
+  //    見出し語の文字が極端に多い図面では、起点にする文字を間引く（画面が固まらないように）。
   let best = null;
-  for (const seed of hits) {
+  const seedStep = Math.max(1, Math.ceil(hits.length / 400));
+  for (let si = 0; si < hits.length; si += seedStep) {
+    const seed = hits[si];
     const grp = hits.filter((h) => Math.abs(h.x - seed.x) <= W * 0.5 && Math.abs(h.y - seed.y) <= H * 0.22);
     const kinds = new Set(grp.map((h) => h.name));
     const strongN = new Set(grp.filter((h) => h.strong).map((h) => h.name)).size;
-    if (kinds.size < 3 || strongN < 1) continue;
+    if (!((kinds.size >= 3 && strongN >= 2) || (kinds.size >= 4 && strongN >= 1))) continue;
     if (!best || kinds.size > best.kinds.size || (kinds.size === best.kinds.size && grp.length > best.grp.length)) best = { grp, kinds };
   }
   if (!best) return null;
-  let box = {
-    minX: Math.min(...best.grp.map((h) => h.x)), maxX: Math.max(...best.grp.map((h) => h.x)),
-    minY: Math.min(...best.grp.map((h) => h.y)), maxY: Math.max(...best.grp.map((h) => h.y))
-  };
+  let box = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+  for (const h of best.grp) {
+    if (h.x < box.minX) box.minX = h.x;
+    if (h.x > box.maxX) box.maxX = h.x;
+    if (h.y < box.minY) box.minY = h.y;
+    if (h.y > box.maxY) box.maxY = h.y;
+  }
 
   // 3. 罫線（水平・垂直の直線）を、位置ごとにまとめる
   const tol = Math.max(W, H) * 1e-5;
@@ -423,33 +432,128 @@ export function detectTitleBlockRegion(visibleEntities) {
     return covered >= span * 0.97;
   };
   const pad = Math.max(W, H) * 2e-4;
-  for (let iter = 0; iter < 40; iter++) {
-    const top = hLines.find((r) => r.at >= box.maxY - pad && covers(r, box.minX, box.maxX));
-    let bottom = null; for (let i = hLines.length - 1; i >= 0; i--) { const r = hLines[i]; if (r.at <= box.minY + pad && covers(r, box.minX, box.maxX)) { bottom = r; break; } }
-    const right = vLines.find((r) => r.at >= box.maxX - pad && covers(r, box.minY, box.maxY));
-    let left = null; for (let i = vLines.length - 1; i >= 0; i--) { const r = vLines[i]; if (r.at <= box.minX + pad && covers(r, box.minY, box.maxY)) { left = r; break; } }
-    if (!top || !bottom || !right || !left) return null;
-    const next = { minX: left.at, maxX: right.at, minY: bottom.at, maxY: top.at };
-    const same = Math.abs(next.minX - box.minX) <= pad && Math.abs(next.maxX - box.maxX) <= pad &&
-      Math.abs(next.minY - box.minY) <= pad && Math.abs(next.maxY - box.maxY) <= pad;
-    box = next;
-    if (same) {
-      // 4. 大きすぎる範囲（図枠そのもの）は採用しない
-      if ((box.maxX - box.minX) * (box.maxY - box.minY) > W * H * 0.3) return null;
-      if (!(box.maxX - box.minX > 0) || !(box.maxY - box.minY > 0)) return null;
-      // 尺度の記載（決まった形の短い文字だけ。1 通りに決まらなければ渡さない）
-      const scaleSet = new Set();
-      for (const e of ents) {
-        if (e.rawType !== "TEXT" && e.rawType !== "MTEXT") continue;
-        if (!isEntityInsideRegion(e, box)) continue;
-        const s = String(e.text?.value ?? "").replace(/\\P/g, " ").replace(/[{}]/g, "").trim();
-        if (/^(?:S\s*[=＝:：]\s*)?1\s*[:：\/／]\s*\d{1,4}(?:\.\d{1,2})?$/.test(s)) scaleSet.add(s.replace(/\s+/g, "").replace(/[：／]/g, (c) => (c === "：" ? ":" : "/")));
-        else if (/^(?:NTS|N\.T\.S\.?|NON[-\s]?SCALE)$/i.test(s)) scaleSet.add("NTS（尺度なし）");
+  // b を囲む罫線の四角（いちばん近いもの）。囲めなければ null
+  const enclose = (b0) => {
+    let b = b0;
+    for (let iter = 0; iter < 40; iter++) {
+      const top = hLines.find((r) => r.at >= b.maxY - pad && covers(r, b.minX, b.maxX));
+      let bottom = null; for (let i = hLines.length - 1; i >= 0; i--) { const r = hLines[i]; if (r.at <= b.minY + pad && covers(r, b.minX, b.maxX)) { bottom = r; break; } }
+      const right = vLines.find((r) => r.at >= b.maxX - pad && covers(r, b.minY, b.maxY));
+      let left = null; for (let i = vLines.length - 1; i >= 0; i--) { const r = vLines[i]; if (r.at <= b.minX + pad && covers(r, b.minY, b.maxY)) { left = r; break; } }
+      if (!top || !bottom || !right || !left) return null;
+      const next = { minX: left.at, maxX: right.at, minY: bottom.at, maxY: top.at };
+      const same = Math.abs(next.minX - b.minX) <= pad && Math.abs(next.maxX - b.maxX) <= pad &&
+        Math.abs(next.minY - b.minY) <= pad && Math.abs(next.maxY - b.maxY) <= pad;
+      b = next;
+      if (same) return b;
+    }
+    return null;
+  };
+  box = enclose(box);
+  if (!box) return null;
+
+  // 3b. 見出しの欄だけでなく、値の欄（図番の番号・社名・氏名など）まで範囲を広げる。
+  //     見出しの文字から作った四角は、「見出しの列」だけ・「見出しの行」だけで止まることがある。次の 2 つで広げる:
+  //       (1) 四角の辺の途中を横切って外へ伸びている罫線がある → 表が続いているので、その罫線の端まで広げて囲み直す
+  //           （四角の角を通る線＝図枠の線や表の外枠は数えない）
+  //       (2) 右隣・下隣の 1 欄だけ: 上下（左右）の辺の線がどちらも先へ続き、その先に仕切りの線がある
+  //           （1 行だけ・1 列だけの表題欄の、最後の値の欄）
+  //     広げた先を罫線で囲めないとき・大きくなりすぎるときは、中途半端に外さず「見つからなかった」ことにする。
+  const merged = (rec) => {
+    if (rec.m) return rec.m;
+    const iv = rec.iv.slice().sort((x, y) => x[0] - y[0]);
+    const out = [];
+    for (const [a, b] of iv) {
+      if (out.length > 0 && a <= out[out.length - 1][1] + pad) { if (b > out[out.length - 1][1]) out[out.length - 1][1] = b; }
+      else out.push([a, b]);
+    }
+    rec.m = out;
+    return out;
+  };
+  const minOut = pad * 10;
+  const tooBig = (b) => (b.maxX - b.minX) * (b.maxY - b.minY) > W * H * 0.3;
+  const growCross = (b) => {
+    const n = { ...b };
+    for (const r of hLines) {
+      if (r.at <= b.minY + pad || r.at >= b.maxY - pad) continue;
+      for (const [a, z] of merged(r)) {
+        if (!(z > b.minX + pad && a < b.maxX - pad)) continue; // 四角の中を通っていない
+        if (z > b.maxX + minOut && z > n.maxX) n.maxX = z;
+        if (a < b.minX - minOut && a < n.minX) n.minX = a;
       }
-      return { bbox: box, keywords: [...best.kinds], hitCount: best.grp.length, scaleText: scaleSet.size === 1 ? [...scaleSet][0] : "" };
+    }
+    for (const r of vLines) {
+      if (r.at <= b.minX + pad || r.at >= b.maxX - pad) continue;
+      for (const [a, z] of merged(r)) {
+        if (!(z > b.minY + pad && a < b.maxY - pad)) continue;
+        if (z > b.maxY + minOut && z > n.maxY) n.maxY = z;
+        if (a < b.minY - minOut && a < n.minY) n.minY = a;
+      }
+    }
+    return (n.minX < b.minX || n.maxX > b.maxX || n.minY < b.minY || n.maxY > b.maxY) ? n : null;
+  };
+  // 辺の線（位置 at の線）が、区間 [lo, hi] を覆ったうえで、どこまで続いているか
+  const reach = (lines, at, lo, hi) => {
+    let ext = null;
+    for (const r of lines) {
+      if (Math.abs(r.at - at) > pad) continue;
+      for (const [a, z] of merged(r)) {
+        if (a <= lo + pad && z >= hi - pad) ext = ext ? [Math.min(ext[0], a), Math.max(ext[1], z)] : [a, z];
+      }
+    }
+    return ext;
+  };
+  for (let g = 0; g < 20; g++) {
+    const n = growCross(box);
+    if (!n) break;
+    if (tooBig(n)) return null;
+    const nb = enclose(n);
+    if (!nb) return null;
+    box = nb;
+  }
+  { // (2) 右隣の 1 欄
+    const t = reach(hLines, box.maxY, box.minX, box.maxX), bt = reach(hLines, box.minY, box.minX, box.maxX);
+    if (t && bt && Math.min(t[1], bt[1]) > box.maxX + minOut) {
+      const lim = Math.min(t[1], bt[1]) + pad;
+      const nx = vLines.find((r) => r.at > box.maxX + minOut && r.at <= lim && covers(r, box.minY, box.maxY));
+      if (nx) box = { ...box, maxX: nx.at };
     }
   }
-  return null;
+  { // (2) 下隣の 1 欄
+    const l = reach(vLines, box.minX, box.minY, box.maxY), rt = reach(vLines, box.maxX, box.minY, box.maxY);
+    if (l && rt && Math.max(l[0], rt[0]) < box.minY - minOut) {
+      const lim = Math.max(l[0], rt[0]) - pad;
+      let nx = null;
+      for (let i = hLines.length - 1; i >= 0; i--) { const r = hLines[i]; if (r.at < box.minY - minOut && r.at >= lim && covers(r, box.minX, box.maxX)) { nx = r; break; } }
+      if (nx) box = { ...box, minY: nx.at };
+    }
+  }
+  for (let g = 0; g < 20; g++) { // 隣の欄を足したあと、もう一度 (1)
+    const n = growCross(box);
+    if (!n) break;
+    if (tooBig(n)) return null;
+    const nb = enclose(n);
+    if (!nb) return null;
+    box = nb;
+  }
+
+  // 4. 大きすぎる範囲（図枠そのもの）は採用しない
+  if (tooBig(box)) return null;
+  if (!(box.maxX - box.minX > 0) || !(box.maxY - box.minY > 0)) return null;
+  // 尺度の記載（決まった形の短い文字だけ。1 通りに決まらなければ渡さない）。
+  //   「1:50」「S=1/50」「尺度 1/50」は尺度として読む。「1/3」だけの文字は、枚数（1/3 葉）かもしれないので読まない。
+  const scaleSet = new Set();
+  for (const e of ents) {
+    if (e.rawType !== "TEXT" && e.rawType !== "MTEXT") continue;
+    if (!isEntityInsideRegion(e, box)) continue;
+    const s = String(e.text?.value ?? "").replace(/\\P/g, " ").replace(/[{}]/g, "").trim();
+    if (s.length > 24) continue;
+    let m = s.match(/^1\s*[:：]\s*(\d{1,4}(?:\.\d{1,2})?)$/);
+    if (!m) m = s.match(/^(?:S|尺\s*度|縮\s*尺|SCALE)\s*[=＝:：]?\s*1\s*[:：\/／]\s*(\d{1,4}(?:\.\d{1,2})?)$/i);
+    if (m) scaleSet.add(`1:${m[1]}`);
+    else if (/^(?:(?:尺\s*度|縮\s*尺|SCALE)\s*[=＝:：]?\s*)?(?:NTS|N\.T\.S\.?|NON[-\s]?SCALE)$/i.test(s)) scaleSet.add("NTS（尺度なし）");
+  }
+  return { bbox: box, keywords: [...best.kinds], hitCount: best.grp.length, scaleText: scaleSet.size === 1 ? [...scaleSet][0] : "" };
 }
 
 /**
@@ -2196,12 +2300,15 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
   const frameSet = new Set();
   if (visW > 0 && visH > 0) {
     const within = (o, b) => o.minX >= b.minX && o.maxX <= b.maxX && o.minY >= b.minY && o.maxY <= b.maxY;
-    for (const lp of base.loops) {
+    // 図面全体を囲む四角の候補（二重の図枠では 2 つある。内側の枠を「中の輪郭」として数えないために先に集める）
+    const sheetRects = new Set(base.loops.filter((lp) => {
       const b = lp.bbox;
       const rr = (b.width * b.height) > 0 ? lp.areaRaw / (b.width * b.height) : 0;
-      if (lp.segmentCount !== 4 || rr < 0.98) continue;
-      if (b.width < visW * 0.85 || b.height < visH * 0.85) continue;
-      const inner = base.loops.filter((o) => o !== lp && within(o.bbox, b) && (o.bbox.width < b.width || o.bbox.height < b.height));
+      return lp.segmentCount === 4 && rr >= 0.98 && b.width >= visW * 0.85 && b.height >= visH * 0.85;
+    }));
+    for (const lp of sheetRects) {
+      const b = lp.bbox;
+      const inner = base.loops.filter((o) => o !== lp && !sheetRects.has(o) && within(o.bbox, b) && (o.bbox.width < b.width || o.bbox.height < b.height));
       if (inner.length === 0) continue;
       const txIn = visibleTexts.filter((te) => { const q = te.geometry.position; return q.x >= b.minX && q.x <= b.maxX && q.y >= b.minY && q.y <= b.maxY; }).length;
       if (visibleTexts.length < 5 || txIn < visibleTexts.length * 0.9) continue;

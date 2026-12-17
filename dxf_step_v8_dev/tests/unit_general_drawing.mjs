@@ -115,7 +115,9 @@ const views = () => [
   const a = P({ name: "屋根", kind: "EXTRUDE_LOOP", sourceId: "L5", workPlane: "XZ", xMm: -10, yMm: -20, zStartMm: 1100, extrudeMm: 640, mirror: false, isAssumed: false });
   ok("XZ: 正面図の輪郭の押し出しを受け付ける（作れない扱いにしない・確定のまま）", a.unsupported === "" && a.workPlane === "XZ" && a.extrudeMm === 640 && a.xMm === -10 && a.yMm === -20 && a.zStartMm === 1100 && a.mirror === false && a.isAssumed === false, JSON.stringify(a));
   const b = P({ name: "台", kind: "EXTRUDE_LOOP", sourceId: "L4", workPlane: "yz", xMm: 0, yMm: 0, zStartMm: 0, widthMm: 500, mirror: "true", isAssumed: false });
-  ok("YZ: 小文字の指定・幅 (widthMm) での長さ・文字の true を読む", b.unsupported === "" && b.workPlane === "YZ" && b.extrudeMm === 500 && b.mirror === true && b.isAssumed === false, JSON.stringify(b));
+  ok("YZ: 小文字の指定・文字の true を読む。幅 (widthMm) を押し出す長さとして読んだときは、そのことを書いて仮定にする", b.unsupported === "" && b.workPlane === "YZ" && b.extrudeMm === 500 && b.mirror === true && b.isAssumed === true && /ツール補完: 押し出す長さ=幅 \(widthMm\) の値 500（extrudeMm の記載なし）/.test(b.reason), JSON.stringify(b));
+  const b2 = P({ name: "屋根", kind: "EXTRUDE_LOOP", sourceId: "L5", workPlane: "XZ", xMm: 0, yMm: 0, zStartMm: 0, extrudeMm: 640, depthMm: 999, isAssumed: false });
+  ok("XZ: extrudeMm があれば depthMm は使わない（確定のまま）", b2.extrudeMm === 640 && b2.isAssumed === false, JSON.stringify(b2));
   const c = P({ name: "屋根", kind: "EXTRUDE_LOOP", sourceId: "L5", workPlane: "XZ", xMm: 0, yMm: 0, zStartMm: 0, heightMm: 640, isAssumed: false });
   ok("XZ: 高さ (heightMm) しか無い場合、押し出す長さとして読まない（空欄のまま＝画面で止まる）", c.extrudeMm === null && c.unsupported === "", JSON.stringify([c.extrudeMm, c.heightMm]));
   const d = P({ name: "屋根", kind: "EXTRUDE_LOOP", sourceId: "L5", workPlane: "XZ", zStartMm: 0, extrudeMm: 100, isAssumed: false });
@@ -135,6 +137,76 @@ const views = () => [
   const again = parseV8RecipeText(JSON.stringify(rec), { fromSavedWork: true }).recipe;
   const again2 = parseV8RecipeText(JSON.stringify(again), { fromSavedWork: true }).recipe;
   ok("XZ / YZ: 作業ファイルの読み直しで、平面・長さ・裏返し・仮定の状態が変わらない", JSON.stringify(again2) === JSON.stringify(again) && again.bodies[0].workPlane === "XZ" && again.bodies[0].extrudeMm === 640 && again.bodies[1].mirror === true && again.bodies[0].isAssumed === false && again.bodies[1].isAssumed === true, JSON.stringify(again.bodies.map((x) => [x.workPlane, x.extrudeMm, x.mirror, x.isAssumed])));
+}
+
+
+// ===== 5. 見直しで見つかった穴の再発防止（V8.12 の検査） =====
+{
+  // 5-1 見出しの列と値の列に分かれた表題欄（2 列 × 4 行）: 値の列まで範囲に入れる
+  const tbl = [
+    ...rect(3000, 0, 1200, 400), line(3250, 0, 3250, 400), line(3000, 100, 4200, 100), line(3000, 200, 4200, 200), line(3000, 300, 4200, 300),
+    text(3020, 330, "図番"), text(3270, 330, "DWG-SECRET-9"), text(3020, 230, "尺度"), text(3270, 230, "1:50"),
+    text(3020, 130, "承認"), text(3270, 130, "SECRET太郎"), text(3020, 30, "客先"), text(3270, 30, "SECRET工業")
+  ];
+  const ents = [...frame(), ...tbl, ...views()];
+  const tb = G.detectTitleBlockRegion(ents);
+  const hid = tb ? ents.filter((e) => e.rawType === "TEXT" && G.isEntityInsideRegion(e, tb.bbox)).map((e) => e.text.value) : [];
+  ok("表題欄: 見出しの列だけで止まらず、値の列（図番の番号・氏名・客先名）まで範囲に入れる", Boolean(tb) && tb.bbox.minX === 3000 && tb.bbox.maxX === 4200 && hid.filter((x) => /SECRET/.test(x)).length === 3 && hid.length === 8, JSON.stringify([tb && tb.bbox, hid]));
+  ok("表題欄: 尺度の記載 1:50 を読む", Boolean(tb) && tb.scaleText === "1:50", tb && tb.scaleText);
+
+  // 5-2 見出しの行と値の行に分かれた表題欄（上の行が見出し、下の行が値）
+  const tbl2 = [
+    ...rect(3000, 0, 1200, 200), line(3000, 100, 4200, 100), line(3400, 0, 3400, 200), line(3800, 0, 3800, 200),
+    text(3020, 130, "図番"), text(3420, 130, "尺度"), text(3820, 130, "承認"),
+    text(3020, 30, "DWG-SECRET-9"), text(3420, 30, "NTS"), text(3820, 30, "SECRET太郎")
+  ];
+  const ents2 = [...frame(), ...tbl2, ...views()];
+  const tb2 = G.detectTitleBlockRegion(ents2);
+  const hid2 = tb2 ? ents2.filter((e) => e.rawType === "TEXT" && G.isEntityInsideRegion(e, tb2.bbox)).map((e) => e.text.value) : [];
+  ok("表題欄: 見出しの行だけで止まらず、下の値の行まで範囲に入れる", Boolean(tb2) && tb2.bbox.minY === 0 && tb2.bbox.maxY === 200 && hid2.filter((x) => /SECRET/.test(x)).length === 2, JSON.stringify([tb2 && tb2.bbox, hid2]));
+
+  // 5-3 1 行だけの表題欄（見出し | 値 | 見出し | 値 …）: 最後の値の欄まで入れる。図枠の下辺に沿って左へは広げない
+  const tbl3 = [
+    line(1800, 100, 4200, 100), line(1800, 0, 1800, 100), line(2200, 0, 2200, 100), line(2600, 0, 2600, 100), line(3000, 0, 3000, 100), line(3400, 0, 3400, 100), line(3800, 0, 3800, 100),
+    text(1820, 30, "図番"), text(2220, 30, "DWG-SECRET-9"), text(2620, 30, "尺度"), text(3020, 30, "1:20"), text(3420, 30, "承認"), text(3820, 30, "SECRET太郎")
+  ];
+  const ents3 = [...frame(), ...tbl3, ...views()];
+  const tb3 = G.detectTitleBlockRegion(ents3);
+  const hid3 = tb3 ? ents3.filter((e) => e.rawType === "TEXT" && G.isEntityInsideRegion(e, tb3.bbox)).map((e) => e.text.value) : [];
+  ok("表題欄: 1 行だけの表題欄で、最後の値の欄（氏名）まで範囲に入れる。左へは広げない", Boolean(tb3) && tb3.bbox.minX === 1800 && tb3.bbox.maxX === 4200 && hid3.includes("SECRET太郎") && hid3.length === 6, JSON.stringify([tb3 && tb3.bbox, hid3]));
+
+  // 5-4 枚数の「1/3」を尺度として読まない。「尺度 1/50」「S=1/50」は読む
+  const sc = (texts) => { const e = [...frame(), ...rect(3000, 0, 1200, 400), line(3000, 200, 4200, 200), ...texts, ...views()]; const t = G.detectTitleBlockRegion(e); return t ? t.scaleText : null; };
+  const base4 = [text(3020, 330, "図番"), text(3620, 330, "承認"), text(3020, 130, "尺度")];
+  ok("尺度: 「1/3」だけの文字は、枚数かもしれないので尺度として伝えない", sc([...base4, text(3300, 130, "A3"), text(3620, 130, "1/3")]) === "", String(sc([...base4, text(3300, 130, "A3"), text(3620, 130, "1/3")])));
+  ok("尺度: 「S=1/50」は 1:50 と読む", sc([...base4, text(3300, 130, "S=1/50")]) === "1:50");
+  ok("尺度: 「尺度 1/20」（見出しと同じ文字の中）は 1:20 と読む", sc([text(3020, 330, "図番"), text(3620, 330, "承認"), text(3020, 130, "尺度 1/20")]) === "1:20");
+  ok("尺度: 2 通りあるときは伝えない", sc([...base4, text(3300, 130, "1:50"), text(3620, 130, "1:20")]) === "");
+
+  // 5-5 仕様の表・部品表・図名の「SCALE 1:20」を表題欄と取り違えない（強い見出し語が 2 種類そろわない）
+  const spec = [...rect(3000, 0, 1200, 400), line(3000, 200, 4200, 200), text(3020, 330, "名称 貯槽"), text(3020, 230, "型式 T-1"), text(3020, 130, "設計圧力 0.5MPa"), text(3020, 30, "SCALE 1:20")];
+  ok("表題欄ではない: 名称・型式・設計圧力・SCALE だけの仕様の表は外さない", G.detectTitleBlockRegion([...frame(), ...spec, ...views()]) === null);
+  const parts = [...rect(3000, 0, 1200, 100), line(3400, 0, 3400, 100), line(3800, 0, 3800, 100), text(3020, 30, "名称"), text(3420, 30, "型式"), text(3820, 30, "図番")];
+  ok("表題欄ではない: 部品表の見出し（名称・型式・図番）は外さない", G.detectTitleBlockRegion([...frame(), ...parts, ...views()]) === null);
+  ok("表題欄ではない: UPDATE・設計温度 などの語を見出しに数えない", G.detectTitleBlockRegion([...frame(), ...rect(3000, 0, 1200, 400), text(3020, 330, "UPDATE"), text(3020, 230, "設計温度"), text(3020, 130, "図番"), text(3020, 30, "名称"), ...views()]) === null);
+
+  // 5-5b 英語の表題欄（DWG NO・CUSTOMER・DRAWN・DATE。尺度・承認の欄が無い）: 見出しの語 4 種類・うち強い語 1 種類で見つける
+  const en = [...rect(3000, 0, 1200, 300), line(3000, 100, 4200, 100), line(3000, 200, 4200, 200), line(3400, 0, 3400, 300),
+    text(3020, 230, "CUSTOMER"), text(3420, 230, "SECRET-CORP"), text(3020, 130, "DWG NO"), text(3420, 130, "X-SECRET-001"), text(3020, 30, "DRAWN"), text(3420, 30, "TANAKA-SECRET"), text(3800, 30, "DATE")];
+  const entsEn = [...frame(), ...en, ...views()];
+  const tbEn = G.detectTitleBlockRegion(entsEn);
+  const hidEn = tbEn ? entsEn.filter((e) => e.rawType === "TEXT" && G.isEntityInsideRegion(e, tbEn.bbox)).map((e) => e.text.value) : [];
+  ok("表題欄: 英語の見出し（DWG NO・CUSTOMER・DRAWN・DATE）の表題欄を、値の欄ごと見つける", Boolean(tbEn) && hidEn.filter((x) => /SECRET/.test(x)).length === 3 && tbEn.bbox.minX === 3000 && tbEn.bbox.maxX === 4200, JSON.stringify([tbEn && tbEn.bbox, hidEn]));
+
+  // 5-6 見出し語の文字が 1 万個あっても、すぐに終わる
+  const many = []; for (let i = 0; i < 10000; i++) many.push(text((i % 100) * 40, Math.floor(i / 100) * 29, ["図番", "尺度", "承認", "名称"][i % 4]));
+  const t0 = Date.now(); G.detectTitleBlockRegion([...frame(), ...many]); const ms = Date.now() - t0;
+  ok("表題欄: 見出し語の文字が 1 万個あっても 1.5 秒以内に終わる", ms < 1500, ms + "ms");
+
+  // 5-7 二重の図枠: 外側の枠も内側の枠も「図枠」とみなし、どちらにも番号を付けない
+  const dbl = [...rect(-100, -100, 4400, 3170), ...frame(), ...titleBlock().filter((e) => e.rawType !== "TEXT"), ...views(), text(100, 100, "注記 1"), text(100, 200, "注記 2")];
+  const st = G.detectV6Structure(dbl, 0.05, true, {});
+  ok("図枠: 二重の図枠は 2 つとも番号を付けない（外側の枠が L1 にならない）", st.frames.length === 2 && st.loops[0].widthRaw === 500 && !st.loops.some((l) => l.widthRaw > 4000), JSON.stringify([st.frames.length, st.loops.map((l) => [l.id, l.widthRaw, l.heightRaw])]));
 }
 
 console.log(ng === 0 ? "ALL PASS" : `NG ${ng} 件`);

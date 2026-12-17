@@ -610,8 +610,12 @@ export function parseV8RecipeText(rawText, opts = {}) {
     const depthMm = numOr(b.depthMm, "奥行", null);
     // 正面図・側面図の輪郭を押し出す長さ。extrudeMm が無いときは、向きの合う寸法名（XZ=奥行 depthMm / YZ=幅 widthMm）だけを読む。
     // heightMm は「高さ」と区別が付かないので、押し出す長さとしては読まない（空欄のままにして、画面で入力してもらう）。
-    let extrudeMm = elevated ? numOr(b.extrudeMm ?? b.extrudeLengthMm ?? (wp.value === "XZ" ? b.depthMm : b.widthMm), "押し出す長さ", null) : null;
+    const extRaw = elevated ? (b.extrudeMm ?? b.extrudeLengthMm) : null;
+    const extAlt = elevated && isBlank(extRaw) ? (wp.value === "XZ" ? b.depthMm : b.widthMm) : null;
+    let extrudeMm = elevated ? numOr(isBlank(extRaw) ? extAlt : extRaw, "押し出す長さ", null) : null;
     if (extrudeMm !== null && !(extrudeMm > 0)) { filled.push(`押し出す長さ ${extrudeMm} は使えません`); extrudeMm = null; }
+    // 別の名前の寸法から読んだときは、そのことを明示して仮定にする（黙って読み替えない）
+    else if (extrudeMm !== null && isBlank(extRaw)) filled.push(`押し出す長さ=${wp.value === "XZ" ? "奥行 (depthMm)" : "幅 (widthMm)"} の値 ${extrudeMm}（extrudeMm の記載なし）`);
     let diameterMm = numOr(b.diameterMm, "直径", null);
     // 0 や負の直径を、黙って図面の円の径に置き換えない
     if (diameterMm !== null && !(diameterMm > 0)) { filled.push(`直径 ${diameterMm} は使えません`); diameterMm = null; }
