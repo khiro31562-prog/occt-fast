@@ -1018,6 +1018,176 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await T.ctx.close();
   });
 
+  // ===================================================================================
+  // P: 【V8.17】エルボ（曲がった丸い管）— 回答から作る・終わりの位置・足りない値では止める・画面で直す・手で足す
+  // ===================================================================================
+  await section('P', async () => {
+    const T = await open(); const { page, S } = T;
+    await T.loadDxf(BOX_DXF);
+    const p = await T.copyPrompt();
+    ok('P0 指示文に、ELBOW の書き方が入っている', /E\. ELBOW … 曲がった丸い管/.test(p.head) && /kind は EXTRUDE_LOOP \/ BOX \/ CYLINDER \/ ELBOW の4種類だけ/.test(p.head));
+    const BODY = { name: '本体', kind: 'BOX', xMm: 0, yMm: 0, zStartMm: 0, widthMm: 500, depthMm: 600, heightMm: 700, isAssumed: false };
+    const EL = (o = {}) => Object.assign({ name: 'E1', kind: 'ELBOW', xMm: 100, yMm: 600, zStartMm: 300, diameterMm: 60, bendRadiusMm: 150, angleDeg: 90, axisDir: '+Y', turnDir: '+Z', isAssumed: false }, o);
+    const last = async () => (await page.evaluate(() => window.__done)).pop();
+    const nDone = async () => (await page.evaluate(() => window.__done)).length;
+    const waitNext = async (n) => { await page.waitForFunction((k) => window.__done.length > k, n, { timeout: 180000 }); await page.waitForTimeout(400); };
+    // 曲面は、表示用の網目（多角形）で測るので、1 mm までの差は同じとみなす
+    const near = (b, mn, mx) => Boolean(b) && [...b.min, ...b.max].every((v, i) => Math.abs(v - [...mn, ...mx][i]) <= 1.0);
+    const rowOf = async (name) => (await T.bodies()).find((s) => s.startsWith(name + ' ')) || '';
+    const card3 = async () => (await page.locator('#card-step3').innerText()).replace(/\s+/g, ' ');
+
+    // --- P1: 4 種類のエルボ（90°・中空・180°・45°）を回答から作る。位置と大きさが式どおり
+    let n0 = await nDone();
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY, EL(),
+      EL({ name: 'E2', xMm: 300, yMm: 0, zStartMm: 200, diameterMm: 40, bendRadiusMm: 100, axisDir: '-Y', turnDir: '+X', wallThicknessMm: 5 }),
+      EL({ name: 'E3', xMm: 500, yMm: 300, zStartMm: 500, diameterMm: 30, bendRadiusMm: 80, angleDeg: 180, axisDir: '+X', turnDir: '-Z' }),
+      EL({ name: 'E4', xMm: 250, yMm: 300, zStartMm: 700, diameterMm: 50, bendRadiusMm: 100, angleDeg: 45, axisDir: '+Z', turnDir: '+X' })], flanges: [] }));
+    await waitNext(n0);
+    let done = await last();
+    const by = (n) => done.find((b) => b.name === n);
+    ok('P1 エルボ 4 個と本体で、3D ができる（部品 5 個）', done.length === 5 && /3D ができました（部品 5 個）/.test(await T.status()), await T.status());
+    ok('P1 90° のエルボ（+Y へ出て +Z へ曲がる）: 始まりの口（Y 600・高さ 300）から、Y 750・高さ 450 の上向きの口まで', near(by('E1'), [70, 600, 270], [130, 780, 450]), JSON.stringify(by('E1')));
+    ok('P1 中空のエルボ（-Y へ出て +X へ曲がる）: 外形は、肉厚に関係なく外径どおり', near(by('E2'), [280, -120, 180], [400, 0, 220]), JSON.stringify(by('E2')));
+    ok('P1 180° のエルボ（+X へ出て下へ折り返す）: 終わりの口は、始まりの 160 下で、-X を向く', near(by('E3'), [500, 285, 325], [595, 315, 515]), JSON.stringify(by('E3')));
+    ok('P1 45° のエルボ（+Z へ出て +X の側へ曲がる）: 終わりの口は、ななめ', near(by('E4'), [225, 275, 700], [297, 325, 788.4]), JSON.stringify(by('E4')));
+    ok('P1 できた 3D の外形が、エルボの曲面まで含めて正しい（595 × 900 × 788.39）', /595 × 900 × 788\.39 mm/.test((await page.locator('#dims-readout-box').innerText()).replace(/\s+/g, ' ')), (await page.locator('#dims-readout-box').innerText()).replace(/\s+/g, ' ').slice(0, 120));
+    let r1 = await rowOf('E1');
+    ok('P1 行に、外径・曲げ半径・角度・向き・終わりの面の中心が出る', /エルボ Φ60 \/ 曲げ半径 150 \/ 90°/.test(r1) && /向き \+Y → \+Z/.test(r1) && /始まりの面の中心 X 100 \/ Y 600 \/ Z 300 mm から \+Y へ出て、\+Z の側へ 90° 曲がります。終わりの面の中心は X 100 \/ Y 750 \/ Z 450 mm（\+Z 向き）/.test(r1) && /確定/.test(r1) && !/仮定モデル/.test(r1), r1.slice(0, 300));
+    ok('P1 45° の行は「ななめ向き」、中空の行は「肉厚 5」と出る', /終わりの面の中心は X 279\.29 \/ Y 300 \/ Z 770\.71 mm（ななめ向き）/.test(await rowOf('E4')) && /肉厚 5/.test(await rowOf('E2')));
+    ok('P1 記録に、エルボの始まりと終わりの位置が残る', /\[INFO\] E1: エルボ（外径 60 \/ 曲げ半径 150 \/ 90°）。始まりの中心 \(100, 600, 300\) から \+Y へ出て \+Z の側へ曲がり、終わりの中心は \(100, 750, 450\) です/.test(await T.txt('cad-log')));
+    ok('P1 薄い板の知らせ・重なりの知らせは出ない', await page.locator('#thin-warn').count() === 0 && await page.locator('#dup-warn').count() === 0);
+    // STEP に、円環の面（曲がった管の面）として入る（多角形の近似ではない）
+    const [dlS] = await Promise.all([page.waitForEvent('download', { timeout: 120000 }), page.click('#btnSaveAssumedStep')]);
+    const stepFile = path.join(OUT, 'elbow_assumed.step'); await dlS.saveAs(stepFile);
+    const stepTxt = fs.readFileSync(stepFile, 'utf8');
+    ok('P1 確認用 STEP に、エルボが円環の面（TOROIDAL_SURFACE）として入る（中実 3 個 × 1 面 + 中空 1 個 × 2 面 = 5 面以上）', (stepTxt.match(/TOROIDAL_SURFACE/g) || []).length >= 5 && /E1/.test(stepTxt) && /E4/.test(stepTxt), String((stepTxt.match(/TOROIDAL_SURFACE/g) || []).length));
+
+    // --- P2: エルボの終わりの口から、続きの管（CYLINDER）がつながる
+    n0 = await nDone();
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY, EL(), { name: '立管', kind: 'CYLINDER', xMm: 100, yMm: 750, zStartMm: 450, diameterMm: 60, heightMm: 100, axisDir: '+Z', isAssumed: false }], flanges: [] }));
+    await waitNext(n0);
+    done = await last();
+    ok('P2 エルボの終わりの口（X 100 / Y 750 / 高さ 450・上向き）に、続きの管がすき間なくつながる', near(by('立管'), [70, 720, 450], [130, 780, 550]) && Math.abs(by('E1').max[2] - by('立管').min[2]) <= 0.5 && Math.abs(by('E1').max[1] - by('立管').max[1]) <= 1, JSON.stringify([by('E1'), by('立管')]));
+
+    // --- P3: 【安全】足りない値は補わない（止める）。画面の欄で入れると作れる
+    n0 = await nDone();
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY, EL({ bendRadiusMm: undefined, turnDir: undefined })], flanges: [] }));
+    await page.waitForTimeout(1500);
+    r1 = await rowOf('E1');
+    ok('P3 【安全】曲げ半径・曲がる先の向きの無いエルボ: 3D を作らない（90° の向きや半径を、ツールが決めない）', await nDone() === n0 && /3D にできない部品が 1 件あります/.test(await T.status()) && /E1: 曲げ半径が未入力です \/ 曲がる先の向き \(turnDir\) が未指定です/.test(await T.txt('cad-log')), await T.status());
+    ok('P3 行に「エルボの値を確かめてください (停止)」と、足りない値が出る。仮定モデルになる', /エルボの値を確かめてください \(停止\)/.test(r1) && /作れません: 曲げ半径が未入力です \/ 曲がる先の向き \(turnDir\) が未指定です/.test(r1) && /仮定モデル/.test(r1) && /曲げ半径 \(bendRadiusMm\) の記載なし→空欄/.test(await card3()), r1.slice(0, 300));
+    ok('P3 欄は空欄で出る（0 や +Z が入っていない）', await page.locator('[data-b-r="1"]').inputValue() === '' && await page.locator('[data-b-td="1"]').inputValue() === '' && await page.locator('[data-b-ad="1"]').inputValue() === '+Y');
+    ok('P3 曲がる先の向きの選択肢は、出ていく向き（+Y）と同じ軸（+Y / -Y）を選べない', (await page.locator('[data-b-td="1"]').evaluate((el) => [...el.options].filter((o) => o.disabled).map((o) => o.value).join(','))) === '+Y,-Y');
+    // 欄に、使えない値
+    await page.locator('[data-b-r="1"]').fill('0'); await page.locator('[data-b-r="1"]').dispatchEvent('change');
+    ok('P3 曲げ半径に 0 → 採用せず、元（空欄）に戻して知らせる', await page.locator('[data-b-r="1"]').inputValue() === '' && /曲げ半径は 0 より大きく/.test(await T.status()), await T.status());
+    await page.locator('[data-b-ang="1"]').fill('200'); await page.locator('[data-b-ang="1"]').dispatchEvent('change');
+    ok('P3 曲げ角度に 200 → 採用せず、元の 90 に戻して知らせる', await page.locator('[data-b-ang="1"]').inputValue() === '90' && /曲げ角度は 0 より大きく 180 以下/.test(await T.status()), await T.status());
+    await page.locator('[data-b-ang="1"]').fill(''); await page.locator('[data-b-ang="1"]').pressSequentially('9e'); await page.locator('[data-b-ang="1"]').dispatchEvent('change');
+    ok('P3 曲げ角度に「9e」（数値として読めない）→ 元の 90 に戻す', await page.locator('[data-b-ang="1"]').inputValue() === '90');
+    // 曲げ半径が、管の半径以下
+    await page.locator('[data-b-r="1"]').fill('30'); await page.locator('[data-b-r="1"]').dispatchEvent('change');
+    await page.locator('[data-b-td="1"]').selectOption('+Z');
+    r1 = await rowOf('E1');
+    ok('P3 【安全】曲げ半径 30 が、管の半径 30 以下 → 作れない、と行に出る（形を変えて作らない）', /曲げ半径 30 mm が、管の半径 30 mm 以下のため作れません/.test(r1) && /エルボの値を確かめてください \(停止\)/.test(r1), r1.slice(0, 300));
+    n0 = await nDone();
+    await page.click('#btnBuild3D'); await page.waitForTimeout(1200);
+    ok('P3 その状態で「3D を作る」を押しても、作らずに理由を出す', await nDone() === n0 && /曲げ半径 30 mm が、管の半径 30 mm 以下のため作れません/.test(S.ui.join(' ')), S.ui.slice(-1).join(' ').slice(0, 200));
+    await page.locator('[data-b-r="1"]').fill('150'); await page.locator('[data-b-r="1"]').dispatchEvent('change');
+    n0 = await nDone();
+    await page.click('#btnBuild3D');
+    await waitNext(n0);
+    done = await last();
+    r1 = await rowOf('E1');
+    ok('P3 曲げ半径 150・曲がる先 +Z を入れると作れる（仮定モデルのまま。人が確定にする）', near(by('E1'), [70, 600, 270], [130, 780, 450]) && /仮定モデル/.test(r1) && !/停止/.test(r1), JSON.stringify(by('E1')) + r1.slice(0, 120));
+
+    // --- P4: 「仮定をまとめて確定」の窓に、エルボの確かめる値が出る
+    await page.evaluate(() => { window.__dlgAnswer = false; });
+    let u0 = S.ui.length;
+    await page.click('#btnBatchConfirmAssumed'); await page.waitForTimeout(500);
+    const dlg = S.ui.slice(u0).join(' ').replace(/\s+/g, ' ');
+    ok('P4 「仮定をまとめて確定」の窓に、エルボの位置・外径・曲げ半径・角度・向き・終わりの位置が出る', /エルボ \/ 始まりの中心 X 100・Y 600・Z 300 mm \/ 外径 60 mm \/ 曲げ半径 150 mm \/ 曲げ角度 90° \/ 向き \+Y → \+Z \/ 終わりの中心 X 100・Y 750・Z 450 mm/.test(dlg), dlg.slice(0, 400));
+    await page.evaluate(() => { window.__dlgAnswer = true; });
+
+    // --- P5: 【安全】確定のエルボの向きを画面で変えると、形が変わるので仮定に戻す
+    await page.locator('[data-b-ass="1"]').click();
+    ok('（前提）エルボを、人が確定にした', !/仮定モデル/.test(await rowOf('E1')));
+    await page.locator('[data-b-td="1"]').selectOption('-Z');
+    r1 = await rowOf('E1');
+    ok('P5 【安全】曲がる先を -Z に変えると、仮定に戻して知らせる。終わりの位置の表示も変わる', /仮定モデル/.test(r1) && /終わりの面の中心は X 100 \/ Y 750 \/ Z 150 mm（-Z 向き）/.test(r1) && /曲がる先の向きを -Z にしました。形が変わるので「仮定」に戻しました/.test(await T.status()) && /\[エルボの向きを変更\] E1: 曲がる先の向き = -Z（仮定モデルに戻しました）/.test(await T.txt('cad-log')), r1.slice(0, 300) + ' / ' + (await T.status()));
+    n0 = await nDone();
+    await page.click('#btnBuild3D');
+    await waitNext(n0);
+    done = await last();
+    ok('P5 作り直すと、下へ曲がる（高さ 330 から 150 まで）', near(by('E1'), [70, 600, 150], [130, 780, 330]), JSON.stringify(by('E1')));
+    await page.locator('[data-b-ad="1"]').selectOption('+Z');
+    r1 = await rowOf('E1');
+    ok('P5 出ていく向きを +Z に変えると（曲がる先 -Z と同じ軸になる）、曲がる先を空欄に戻して、選び直しを求める', await page.locator('[data-b-td="1"]').inputValue() === '' && /曲がる先の向き \(turnDir\) が未指定です/.test(r1) && /曲がる先の向きは、選び直してください/.test(await T.status()), r1.slice(0, 300) + ' / ' + (await T.status()));
+    await page.locator('[data-b-ad="1"]').selectOption('+Y'); await page.locator('[data-b-td="1"]').selectOption('+Z');
+    // 数値の欄（高さ Z・X・外径）を変えると、終わりの位置の表示がすぐ変わる
+    await page.locator('[data-b-z="1"]').fill('400'); await page.locator('[data-b-z="1"]').dispatchEvent('change');
+    await page.locator('[data-b-x="1"]').fill('200'); await page.locator('[data-b-x="1"]').dispatchEvent('change');
+    ok('P5 高さ Z・X の欄を変えると、終わりの面の中心の表示がすぐ変わる', /終わりの面の中心は X 200 \/ Y 750 \/ Z 550 mm/.test(await rowOf('E1')), (await rowOf('E1')).slice(0, 300));
+    await page.locator('[data-b-dia="1"]').fill('-5'); await page.locator('[data-b-dia="1"]').dispatchEvent('change');
+    ok('P5 外径に負の値 → 採用せず、元の 60 に戻して知らせる', await page.locator('[data-b-dia="1"]').inputValue() === '60' && /外径は 0 より大きく/.test(await T.status()));
+    await page.locator('[data-b-z="1"]').fill('300'); await page.locator('[data-b-z="1"]').dispatchEvent('change');
+    await page.locator('[data-b-x="1"]').fill('100'); await page.locator('[data-b-x="1"]').dispatchEvent('change');
+
+    // --- P6: 作業の保存 → 開き直し（値・確定がそのまま戻る）
+    await page.locator('[data-b-ass="1"]').click();
+    ok('（前提）エルボを、もう一度確定にした', !/仮定モデル/.test(await rowOf('E1')));
+    const [dlW] = await Promise.all([page.waitForEvent('download'), page.click('#btnSaveWork')]);
+    const wf = path.join(OUT, 'elbow_work.json'); await dlW.saveAs(wf);
+    const wj = JSON.parse(fs.readFileSync(wf, 'utf8'));
+    const we = wj.v8Recipe.bodies[1];
+    ok('P6 作業ファイルに、エルボの値がすべて入る', we.kind === 'ELBOW' && we.bendRadiusMm === 150 && we.angleDeg === 90 && we.axisDir === '+Y' && we.turnDir === '+Z' && we.xMm === 100 && we.zStartMm === 300 && we.isAssumed === false, JSON.stringify(we).slice(0, 300));
+
+    // --- P7: 手でエルボを足す（値はすべて空欄。入れるまで作らない）
+    await page.click('#btnAddElbowManual');
+    let rM = await rowOf('エルボ_2');
+    ok('P7 「＋ エルボを追加」: 空欄のエルボ（2 個目なので エルボ_2）が、仮定モデルとして 1 行増える（値を入れるまで止まる）', /エルボの値を確かめてください \(停止\)/.test(rM) && /仮定モデル/.test(rM) && /画面から手で追加/.test(rM) && await page.locator('[data-b-z="2"]').inputValue() === '' && await page.locator('[data-b-dia="2"]').inputValue() === '' && await page.locator('[data-b-ad="2"]').inputValue() === '', rM.slice(0, 300));
+    n0 = await nDone();
+    await page.click('#btnBuild3D'); await page.waitForTimeout(1200);
+    ok('P7 空欄のまま「3D を作る」→ 作らない（足りない値を挙げる）', await nDone() === n0 && /エルボ_2: 始まりの面の中心（X・Y）が未入力です/.test(S.ui.join(' ')), S.ui.slice(-1).join(' ').slice(0, 300));
+    for (const [sel, v] of [['data-b-x', '500'], ['data-b-y', '300'], ['data-b-z', '100'], ['data-b-dia', '40'], ['data-b-r', '60'], ['data-b-ang', '90']]) {
+      await page.locator(`[${sel}="2"]`).fill(v); await page.locator(`[${sel}="2"]`).dispatchEvent('change');
+    }
+    await page.locator('[data-b-ad="2"]').selectOption('+X'); await page.locator('[data-b-td="2"]').selectOption('+Y');
+    n0 = await nDone();
+    await page.click('#btnBuild3D');
+    await waitNext(n0);
+    done = await last();
+    rM = await rowOf('エルボ_2');
+    ok('P7 値を全部入れると作れる（右の面から +X へ出て、奥へ曲がる）。仮定モデルのまま', near(by('エルボ_2'), [500, 280, 80], [580, 360, 120]) && /仮定モデル/.test(rM) && /終わりの面の中心は X 560 \/ Y 360 \/ Z 100 mm（\+Y 向き）/.test(rM), JSON.stringify(by('エルボ_2')) + rM.slice(0, 200));
+    ok('P7 仮定のエルボがあるあいだ、確定 STEP は保存できない', await page.locator('#btnSaveVerifiedStep').isDisabled());
+
+    // --- P6 の続き: 保存した作業を開き直す
+    await page.setInputFiles('#projectFileInput', wf); await page.waitForTimeout(1500);
+    await openCards(page);
+    r1 = await rowOf('E1');
+    ok('P6 作業を開き直すと、エルボは確定のまま・同じ値（手で足した分は、保存の後なので無い）', (await T.bodies()).length === 2 && !/仮定モデル/.test(r1) && /エルボ Φ60 \/ 曲げ半径 150 \/ 90°/.test(r1) && /終わりの面の中心は X 100 \/ Y 750 \/ Z 450 mm（\+Z 向き）/.test(r1) && await page.locator('[data-b-td="1"]').inputValue() === '+Z', r1.slice(0, 300));
+    n0 = await nDone();
+    await page.click('#btnBuild3D');
+    await waitNext(n0);
+    done = await last();
+    ok('P6 開き直して作った 3D も、同じ位置・大きさ', near(by('E1'), [70, 600, 270], [130, 780, 450]), JSON.stringify(by('E1')));
+
+    // --- P8: 作れない指定・読めない値
+    n0 = await nDone();
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY, EL({ axisDir: '+X', turnDir: '-X' }), EL({ name: 'E9', angleDeg: 270, bendRadiusMm: 'R150' })], flanges: [] }));
+    await page.waitForTimeout(1500);
+    const log8 = await T.txt('cad-log');
+    ok('P8 【安全】直角でない向きの組・180 を超える角度・数値でない曲げ半径 → 3D を作らず、部品ごとに理由を出す', await nDone() === n0 && /3D にできない部品が 2 件あります/.test(await T.status()) && /E1: 出ていく向き \+X と、曲がる先の向き -X が、直角になっていません/.test(log8) && /E9: 曲げ半径が未入力です \/ 曲げ角度が未入力です/.test(log8), (await T.status()));
+    ok('P8 読めなかった値の、元の記載が残る（仮定の一覧）', /曲げ半径 "R150" は数値として読めません/.test(await card3()) && /曲げ角度 270 は使えません（0 より大きく 180 以下）/.test(await card3()));
+    // 名前に HTML を入れても、行にそのまま文字として出る
+    n0 = await nDone();
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY, EL({ name: '<img src=x onerror=window.__xss=1>', axisDir: '+Y', turnDir: '"><b>Z' })], flanges: [] }));
+    await page.waitForTimeout(1200);
+    ok('P8 エルボの名前・向きに HTML を入れても、実行されない（文字として出る・向きは空欄になる）', await page.evaluate(() => window.__xss === undefined && document.querySelectorAll('#recipe-bodies-list img, #recipe-bodies-list b').length === 0) && await page.locator('[data-b-td="1"]').inputValue() === '');
+    ok('P ページのエラー 0 件・外部への通信 0 件', S.errors.length === 0 && S.ext.length === 0, S.errors.concat(S.ext).join(' | '));
+    await T.ctx.close();
+  });
+
   await browser.close();
   const fails = results.filter((r) => r[0] === 'FAIL').length;
   console.log(`\n結果: PASS ${results.length - fails} / FAIL ${fails}`);
