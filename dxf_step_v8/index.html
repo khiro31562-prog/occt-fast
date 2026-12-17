@@ -485,11 +485,11 @@
           <!-- Bodies List -->
           <div class="sub-box">
             <h4>
-              <span>本体・脚・マンホールなど (<span id="body-count">0</span>)</span>
+              <span>本体・脚・付属の部品など (<span id="body-count">0</span>)</span>
               <button id="btnAddBodyManual" class="mini-btn" disabled title="2D 画面でクリックして選んだ輪郭 (L#) や円 (N#) を、部品として追加します（仮定として追加）">＋ 2D で選んだ図形を追加</button>
             </h4>
             <div id="recipe-bodies-list">
-              <div class="note">AI の回答を受け取ると、本体・脚・マンホールなどがここに並びます。</div>
+              <div class="note">AI の回答を受け取ると、本体・脚・付属の部品などがここに並びます。</div>
             </div>
           </div>
 
@@ -749,6 +749,8 @@
       calcScaleXYCheck,
       getSnapPoints,
       suggestSmartFilterDefaults,
+      detectTitleBlockRegion,
+      isEntityInsideRegion,
       detectV6Structure,
       extractPrimitivesFromEntity,
       segmentsToSvgPathD
@@ -802,8 +804,10 @@
     let visibleColors = new Set();
     let visibleLinetypes = new Set();
 
-    let mode = "inspect"; // "inspect" | "calibX" | "calibY"
+    let mode = "inspect"; // "inspect" | "calibX" | "calibY" | "regionPick"
     let calibPts = [];
+    let regionPts = [];   // 「範囲を指定して外す」でクリックした角（図面座標）
+    let regionHover = null;
     let xyMeas = { kx: null, ky: null };
 
     // Local Python Clipboard Bridge State
@@ -865,6 +869,9 @@
     let ingestConfirmOpen = false;  // 「置き換えますか」の確認窓を出しているあいだは、次の読み込みを始めない
     let filterHints = { notHidden: [], suspects: [] }; // 図枠らしいが自動では外さなかったもの（知らせるだけ）
     let hideReasons = new Map();                    // 自動で外したレイヤー・線種とその理由（"L:名前" / "T:線種"）
+    let keepFrameLoops = false;                     // 図枠とみなした四角にも輪郭の番号を付けるか（利用者が切り替える）
+    let hiddenRegions = [];                         // 範囲で外しているもの [{minX,minY,maxX,maxY, why, auto}]（表題欄など。レイヤーで分けられない図面用）
+    let regionHiddenIds = new Set();                // 上の範囲にすっぽり入っていて外している図形の entityId
     let lastDeleted = null;                         // 直前に削除した部品（元に戻す用）
     const RENDER_CAP = 100000;                      // 画面に描く図形の上限（超えた分は検出・指示文・図にも入れない）
     let renderCapSkipped = 0;                       // 上限を超えて描かなかった図形の数
@@ -1059,9 +1066,24 @@
     });
     try { if (localStorage.getItem("v8_font_large") === "1") applyFontSize(true); } catch (_) {}
 
+    /** 範囲で外している図形の一覧を作り直す（範囲を足した・戻した・図面を開いたとき） */
+    function recomputeRegionHidden() {
+      regionHiddenIds = new Set();
+      if (!parsedData || hiddenRegions.length === 0) return;
+      for (const e of parsedData.entities) {
+        if (hiddenRegions.some((rg) => isEntityInsideRegion(e, rg))) regionHiddenIds.add(e.entityId);
+      }
+    }
+    /** 範囲の中にある図形の数（いま表示中のものだけ） */
+    function countVisibleInRegion(rg) {
+      const inR = parsedData.entities.filter((e) => isEntityVisibleByFilters(e) && isEntityInsideRegion(e, rg));
+      return { all: inR.length, texts: inR.filter((e) => e.rawType === "TEXT" || e.rawType === "MTEXT").length };
+    }
+
     function isEntityVisibleByFilters(ent) {
       if (!ent) return false;
       if (ent.overCap) return false; // 件数上限で画面に描いていない図形は、AI にも渡さない
+      if (regionHiddenIds.has(ent.entityId)) return false; // 範囲で外したもの（表題欄など）
       if (!visibleLayers.has(ent.layer)) return false;
       // ブロックの配置元（INSERT）のレイヤーが非表示なら、中身（別レイヤーの図形・属性文字を含む）も非表示として扱う
       if (ent.ownerLayers && ent.ownerLayers.some((l) => !visibleLayers.has(l))) return false;
@@ -1087,7 +1109,9 @@
     function filterSig() {
       return JSON.stringify([
         [...visibleLayers].sort(), [...visibleColors].sort(), [...visibleLinetypes].sort(),
-        chkShowText.checked, chkShowPoint.checked, document.getElementById("inpAutoEps").value
+        chkShowText.checked, chkShowPoint.checked, document.getElementById("inpAutoEps").value,
+        hiddenRegions.map((rg) => [rg.minX, rg.minY, rg.maxX, rg.maxY].map((v) => Math.round(v * 1000) / 1000)),
+        keepFrameLoops
       ]);
     }
     function fnv1a(str) {
@@ -1184,6 +1208,10 @@
         Math.abs(sig.cx - cur.cx) <= tol && Math.abs(sig.cy - cur.cy) <= tol &&
         Math.abs(sig.w - cur.w) <= tol && Math.abs(sig.h - cur.h) <= tol;
     }
+    /** 正面図・側面図の輪郭を押し出す部品か（workPlane XZ / YZ の EXTRUDE_LOOP） */
+    function isElevated(b) {
+      return Boolean(b) && b.kind === "EXTRUDE_LOOP" && (b.workPlane === "XZ" || b.workPlane === "YZ");
+    }
     function partRefId(part) {
       return part.kind === "EXTRUDE_LOOP" ? (part.sourceId || "") : (part.kind === "BOX" ? "" : (part.nozzleId || ""));
     }
@@ -1233,7 +1261,7 @@
         const errs = [];
         if (b.unsupported) errs.push(b.unsupported);
         if (b.refStale) errs.push(`${partRefId(b)} が再抽出で別の図形になりました`);
-        for (const [k, lbl] of [["zStartMm", "Z開始"], ["heightMm", "高さ"], ["widthMm", "幅"], ["depthMm", "奥行"], ["diameterMm", "直径"], ["xMm", "X位置"], ["yMm", "Y位置"]]) {
+        for (const [k, lbl] of [["zStartMm", "Z開始"], ["heightMm", "高さ"], ["widthMm", "幅"], ["depthMm", "奥行"], ["diameterMm", "直径"], ["xMm", "X位置"], ["yMm", "Y位置"], ["extrudeMm", "押し出す長さ"]]) {
           if (badNum(b[k])) errs.push(`${lbl}が${limitTxt}`);
         }
         if (b.kind === "UNSUPPORTED") {
@@ -1241,7 +1269,11 @@
         } else if (b.kind === "EXTRUDE_LOOP") {
           const lp = findV6Item(b.sourceId);
           if (!lp || lp.kind !== "LOOP") errs.push(`輪郭 ${b.sourceId || "(未指定)"} が、いまの図面の番号にありません`);
-          if (!(Number(b.heightMm) > 0)) errs.push("高さが未入力です");
+          if (isElevated(b)) {
+            // 正面図・側面図の輪郭: 置く位置と押し出す長さが要る（黙って 0 や高さの値で代用しない）
+            if (!(Number(b.extrudeMm) > 0)) errs.push("押し出す長さが未入力です");
+            if (!Number.isFinite(Number(b.xMm ?? NaN)) || !Number.isFinite(Number(b.yMm ?? NaN))) errs.push("置く位置（X・Y）が未入力です");
+          } else if (!(Number(b.heightMm) > 0)) errs.push("高さが未入力です");
         } else if (b.kind === "BOX") {
           if (!(Number(b.widthMm) > 0) || !(Number(b.depthMm) > 0)) errs.push("幅・奥行が未指定です");
           if (!(Number(b.heightMm) > 0)) errs.push("高さが未入力です");
@@ -1811,10 +1843,15 @@
             layers: parsedData.layers.map((l) => l.name).filter((n) => !visibleLayers.has(n)),
             colors: (parsedData.colors || []).map((c) => String(c.colorIndex)).filter((c) => !visibleColors.has(c)),
             linetypes: (parsedData.linetypes || []).map((lt) => lt.linetype).filter((n) => !visibleLinetypes.has(n)),
-            reasons: new Map(hideReasons)
+            reasons: new Map(hideReasons),
+            regions: hiddenRegions.map((rg) => ({ ...rg })),
+            keepFrameLoops
           }
         : null;
       parsedData = data;
+      hiddenRegions = []; regionHiddenIds = new Set();
+      keepFrameLoops = Boolean(prevSame && prevSame.keepFrameLoops);
+      mode = "inspect"; regionPts = []; regionHover = null; calibPts = [];
       activeAutoId = null; hoverAutoId = null; viewBeforeFocus = null;
       closeBalloonPopover();
 
@@ -1865,7 +1902,20 @@
           visibleLinetypes.delete(n); keptHiddenOnReload++;
           hideReasons.set(`T:${n}`, prevSame.reasons.get(`T:${n}`) || "読み直す前に手動で非表示");
         }
+        // 範囲で外していたものも、読み直しでは外したままにする
+        for (const rg of prevSame.regions) { hiddenRegions.push(rg); keptHiddenOnReload++; }
+        recomputeRegionHidden();
       }
+      // 表題欄らしい範囲（図枠・表題欄が本体と同じレイヤーにある図面）: 見出し語と罫線の四角で見つけたら、その範囲を外す。
+      // 外したことは「外しているもの」に出し、［戻す］で戻せる。見つからないときは何もしない（利用者が範囲を指定して外せる）。
+      try {
+        const tb = detectTitleBlockRegion(data.entities.filter(isEntityVisibleByFilters));
+        const covered = tb && hiddenRegions.some((rg) => rg.minX <= tb.bbox.minX && rg.minY <= tb.bbox.minY && rg.maxX >= tb.bbox.maxX && rg.maxY >= tb.bbox.maxY);
+        if (tb && !covered) {
+          hiddenRegions.push({ ...tb.bbox, why: `表題欄らしい範囲（見出し: ${tb.keywords.slice(0, 4).join("・")}）`, auto: true, scaleText: tb.scaleText || "" });
+          recomputeRegionHidden();
+        }
+      } catch (err) { console.warn("表題欄の範囲検出に失敗:", err); }
       lastDeleted = null;
       seedClipboardHash().then(offerPendingClipboard); // 図面を開く前にコピーしてあった回答は、自動では取り込まない（知らせるだけ）
 
@@ -1907,7 +1957,7 @@
       // 寸法線・引出線（DIMENSION由来の図形）は輪郭検出に使わない（寸法文字は表・近傍ラベル用に残す）
       const visibleEnts = parsedData.entities.filter((e) =>
         isEntityVisibleByFilters(e) && !((e.fromDimension || e.annotationOnly) && e.rawType !== "TEXT" && e.rawType !== "MTEXT"));
-      v6Struct = detectV6Structure(visibleEnts, Number.isFinite(eps) ? eps : 0.05, true);
+      v6Struct = detectV6Structure(visibleEnts, Number.isFinite(eps) ? eps : 0.05, true, { keepFrameLoops });
 
       userState.extractedTables = {};
       for (const tb of v6Struct.tables) if (tb.parsedTable) userState.extractedTables[tb.id] = tb.parsedTable;
@@ -1960,24 +2010,41 @@
       }
       const hiddenL = parsedData.layers.filter((l) => !visibleLayers.has(l.name));
       const hiddenT = (parsedData.linetypes || []).filter((lt) => !visibleLinetypes.has(lt.linetype));
-      const autoHiddenCount = hiddenL.filter((l) => hideReasons.has(`L:${l.name}`)).length;
+      const autoHiddenCount = hiddenL.filter((l) => hideReasons.has(`L:${l.name}`)).length + hiddenRegions.filter((rg) => rg.auto).length;
       const autoFound = Array.from(hideReasons.keys()).some((k) => k.startsWith("L:"));
+      const pickBtn = `<button type="button" class="link-btn" data-pick-region="1">範囲を指定して外す</button>`;
       if (autoHiddenCount === 0 && autoFound) {
         html += `<br>図枠・表題欄の自動除外: <strong>いまは なし</strong>（自動で外したレイヤーは、すべて戻してあります）。戻したレイヤーの線と文字は AI に渡ります。`;
       } else if (autoHiddenCount === 0) {
-        html += `<br>図枠・表題欄の自動除外: <strong>なし</strong>（それらしいレイヤー名が見つかりませんでした）。図枠・表題欄・客先名が 2D 画面に出ている場合は、「設定・記録 → 表示する線」でそのレイヤーのチェックを外してください。`;
+        html += `<br>図枠・表題欄の自動除外: <strong>なし</strong>（それらしいレイヤー名も、表題欄らしい範囲も見つかりませんでした）。図枠・表題欄・客先名が 2D 画面に出ている場合は、${pickBtn}（2D 画面で角を 2 か所クリック）か、「設定・記録 → 表示する線」でそのレイヤーのチェックを外してください。`;
       }
-      if (hiddenL.length + hiddenT.length > 0) {
+      if (hiddenL.length + hiddenT.length + hiddenRegions.length > 0) {
         const chips = [
           ...hiddenL.map((l) => `<span style="white-space:nowrap;">レイヤー '${escapeHtml(l.name)}' (${escapeHtml(hideReasons.get(`L:${l.name}`) || "手動で非表示")}) <button type="button" class="link-btn" data-restore-layer="${escapeHtml(l.name)}">戻す</button></span>`),
-          ...hiddenT.map((lt) => `<span style="white-space:nowrap;">線種 ${escapeHtml(lt.linetype)} (${escapeHtml(hideReasons.get(`T:${lt.linetype}`) || "手動で非表示")}) <button type="button" class="link-btn" data-restore-lt="${escapeHtml(lt.linetype)}">戻す</button></span>`)
+          ...hiddenT.map((lt) => `<span style="white-space:nowrap;">線種 ${escapeHtml(lt.linetype)} (${escapeHtml(hideReasons.get(`T:${lt.linetype}`) || "手動で非表示")}) <button type="button" class="link-btn" data-restore-lt="${escapeHtml(lt.linetype)}">戻す</button></span>`),
+          ...hiddenRegions.map((rg, i) => {
+            const nIn = parsedData.entities.filter((e) => regionHiddenIds.has(e.entityId) && isEntityInsideRegion(e, rg));
+            const nTx = nIn.filter((e) => e.rawType === "TEXT" || e.rawType === "MTEXT").length;
+            return `<span style="white-space:nowrap;">${escapeHtml(rg.why || "指定した範囲")}（図形 ${nIn.length} 個・うち文字 ${nTx} 個） <button type="button" class="link-btn" data-show-region="${i}">場所を見る</button> <button type="button" class="link-btn" data-restore-region="${i}">戻す</button></span>`;
+          })
         ];
         html += `<div id="hidden-list" style="margin-top:4px;">外しているもの（自動除外を含む。AI には渡しません）: ${chips.join("、 ")}</div>`;
+      }
+      if (hiddenRegions.some((rg) => rg.auto)) {
+        const scTxt = hiddenRegions.find((rg) => rg.auto && rg.scaleText)?.scaleText;
+        html += `<div class="note" style="margin-top:2px;">表題欄らしい範囲は、見出しの語（図番・尺度・承認など）と罫線の四角から見つけています。<strong>客先名・社名などが 2D 画面にまだ残っていないか</strong>を確かめ、残っていれば ${pickBtn} で外してください。${scTxt ? `表題欄の尺度の記載「${escapeHtml(scTxt)}」だけは、縮尺を確かめる手がかりとして AI に伝えます。` : ""}</div>`;
+      } else if (autoHiddenCount > 0 || hiddenRegions.length > 0) {
+        html += `<div class="note" style="margin-top:2px;">ほかにも AI に渡したくない所（客先名・社名など）が 2D 画面に残っていれば、${pickBtn} で外せます。</div>`;
       }
       // --- 読み違いやすい点の知らせ（知らせるだけ。ツールは勝手に外したり直したりしない） ---
       const loopsShown = (v6Struct.loops || []).slice(0, V8_MAX_LOOPS);
       const idList = (arr) => arr.slice(0, 6).map((l) => `<strong>${escapeHtml(l.id)}</strong>`).join("・") + (arr.length > 6 ? ` ほか ${arr.length - 6} 件` : "");
       const hideBtn = (name) => `<button type="button" class="link-btn" data-hide-layer="${escapeHtml(name)}">レイヤー '${escapeHtml(name)}' を外す</button>`;
+      if ((v6Struct.frames || []).length > 0) {
+        html += `<br><span class="badge-info">図枠</span> 図面全体を囲む四角（${v6Struct.frames.length} 個）は、図枠とみなして<strong>輪郭の番号を付けていません</strong>（線は 2D 画面と AI 用の図に残ります）。図枠ではなく本体の外形であれば <button type="button" class="link-btn" data-keep-frame="1">この四角にも番号を付ける</button>`;
+      } else if (keepFrameLoops) {
+        html += `<br><span class="badge-info">図枠</span> 図面全体を囲む四角にも、輪郭の番号を付けています。 <button type="button" class="link-btn" data-keep-frame="0">図枠として番号から外す</button>`;
+      }
       const frames = loopsShown.filter((l) => l.maybeFrame);
       if (frames.length > 0) {
         html += `<br><span class="badge-warn">図枠かもしれません</span> ${idList(frames)} は、図面全体を囲む四角です。図枠であれば、AI が本体の外形と取り違えるおそれがあります。図枠なら「設定・記録 → 表示する線」でそのレイヤーのチェックを外してください（本体の外形なら、このままで構いません）。`;
@@ -2018,17 +2085,29 @@
       noteEl.querySelectorAll("[data-show-issues]").forEach((el) => el.addEventListener("click", showReadIssues));
       noteEl.querySelectorAll("[data-restore-layer]").forEach((el) => el.addEventListener("click", () => restoreHidden("layer", el.dataset.restoreLayer)));
       noteEl.querySelectorAll("[data-restore-lt]").forEach((el) => el.addEventListener("click", () => restoreHidden("lt", el.dataset.restoreLt)));
+      noteEl.querySelectorAll("[data-restore-region]").forEach((el) => el.addEventListener("click", () => restoreHidden("region", el.dataset.restoreRegion)));
+      noteEl.querySelectorAll("[data-show-region]").forEach((el) => el.addEventListener("click", () => {
+        const rg = hiddenRegions[+el.dataset.showRegion];
+        if (!rg) return;
+        zoomToBBox(rg, 90);
+        flashRegion(rg);
+      }));
+      noteEl.querySelectorAll("[data-pick-region]").forEach((el) => el.addEventListener("click", startRegionPick));
+      noteEl.querySelectorAll("[data-keep-frame]").forEach((el) => el.addEventListener("click", () => {
+        keepFrameLoops = el.dataset.keepFrame === "1";
+        reextractNow(false);
+      }));
       noteEl.querySelectorAll("[data-hide-layer]").forEach((el) => el.addEventListener("click", async () => {
         const name = el.dataset.hideLayer;
         if (!visibleLayers.has(name)) return;
-        // そのレイヤーで外れる図形の数を見せて確かめる（本体やノズルの線と同じレイヤーのことがある）
+        // そのレイヤーで外れる図形の数を見せて確かめる（本体や円の線と同じレイヤーのことがある）
         const pdAtAsk = parsedData;
         const onLayer = parsedData.entities.filter((e) => isEntityVisibleByFilters(e) && (e.layer === name || (Array.isArray(e.ownerLayers) && e.ownerLayers.includes(name))));
         const nCircle = onLayer.filter((e) => e.rawType === "CIRCLE" || e.rawType === "ARC").length;
         const nText = onLayer.filter((e) => e.rawType === "TEXT" || e.rawType === "MTEXT").length;
         if (!(await openAppDialog({
           title: `レイヤー「${name}」を外します`, kind: "warn", okLabel: "外す", okClass: "warn-btn", cancelLabel: "やめる",
-          html: `このレイヤーの図形 <strong>${onLayer.length} 個</strong>（うち 円・円弧 ${nCircle} 個、文字 ${nText} 個）が、すべて画面と AI に渡す内容から外れます。<br>本体の外形やノズルの円が同じレイヤーに入っていないことを、2D 画面で確かめてください。<br>外したあとは、「外しているもの」の［戻す］で戻せます。`
+          html: `このレイヤーの図形 <strong>${onLayer.length} 個</strong>（うち 円・円弧 ${nCircle} 個、文字 ${nText} 個）が、すべて画面と AI に渡す内容から外れます。<br>本体の外形や、ノズル・穴などの円が同じレイヤーに入っていないことを、2D 画面で確かめてください。<br>外したあとは、「外しているもの」の［戻す］で戻せます。`
         }))) return;
         if (parsedData !== pdAtAsk || !visibleLayers.has(name)) return;
         visibleLayers.delete(name);
@@ -2052,6 +2131,18 @@
         // 確認のあいだに別の図面が開いていたら、その図面のレイヤーを表示にしない
         if (parsedData !== pdAtAsk) { setStatus("確認のあいだに図面が変わったため、レイヤーを戻すのをやめました。"); return; }
         visibleLayers.add(name);
+      } else if (kind === "region") {
+        const rg = hiddenRegions[+name];
+        if (!rg) return;
+        const nIn = parsedData.entities.filter((e) => regionHiddenIds.has(e.entityId) && isEntityInsideRegion(e, rg));
+        const nTx = nIn.filter((e) => e.rawType === "TEXT" || e.rawType === "MTEXT").length;
+        if (!(await openAppDialog({
+          title: "外してある範囲を戻します", kind: "warn", okLabel: "戻す（AI に渡る）", okClass: "warn-btn", cancelLabel: "やめる",
+          html: `「${escapeHtml(rg.why || "指定した範囲")}」を戻すと、この範囲の図形 <strong>${nIn.length} 個</strong>（うち文字 ${nTx} 個。表題欄・客先名・社名などが入っている場合があります）が、<strong>AI に渡す指示文と図に入ります</strong>。<br><br>戻しますか？`
+        }))) return;
+        if (parsedData !== pdAtAsk || hiddenRegions[+name] !== rg) { setStatus("確認のあいだに図面が変わったため、範囲を戻すのをやめました。"); return; }
+        hiddenRegions.splice(+name, 1);
+        recomputeRegionHidden();
       } else {
         visibleLinetypes.add(name);
       }
@@ -2060,6 +2151,50 @@
       reextractNow(false);
       zoomToBBox(getCurrentVisibleBBox(), 28);
     }
+
+    /** 範囲を指定して外す: 2D 画面で、外したい所の角を 2 か所クリックしてもらう */
+    function startRegionPick() {
+      if (!parsedData) return;
+      mode = "regionPick"; regionPts = []; regionHover = null; calibPts = [];
+      svgContainer.classList.add("mode-select");
+      modeIndicator.textContent = "2D: 外したい範囲の角を 2 か所クリック（Esc でやめる）";
+      if (currentLayout === "3d") setLayout("split");
+      setStatus("外したい範囲（表題欄・客先名など）の角を、2D 画面で 2 か所クリックしてください。範囲にすっぽり入る線と文字だけが外れます。Esc キーでやめられます。");
+      renderOverlays();
+    }
+    function endRegionPick(msg) {
+      mode = "inspect"; regionPts = []; regionHover = null;
+      svgContainer.classList.remove("mode-select");
+      modeIndicator.textContent = "2D: 番号をクリックすると寸法を表示";
+      renderOverlays();
+      if (msg) setStatus(msg);
+    }
+    async function finishRegionPick(p1, p2) {
+      const rg = { minX: Math.min(p1.x, p2.x), minY: Math.min(p1.y, p2.y), maxX: Math.max(p1.x, p2.x), maxY: Math.max(p1.y, p2.y) };
+      const pdAtAsk = parsedData;
+      if (!(rg.maxX - rg.minX > 0) || !(rg.maxY - rg.minY > 0)) { endRegionPick("範囲の大きさが 0 です。もう一度やり直してください。"); return; }
+      const cnt = countVisibleInRegion(rg);
+      if (cnt.all === 0) { endRegionPick("その範囲にすっぽり入る線・文字はありませんでした（何も外していません）。"); return; }
+      regionHover = null; regionPts = [{ x: rg.minX, y: rg.minY }, { x: rg.maxX, y: rg.maxY }]; renderOverlays();
+      const ok = await openAppDialog({
+        title: "この範囲を外します", kind: "warn", okLabel: "外す", okClass: "warn-btn", cancelLabel: "やめる",
+        html: `青い枠の範囲にすっぽり入っている図形 <strong>${cnt.all} 個</strong>（うち文字 ${cnt.texts} 個）が、画面と AI に渡す内容から外れます。<br>本体の外形や寸法の文字まで入っていないことを、2D 画面で確かめてください。<br>外したあとは、「外しているもの」の［戻す］で戻せます。`
+      });
+      if (!ok || parsedData !== pdAtAsk) { endRegionPick(ok ? "確認のあいだに図面が変わったため、やめました。" : "範囲を外すのをやめました。"); return; }
+      hiddenRegions.push({ ...rg, why: "指定した範囲", auto: false });
+      recomputeRegionHidden();
+      endRegionPick("");
+      applyFiltersToSvg();
+      reextractNow(false);
+      setStatus(`指定した範囲の図形 ${cnt.all} 個（うち文字 ${cnt.texts} 個）を外し、番号 (L# / N# / T#) を付け直しました。`);
+    }
+    /** 外している範囲の場所を、2D 画面で少しのあいだ枠で示す */
+    function flashRegion(rg) {
+      regionHover = null; regionPts = [{ x: rg.minX, y: rg.minY }, { x: rg.maxX, y: rg.maxY }];
+      renderOverlays();
+      setTimeout(() => { if (mode !== "regionPick") { regionPts = []; renderOverlays(); } }, 2500);
+    }
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape" && mode === "regionPick" && !document.getElementById("appDialog")?.open) endRegionPick("範囲を外すのをやめました。"); });
 
     /**
      * 番号 (L#/N#/T#) を付け直す。
@@ -2174,6 +2309,10 @@
       if (boxIds.length > 0) readNotes.push(`${boxIds.join(", ")} は文字の入った四角で、表の可能性があります（表としては読んでいません。中の文字は drawingTexts を参照）`);
       if (visibleTexts.some((t) => t.derivedFromMeasurement)) readNotes.push("寸法文字の一部は、CAD の表示文字ではなく実測値から作っています（src が measured のもの）");
       if (v6Struct.toleranceWarning) readNotes.push("端点をつなぐ許容誤差が図面に対して大きく、輪郭を読み違えているおそれがあります");
+      if ((v6Struct.frames || []).length > 0) readNotes.push("図面全体を囲む四角（図枠）には番号を付けていません");
+      // 表題欄は外しているが、尺度の記載だけは参考として伝える（縮尺を確かめる手がかり。社名・図番などは伝えない）
+      const tbScale = hiddenRegions.find((rg) => rg.auto && rg.scaleText);
+      if (tbScale) readNotes.push(`表題欄の尺度の記載は「${tbScale.scaleText}」です（参考。図面が実寸で描かれている場合は scale と一致しません。scale は必ず寸法値 ÷ wRaw で確かめること）`);
       return buildV8PromptPackage({ v6Struct, visibleTexts, flangeMaster: userState.flangeMaster, extractionId: currentExtractionId(), readNotes });
     }
 
@@ -2490,15 +2629,20 @@
           const nzForDia = b.kind === "CYLINDER" && b.nozzleId ? findV6Item(b.nozzleId) : null;
           const diaTxt = Number(b.diameterMm) > 0 ? `Φ${b.diameterMm}`
             : (nzForDia?.diameterRaw > 0 && r.scale > 0 ? `Φ${Number((nzForDia.diameterRaw * r.scale * mmFactorOf(r.unit)).toFixed(2))}（図面の円から）` : "Φ?");
-          const kindLbl = b.kind === "EXTRUDE_LOOP" ? `輪郭 ${b.sourceId}`
+          const elev = isElevated(b);
+          const kindLbl = b.kind === "EXTRUDE_LOOP" ? (elev ? `輪郭 ${b.sourceId}（${b.workPlane === "XZ" ? "正面図として奥へ" : "側面図として右へ"}）` : `輪郭 ${b.sourceId}`)
             : (b.kind === "BOX" ? `直方体 ${b.widthMm}×${b.depthMm}`
               : (b.kind === "CYLINDER" ? `円筒 ${diaTxt}${b.nozzleId ? ` (${b.nozzleId})` : ""}` : "作れない種類"));
           const extraBadges =
             (b.booleanOp === "CUT" ? ` <span class="badge-warn" title="この部品より前に並んでいる部品から、この形をくり抜きます">くり抜き</span>` : "") +
             (b.booleanOp === "ADD_FUSE" ? ` <span class="badge-warn" title="前の部品と一体にします">一体化</span>` : "") +
+            (elev && b.mirror ? ` <span class="badge-info" title="図の左右を裏返して使います（左側面図・背面図など）">裏返し</span>` : "") +
             (b.kind === "CYLINDER" && b.axisDir && b.axisDir !== "+Z" ? ` <span class="badge-info">向き ${escapeHtml(b.axisDir)}</span>` : "") +
             (b.kind === "CYLINDER" && Number(b.wallThicknessMm) > 0 ? ` <span class="badge-info">肉厚 ${escapeHtml(String(b.wallThicknessMm))}</span>` : "");
-          const posNote = b.kind === "BOX" ? `位置（左下）: X ${Number(b.xMm) || 0} / Y ${Number(b.yMm) || 0} mm` : "";
+          const posNote = b.kind === "BOX" ? `位置（左下）: X ${Number(b.xMm) || 0} / Y ${Number(b.yMm) || 0} mm`
+            : (elev ? (b.workPlane === "XZ"
+                ? `正面図の輪郭を立てて置きます。輪郭の左下を X ${Number(b.xMm) || 0} / Z ${Number(b.zStartMm) || 0} mm に置き、Y ${Number(b.yMm) || 0} mm から奥へ押し出します`
+                : `側面図の輪郭を立てて置きます。輪郭の左下を Y ${Number(b.yMm) || 0} / Z ${Number(b.zStartMm) || 0} mm に置き、X ${Number(b.xMm) || 0} mm から右へ押し出します`) : "");
           return `
             <div class="item-row ${cls}" data-row="b${idx}" data-gate-issue="${b.enabled && b.isAssumed ? "assumed" : ""}">
               <div class="row" style="margin-bottom:4px;">
@@ -2515,10 +2659,20 @@
                 <label class="field">床からのZ開始 (mm)
                   <input type="number" data-b-z="${idx}" value="${b.zStartMm}" step="any" />
                 </label>
-                <label class="field">高さ / 長さ (mm)
+                ${elev ? `<label class="field">押し出す長さ (mm)
+                  <input type="number" data-b-ext="${idx}" value="${b.extrudeMm ?? ""}" step="any" />
+                </label>` : `<label class="field">高さ / 長さ (mm)
                   <input type="number" data-b-h="${idx}" value="${b.heightMm ?? ""}" step="any" />
-                </label>
+                </label>`}
               </div>
+              ${elev ? `<div class="grid2" style="margin-bottom:2px;">
+                <label class="field">置く位置 X (mm)
+                  <input type="number" data-b-x="${idx}" value="${b.xMm ?? ""}" step="any" />
+                </label>
+                <label class="field">置く位置 Y (mm)
+                  <input type="number" data-b-y="${idx}" value="${b.yMm ?? ""}" step="any" />
+                </label>
+              </div>` : ""}
               ${b.unsupported ? `<div class="note" style="color:#fca5a5;">${escapeHtml(b.unsupported)}（OFF にするか、AI に作り直してもらってください）</div>` : ""}
               ${posNote || b.reason ? `<div class="note">${escapeHtml([posNote, b.reason].filter(Boolean).join(" — "))}</div>` : ""}
             </div>
@@ -2539,6 +2693,20 @@
           if (!(Number.isFinite(v) && v > 0 && v <= V8_MAX_ABS_MM)) { el.value = b.heightMm == null ? "" : String(b.heightMm); setStatus(`高さは 0 より大きく ${V8_MAX_ABS_MM.toLocaleString()} mm 以下の数値で入れてください（元の値に戻しました）。`); return; }
           b.heightMm = v; markCadDirty();
         }));
+        bEl.querySelectorAll("[data-b-ext]").forEach((el) => el.addEventListener("change", () => {
+          const b = r.bodies[+el.dataset.bExt];
+          const v = parseFloat(el.value);
+          if (!(Number.isFinite(v) && v > 0 && v <= V8_MAX_ABS_MM)) { el.value = b.extrudeMm == null ? "" : String(b.extrudeMm); setStatus(`押し出す長さは 0 より大きく ${V8_MAX_ABS_MM.toLocaleString()} mm 以下の数値で入れてください（元の値に戻しました）。`); return; }
+          b.extrudeMm = v; markCadDirty();
+        }));
+        for (const [attr, key, lbl] of [["data-b-x", "xMm", "X"], ["data-b-y", "yMm", "Y"]]) {
+          bEl.querySelectorAll(`[${attr}]`).forEach((el) => el.addEventListener("change", () => {
+            const b = r.bodies[+el.getAttribute(attr)];
+            const v = parseFloat(el.value);
+            if (!Number.isFinite(v) || Math.abs(v) > V8_MAX_ABS_MM) { el.value = b[key] == null ? "" : String(b[key]); setStatus(`置く位置 ${lbl} は数値で入れてください（大きすぎる値も使えません。元の値に戻しました）。`); return; }
+            b[key] = v; renderRecipeUI(); markCadDirty();
+          }));
+        }
         bEl.querySelectorAll("[data-b-hi]").forEach((el) => el.addEventListener("click", () => focusAndOpenPopover(el.dataset.bHi)));
         bEl.querySelectorAll("[data-b-del]").forEach((el) => el.addEventListener("click", () => { const i = +el.dataset.bDel; lastDeleted = { list: "bodies", index: i, item: r.bodies[i], recipe: r }; r.bodies.splice(i, 1); renderRecipeUI(); markCadDirty(); }));
       }
@@ -2755,11 +2923,28 @@
         if (!b.enabled) continue;
         if (b.kind === "EXTRUDE_LOOP") {
           const lp = findV6Item(b.sourceId);
+          if (isElevated(b)) {
+            // 正面図 (XZ)・側面図 (YZ) の輪郭: 輪郭を囲む四角の左下を基準にして、指定の位置に立てて置き、指定の長さだけ押し出す
+            const len = Number(b.extrudeMm);
+            if (!lp || lp.kind !== "LOOP" || !(len > 0)) continue;
+            builtFeatures.push({
+              id: b.id, name: b.name, enabled: true, color: b.color || "#e8dcb5", isAssumed: Boolean(b.isAssumed),
+              featureType: "EXTRUDE", booleanOp: b.booleanOp || "ADD_SEPARATE", workPlane: b.workPlane,
+              unit: r.unit, scale: r.scale, origin: { x: lp.bbox.minX, y: lp.bbox.minY },
+              mirrorU: Boolean(b.mirror), mirrorSpanRaw: lp.bbox.maxX - lp.bbox.minX,
+              offset: { x: (Number(b.xMm) || 0) / mmFactor, y: (Number(b.yMm) || 0) / mmFactor, z: (Number(b.zStartMm) || 0) / mmFactor },
+              toleranceRaw: v6Struct?.eps || 0.05, sourceEntityIds: lp.entityIds,
+              loop: JSON.parse(JSON.stringify(lp.loop)),
+              params: { startPos: 0, length: len / mmFactor }
+            });
+            if (b.isAssumed) assumedCount++;
+            continue;
+          }
           const h = Number(b.heightMm);
           if (!lp || lp.kind !== "LOOP" || !(h > 0)) continue;
           builtFeatures.push({
             id: b.id, name: b.name, enabled: true, color: b.color || "#e8dcb5", isAssumed: Boolean(b.isAssumed),
-            featureType: "EXTRUDE", booleanOp: b.booleanOp || "ADD_SEPARATE", workPlane: b.workPlane || "XY",
+            featureType: "EXTRUDE", booleanOp: b.booleanOp || "ADD_SEPARATE", workPlane: "XY",
             unit: r.unit, scale: r.scale, origin: orig, offset: { x: 0, y: 0, z: 0 },
             toleranceRaw: v6Struct?.eps || 0.05, sourceEntityIds: lp.entityIds,
             loop: JSON.parse(JSON.stringify(lp.loop)),
@@ -3054,6 +3239,7 @@
         if (vis && el.dataset.owners) {
           try { if (JSON.parse(el.dataset.owners).some((l) => !visibleLayers.has(l))) vis = false; } catch (_) { vis = false; }
         }
+        if (vis && regionHiddenIds.has(el.dataset.id)) vis = false;
         if (el.dataset.rtype === "POINT" && !sp) vis = false;
         if ((el.dataset.rtype === "TEXT" || el.dataset.rtype === "MTEXT") && !st) vis = false;
         el.style.display = vis ? "" : "none";
@@ -3098,9 +3284,17 @@
     }
 
     function renderOverlays() {
-      svgOverlayRoot.innerHTML = calibPts.map((p) =>
+      let s = calibPts.map((p) =>
         `<circle cx="${p.x}" cy="${-p.y}" r="${5 / view.zoom}" fill="none" stroke="#38bdf8" vector-effect="non-scaling-stroke" stroke-width="2"/>`
       ).join("");
+      // 範囲指定の枠（1 点目とマウス位置、または決まった 2 点）
+      const a = regionPts[0], b = regionPts[1] || regionHover;
+      if (a && b) {
+        s += `<rect id="region-pick-rect" x="${Math.min(a.x, b.x)}" y="${-Math.max(a.y, b.y)}" width="${Math.abs(b.x - a.x)}" height="${Math.abs(b.y - a.y)}" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" stroke-dasharray="6 4" vector-effect="non-scaling-stroke" stroke-width="2"/>`;
+      } else if (a) {
+        s += `<circle cx="${a.x}" cy="${-a.y}" r="${5 / view.zoom}" fill="none" stroke="#38bdf8" vector-effect="non-scaling-stroke" stroke-width="2"/>`;
+      }
+      svgOverlayRoot.innerHTML = s;
     }
 
     function applyViewTransform() {
@@ -3159,6 +3353,7 @@
       if (!parsedData) return;
       if (isPanning) { view.tx = panStart.tx + (e.clientX - panStart.x); view.ty = panStart.ty + (e.clientY - panStart.y); applyViewTransform(); return; }
       lastHudPt = screenToDxf(e.clientX, e.clientY);
+      if (mode === "regionPick" && regionPts.length === 1) { regionHover = lastHudPt; renderOverlays(); }
       refreshHud();
     });
     /** 2D 画面左下の座標表示。縮尺が決まったら、マウスを動かさなくても表示を直す */
@@ -3190,6 +3385,12 @@
         mode = "inspect"; calibPts = []; svgContainer.classList.remove("mode-select");
         modeIndicator.textContent = "2D: 番号をクリックすると寸法を表示";
         renderOverlays();
+        return;
+      }
+      if (mode === "regionPick") {
+        const pt = screenToDxf(e.clientX, e.clientY);
+        if (regionPts.length === 0) { regionPts = [pt]; regionHover = pt; renderOverlays(); setStatus("1 か所目を取りました。向かい側の角をクリックしてください。"); return; }
+        if (regionPts.length === 1) finishRegionPick(regionPts[0], pt);
         return;
       }
       const hit = e.target.closest("[data-autoid]");
@@ -3340,7 +3541,9 @@
           hiddenColors: (parsedData.colors || []).map((c) => String(c.colorIndex)).filter((c) => !visibleColors.has(c)),
           hiddenLinetypes: (parsedData.linetypes || []).map((lt) => lt.linetype).filter((n) => !visibleLinetypes.has(n)),
           showText: chkShowText.checked, showPoint: chkShowPoint.checked,
-          eps: document.getElementById("inpAutoEps").value
+          eps: document.getElementById("inpAutoEps").value,
+          keepFrameLoops,
+          hiddenRegions: hiddenRegions.map((rg) => ({ minX: rg.minX, minY: rg.minY, maxX: rg.maxX, maxY: rg.maxY, why: String(rg.why || ""), auto: Boolean(rg.auto) }))
         }
       });
       workDirty = false;
@@ -3422,13 +3625,28 @@
             const textKeptOff = vf.showText === true && !chkShowText.checked;
             if (vf.showText === false) chkShowText.checked = false;
             if (vf.showPoint === false) chkShowPoint.checked = false;
+            // 範囲で外していたもの: 保存時の範囲を足す（いま外している範囲は、保存時に無くても外したままにする）
+            const savedRegs = (Array.isArray(vf.hiddenRegions) ? vf.hiddenRegions : []).filter((rg) => rg && typeof rg === "object" &&
+              [rg.minX, rg.minY, rg.maxX, rg.maxY].every((v) => typeof v === "number" && Number.isFinite(v)) && rg.maxX > rg.minX && rg.maxY > rg.minY).slice(0, 50);
+            const sameReg = (a, b) => { const t = Math.max(a.maxX - a.minX, a.maxY - a.minY) * 1e-6; return Math.abs(a.minX - b.minX) <= t && Math.abs(a.minY - b.minY) <= t && Math.abs(a.maxX - b.maxX) <= t && Math.abs(a.maxY - b.maxY) <= t; };
+            const keptRegs = hiddenRegions.filter((cur) => !savedRegs.some((sv) => sameReg(sv, cur))).length;
+            let addedRegs = 0;
+            for (const sv of savedRegs) {
+              if (hiddenRegions.some((cur) => sameReg(sv, cur))) continue;
+              hiddenRegions.push({ minX: sv.minX, minY: sv.minY, maxX: sv.maxX, maxY: sv.maxY, why: String(sv.why || "指定した範囲").slice(0, 80), auto: false });
+              addedRegs++;
+            }
+            if (addedRegs > 0) recomputeRegionHidden();
+            if (typeof vf.keepFrameLoops === "boolean") keepFrameLoops = vf.keepFrameLoops;
             const names = (a) => a.slice(0, 5).map((n) => `「${n}」`).join("") + (a.length > 5 ? ` ほか ${a.length - 5} 件` : "");
             if (newlyHidden.length > 0) filterNote += ` 保存時と同じく、レイヤー ${names(newlyHidden)} を非表示にしました。`;
             if (keptHidden.length > 0) filterNote += ` 保存時は表示していたレイヤー ${names(keptHidden)} は、いまの非表示のままにしています（表示するには「設定・記録 → 表示する線」で戻してください）。`;
             if (keptHiddenLt.length > 0) filterNote += ` 保存時は表示していた線種 ${names(keptHiddenLt)} は、いまの非表示のままにしています。`;
             if (keptHiddenCol.length > 0) filterNote += ` 保存時は表示していた色番号 ${names(keptHiddenCol)} は、いまの非表示のままにしています。`;
             if (textKeptOff) filterNote += " 文字の表示は、いまの「非表示」のままにしています。";
-            if (keptHiddenLt.length + keptHiddenCol.length + keptHidden.length > 0 || textKeptOff) filterNote += " 保存時と同じ番号（L# / N#）にするには、これらを「設定・記録 → 表示する線」や「外しているもの」の［戻す］で表示に戻してください。";
+            if (addedRegs > 0) filterNote += ` 保存時と同じく、範囲 ${addedRegs} か所を外しました。`;
+            if (keptRegs > 0) filterNote += ` 保存時には無かった「外している範囲」${keptRegs} か所は、外したままにしています。`;
+            if (keptHiddenLt.length + keptHiddenCol.length + keptHidden.length + keptRegs > 0 || textKeptOff) filterNote += " 保存時と同じ番号（L# / N#）にするには、これらを「設定・記録 → 表示する線」や「外しているもの」の［戻す］で表示に戻してください。";
             const epsN = parseFloat(vf.eps);
             if (Number.isFinite(epsN) && epsN >= 0 && epsN <= 1000) document.getElementById("inpAutoEps").value = String(epsN);
             renderFiltersPanel();

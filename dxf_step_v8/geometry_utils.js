@@ -317,6 +317,157 @@ export function getEntityBBox(ent) {
 }
 
 /**
+ * 表題欄らしい範囲を探す（図枠・表題欄が、本体の線と同じレイヤーに描かれている図面のため）。
+ *
+ * 考え方・前提・適用範囲:
+ *   1. 表題欄の見出し語（図番・尺度・承認・検図・名称・日付 など）の短い文字を集める。
+ *   2. 見出し語が 3 種類以上（うち「図番・尺度・承認・検図」の類が 1 つ以上）近くに集まっている所を表題欄の候補にする。
+ *   3. その文字の集まりを囲む、いちばん小さい「罫線の四角」（水平線・垂直線で 4 辺が閉じた長方形）を範囲にする。
+ *   4. 範囲が図面全体の 30% を超える場合・四角が見つからない場合は「見つからなかった」として何も返さない
+ *      （本体の図まで外してしまうおそれがあるため。その場合は利用者が範囲を指定して外す）。
+ *   罫線が斜め・曲線の表題欄、見出し語の無い表題欄、見出し語がばらばらの位置にある図面は対象外。
+ *   見出し語の無い行（社名だけの行など）が四角の外にある場合は、その行は範囲に入らない。
+ *
+ *   範囲の中に尺度の記載（「1:50」「NTS」など、決まった形の短い文字）が 1 通りだけあれば scaleText に入れて返す
+ *   （社名などと違い、尺度は外へ出して困る情報ではなく、AI が縮尺を確かめる手がかりになるため）。
+ *
+ * @returns {null | {bbox:{minX,minY,maxX,maxY}, keywords:string[], hitCount:number, scaleText:string}}
+ */
+const TITLE_BLOCK_KEYWORDS = [
+  ["図番", /図\s*番|図面\s*番号|DWG\.?\s*NO|DRAWING\s*NO/i, true],
+  ["尺度", /尺\s*度|縮\s*尺|SCALE/i, true],
+  ["承認", /承\s*認|APPROVED|APPD|APP'D/i, true],
+  ["検図", /検\s*図|照\s*査|CHECKED|CHKD|CHK'D/i, true],
+  ["名称", /名\s*称|図\s*名|表\s*題|TITLE/i, false],
+  ["設計", /設\s*計|製\s*図|作\s*製|担\s*当|DRAWN|DESIGNED|DSGN/i, false],
+  ["日付", /日\s*付|作成日|年月日|DATE/i, false],
+  ["客先", /客\s*先|顧\s*客|納入先|工事名|CUSTOMER|CLIENT|PROJECT/i, false],
+  ["型式", /型\s*式|形\s*式|品\s*名|品\s*番|MODEL/i, false],
+  ["社名", /株式会社|有限会社|（株）|\(株\)|㈱|CO\.?\s*,?\s*LTD|\bINC\b|\bCORP/i, false]
+];
+
+export function detectTitleBlockRegion(visibleEntities) {
+  const ents = Array.isArray(visibleEntities) ? visibleEntities : [];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const e of ents) {
+    const bb = getEntityBBox(e);
+    if (!bb) continue;
+    if (bb.minX < minX) minX = bb.minX;
+    if (bb.minY < minY) minY = bb.minY;
+    if (bb.maxX > maxX) maxX = bb.maxX;
+    if (bb.maxY > maxY) maxY = bb.maxY;
+  }
+  if (!Number.isFinite(minX)) return null;
+  const W = maxX - minX, H = maxY - minY;
+  if (!(W > 0) || !(H > 0)) return null;
+
+  // 1. 見出し語の文字（短い文字だけ。長い注記の中の語は数えない）
+  const hits = [];
+  for (const e of ents) {
+    if (e.rawType !== "TEXT" && e.rawType !== "MTEXT") continue;
+    const p = e.geometry?.position;
+    const raw = e.text?.value;
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) || typeof raw !== "string") continue;
+    const s = raw.replace(/\\P/g, " ").replace(/[{}]/g, "").trim();
+    if (!s || s.length > 24) continue;
+    for (const [name, re, strong] of TITLE_BLOCK_KEYWORDS) {
+      if (re.test(s)) { hits.push({ x: p.x, y: p.y, name, strong }); break; }
+    }
+  }
+  if (hits.length < 3) return null;
+
+  // 2. いちばん見出し語の種類が多い集まり（幅は図面の 50%、高さは 22% までの窓）
+  let best = null;
+  for (const seed of hits) {
+    const grp = hits.filter((h) => Math.abs(h.x - seed.x) <= W * 0.5 && Math.abs(h.y - seed.y) <= H * 0.22);
+    const kinds = new Set(grp.map((h) => h.name));
+    const strongN = new Set(grp.filter((h) => h.strong).map((h) => h.name)).size;
+    if (kinds.size < 3 || strongN < 1) continue;
+    if (!best || kinds.size > best.kinds.size || (kinds.size === best.kinds.size && grp.length > best.grp.length)) best = { grp, kinds };
+  }
+  if (!best) return null;
+  let box = {
+    minX: Math.min(...best.grp.map((h) => h.x)), maxX: Math.max(...best.grp.map((h) => h.x)),
+    minY: Math.min(...best.grp.map((h) => h.y)), maxY: Math.max(...best.grp.map((h) => h.y))
+  };
+
+  // 3. 罫線（水平・垂直の直線）を、位置ごとにまとめる
+  const tol = Math.max(W, H) * 1e-5;
+  const q = (v) => Math.round(v / (tol * 4));
+  const hMap = new Map(), vMap = new Map(); // 位置キー → { at, iv: [[lo, hi]] }
+  const push = (map, at, lo, hi) => {
+    if (!(hi - lo > tol)) return;
+    const k = q(at);
+    let rec = map.get(k);
+    if (!rec) { rec = { at, iv: [] }; map.set(k, rec); }
+    rec.iv.push([lo, hi]);
+  };
+  for (const e of ents) {
+    if (e.rawType !== "LINE" && e.rawType !== "LWPOLYLINE" && e.rawType !== "POLYLINE") continue;
+    for (const prim of extractPrimitivesFromEntity(e)) {
+      if (prim.type !== "LINE" || !prim.start || !prim.end) continue;
+      const a = prim.start, b = prim.end;
+      if (Math.abs(a.y - b.y) <= tol) push(hMap, (a.y + b.y) / 2, Math.min(a.x, b.x), Math.max(a.x, b.x));
+      else if (Math.abs(a.x - b.x) <= tol) push(vMap, (a.x + b.x) / 2, Math.min(a.y, b.y), Math.max(a.y, b.y));
+    }
+  }
+  const hLines = [...hMap.values()].sort((a, b) => a.at - b.at);
+  const vLines = [...vMap.values()].sort((a, b) => a.at - b.at);
+  // その位置の線が、区間 [lo, hi] の 97% 以上を覆っているか（線が交点で切れていても、つないで数える）
+  const covers = (rec, lo, hi) => {
+    const span = hi - lo;
+    if (!(span > 0)) return true;
+    const iv = rec.iv.map(([a, b]) => [Math.max(a, lo), Math.min(b, hi)]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+    let covered = 0, cur = lo;
+    for (const [a, b] of iv) { const s = Math.max(a, cur); if (b > s) { covered += b - s; cur = b; } }
+    return covered >= span * 0.97;
+  };
+  const pad = Math.max(W, H) * 2e-4;
+  for (let iter = 0; iter < 40; iter++) {
+    const top = hLines.find((r) => r.at >= box.maxY - pad && covers(r, box.minX, box.maxX));
+    let bottom = null; for (let i = hLines.length - 1; i >= 0; i--) { const r = hLines[i]; if (r.at <= box.minY + pad && covers(r, box.minX, box.maxX)) { bottom = r; break; } }
+    const right = vLines.find((r) => r.at >= box.maxX - pad && covers(r, box.minY, box.maxY));
+    let left = null; for (let i = vLines.length - 1; i >= 0; i--) { const r = vLines[i]; if (r.at <= box.minX + pad && covers(r, box.minY, box.maxY)) { left = r; break; } }
+    if (!top || !bottom || !right || !left) return null;
+    const next = { minX: left.at, maxX: right.at, minY: bottom.at, maxY: top.at };
+    const same = Math.abs(next.minX - box.minX) <= pad && Math.abs(next.maxX - box.maxX) <= pad &&
+      Math.abs(next.minY - box.minY) <= pad && Math.abs(next.maxY - box.maxY) <= pad;
+    box = next;
+    if (same) {
+      // 4. 大きすぎる範囲（図枠そのもの）は採用しない
+      if ((box.maxX - box.minX) * (box.maxY - box.minY) > W * H * 0.3) return null;
+      if (!(box.maxX - box.minX > 0) || !(box.maxY - box.minY > 0)) return null;
+      // 尺度の記載（決まった形の短い文字だけ。1 通りに決まらなければ渡さない）
+      const scaleSet = new Set();
+      for (const e of ents) {
+        if (e.rawType !== "TEXT" && e.rawType !== "MTEXT") continue;
+        if (!isEntityInsideRegion(e, box)) continue;
+        const s = String(e.text?.value ?? "").replace(/\\P/g, " ").replace(/[{}]/g, "").trim();
+        if (/^(?:S\s*[=＝:：]\s*)?1\s*[:：\/／]\s*\d{1,4}(?:\.\d{1,2})?$/.test(s)) scaleSet.add(s.replace(/\s+/g, "").replace(/[：／]/g, (c) => (c === "：" ? ":" : "/")));
+        else if (/^(?:NTS|N\.T\.S\.?|NON[-\s]?SCALE)$/i.test(s)) scaleSet.add("NTS（尺度なし）");
+      }
+      return { bbox: box, keywords: [...best.kinds], hitCount: best.grp.length, scaleText: scaleSet.size === 1 ? [...scaleSet][0] : "" };
+    }
+  }
+  return null;
+}
+
+/**
+ * 範囲（長方形）の中に、図形がすっぽり入っているか。文字・点は、基準点が入っていれば「中」とみなす。
+ */
+export function isEntityInsideRegion(ent, region, tolRatio = 0.002) {
+  if (!ent || !region) return false;
+  const t = Math.max(region.maxX - region.minX, region.maxY - region.minY) * tolRatio;
+  const g = ent.geometry;
+  if ((ent.rawType === "TEXT" || ent.rawType === "MTEXT" || ent.rawType === "POINT") && g?.position) {
+    return g.position.x >= region.minX - t && g.position.x <= region.maxX + t && g.position.y >= region.minY - t && g.position.y <= region.maxY + t;
+  }
+  const bb = getEntityBBox(ent);
+  if (!bb) return false;
+  return bb.minX >= region.minX - t && bb.maxX <= region.maxX + t && bb.minY >= region.minY - t && bb.maxY <= region.maxY + t;
+}
+
+/**
  * エンティティから線分・円弧セグメント配列を抽出（閉ループ構築用）
  */
 export function extractPrimitivesFromEntity(ent) {
@@ -1951,7 +2102,9 @@ export function extractArcComposedCircles(visibleEntities, eps = 0.05) {
 /**
  * 【V8】DXF構造抽出（本体ループ L1〜 / ノズル円群 N1〜 [円弧構成円含む] / 表領域 T1〜）
  */
-export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOuter = true) {
+export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOuter = true, opts = {}) {
+  // opts.keepFrameLoops: true のとき、図枠とみなした四角にも輪郭の番号を付ける（利用者が「本体の外形だ」と指定した場合）
+  const keepFrameLoops = Boolean(opts && opts.keepFrameLoops);
   const base = detectAutoLoopsAndCircles(visibleEntities, eps, includeBranchedOuter);
   const rawCircles = visibleEntities.filter(
     (e) => e.rawType === "CIRCLE" && e.geometry?.center && e.geometry?.radius > 0
@@ -2033,11 +2186,38 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
   const tableHeaderRe = /(No\.|名称|仕様・規格|材質|タンク仕様|躯体寸法|内空寸法|容積：|容量：)/i;
   const bodyLoops = [];
   const tables = [];
+  const frames = [];
+  // 図面全体を囲む四角（図枠らしい輪郭）:
+  //   4 辺の矩形で、表示中の図形全体の幅・高さの 85% 以上を占め、ほかの輪郭を内側に含むもののうち、
+  //   「図枠」とみなして番号を付けない（表としても読まない）のは、次をすべて満たすものだけ（本体の外形を取り違えないため）:
+  //     - 文字が 5 個以上あり、その 90% 以上が四角の内側にある（外形なら、寸法の文字はふつう外側にある）
+  //     - 内側に、互いに入れ子でない大きめの輪郭（四角の面積の 1% 以上）が 2 つ以上あり、どれも四角の辺から離れている
+  //   とみなした四角は frames に入れて画面で知らせ、利用者が「番号を付ける」に切り替えられる（opts.keepFrameLoops）。
+  const frameSet = new Set();
+  if (visW > 0 && visH > 0) {
+    const within = (o, b) => o.minX >= b.minX && o.maxX <= b.maxX && o.minY >= b.minY && o.maxY <= b.maxY;
+    for (const lp of base.loops) {
+      const b = lp.bbox;
+      const rr = (b.width * b.height) > 0 ? lp.areaRaw / (b.width * b.height) : 0;
+      if (lp.segmentCount !== 4 || rr < 0.98) continue;
+      if (b.width < visW * 0.85 || b.height < visH * 0.85) continue;
+      const inner = base.loops.filter((o) => o !== lp && within(o.bbox, b) && (o.bbox.width < b.width || o.bbox.height < b.height));
+      if (inner.length === 0) continue;
+      const txIn = visibleTexts.filter((te) => { const q = te.geometry.position; return q.x >= b.minX && q.x <= b.maxX && q.y >= b.minY && q.y <= b.maxY; }).length;
+      if (visibleTexts.length < 5 || txIn < visibleTexts.length * 0.9) continue;
+      const big = inner.filter((o) => (o.areaRaw || 0) >= lp.areaRaw * 0.01);
+      const top = big.filter((o) => !big.some((x) => x !== o && within(o.bbox, x.bbox) && (x.areaRaw || 0) > (o.areaRaw || 0)));
+      const gapX = b.width * 0.01, gapY = b.height * 0.01;
+      const apart = top.every((o) => o.bbox.minX - b.minX >= gapX && b.maxX - o.bbox.maxX >= gapX && o.bbox.minY - b.minY >= gapY && b.maxY - o.bbox.maxY >= gapY);
+      if (top.length >= 2 && apart) frameSet.add(lp);
+    }
+  }
   // 表オブジェクト（ACAD_TABLE）の罫線だけでできた輪郭は、文字数などの条件によらず表として扱う
   const acadTableIds = new Set(visibleEntities.filter((e) => e.fromAcadTable).map((e) => e.entityId));
 
   for (const lp of base.loops) {
     const b = lp.bbox;
+    if (frameSet.has(lp) && !keepFrameLoops) { frames.push({ ...lp, kind: "FRAME" }); continue; }
     const insideTextValues = [];
     let insideNozzleCount = 0;
     let insideFlangeCount = 0;
@@ -2049,6 +2229,8 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
       }
     }
     for (const nz of nozzles) {
+      // 輪郭より大きい円（詳細図を囲む円・引出しの円など）は、中心が内側にあっても「輪郭の中の円」に数えない
+      if (nz.diameterRaw > Math.max(b.width, b.height) * 1.02) continue;
       if (nz.center.x >= b.minX && nz.center.x <= b.maxX && nz.center.y >= b.minY && nz.center.y <= b.maxY) {
         insideNozzleCount++;
         if (nz.boltHoleCount >= 4) insideFlangeCount++;
@@ -2069,6 +2251,7 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
     const rulings = looksLikeTextBox && needsRulings ? countInteriorRulings(b) : { h: 0, v: 0 };
     const hasRulings = rulings.h >= 1 && rulings.v >= 1;
     const isTableFrame = isAcadTable ||
+      !frameSet.has(lp) &&
       rectRatio >= 0.92 &&
       insideFlangeCount === 0 &&
       (
@@ -2088,7 +2271,7 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
         insideTextCount: insideTextValues.length,
         insideCircleCount: insideNozzleCount,
         insideFlangeCount,
-        tableCandidate: looksLikeTextBox,
+        tableCandidate: looksLikeTextBox && !frameSet.has(lp),
         maybeFrame: false
       });
     }
@@ -2108,11 +2291,21 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
     }
   }
 
-  // L1, L2... を「フランジ包含数 → ノズル包含数 → 面積」順で採番（常に平面図本体が L1 に来る）
+  // L1, L2... の採番:
+  //   まず「大きな輪郭」（いちばん大きい輪郭の面積の 2% 以上。図枠らしい四角は基準にしない）を先に並べ、
+  //   その中は「フランジ包含数 → 円の包含数 → 面積」の順（円のある平面図の外形が L1 に来やすい）。
+  //   それより小さい輪郭（ボルト・金具・小部品など）は、円を含んでいても後ろへ回し、面積の大きい順に並べる。
+  //   （小さな金具が L1 になり、件数上限で大きな外形が AI に渡らなくなるのを防ぐ）
+  const refArea = bodyLoops.reduce((m, lp) => (lp.maybeFrame ? m : Math.max(m, lp.areaRaw || 0)), 0) ||
+    bodyLoops.reduce((m, lp) => Math.max(m, lp.areaRaw || 0), 0);
+  const isMajor = (lp) => (lp.areaRaw || 0) >= refArea * 0.02;
+  for (const lp of bodyLoops) lp.isMinor = !isMajor(lp);
   bodyLoops.sort(
     (a, b) =>
-      (b.insideFlangeCount - a.insideFlangeCount) ||
-      (b.insideCircleCount - a.insideCircleCount) ||
+      (Number(isMajor(b)) - Number(isMajor(a))) ||
+      (isMajor(a)
+        ? (b.insideFlangeCount - a.insideFlangeCount) || (b.insideCircleCount - a.insideCircleCount)
+        : 0) ||
       (b.areaRaw - a.areaRaw)
   );
   bodyLoops.forEach((lp, idx) => { lp.id = `L${idx + 1}`; });
@@ -2164,6 +2357,7 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
     loops: bodyLoops,
     nozzles,
     tables,
+    frames,
     circles: base.circles,
     arcCircleCount: arcCircles.length,
     unclosed: base.unclosed,

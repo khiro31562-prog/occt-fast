@@ -49,4 +49,43 @@ function secretTankDxf() {
   return d;
 }
 
-module.exports = { Dxf, secretTankDxf };
+/** 多面図の箱（架空・1 単位 = 1 mm）。図枠・表題欄も本体と同じレイヤー "0" に描く（レイヤーで分けられない図面）。
+ *  - 図枠 4200×2970、右下に表題欄（図番・尺度・承認・名称・社名。SECRET を含む文字は外へ出てはいけない）
+ *  - 平面図 500×600（円 1 個）／正面図: 本体 500×700・脚 2 本・屋根（切妻の輪郭 520×70）／
+ *    側面図: 本体 600×700・段付きの台（左 400 高・右 200 高）
+ *  - 円を 2 個ずつ含む小さな四角（ボルト）2 個。小さな輪郭が L1 にならないことの確認用
+ *  opts.splitFrame: 図枠の下辺・右辺を表題欄の角で切って描く（線が交点で切れている CAD の出力） */
+function multiViewBoxDxf(opts = {}) {
+  const d = new Dxf();
+  d.layer('0');
+  const L = '0';
+  const poly = (pts) => { const out = []; for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; out.push(...Dxf.line(L, a[0], a[1], b[0], b[1])); } return out; };
+  // 図枠
+  if (opts.splitFrame) {
+    d.add(Dxf.line(L, 0, 0, 3000, 0), Dxf.line(L, 3000, 0, 4200, 0), Dxf.line(L, 4200, 0, 4200, 420), Dxf.line(L, 4200, 420, 4200, 2970), Dxf.line(L, 4200, 2970, 0, 2970), Dxf.line(L, 0, 2970, 0, 0));
+  } else {
+    d.add(Dxf.rect(L, 0, 0, 4200, 2970));
+  }
+  // 表題欄（図枠の右下。上辺・左辺と中の罫線だけを描き、下辺・右辺は図枠の線と共用）
+  d.add(Dxf.line(L, 3000, 420, 4200, 420), Dxf.line(L, 3000, 0, 3000, 420), Dxf.line(L, 3000, 210, 4200, 210), Dxf.line(L, 3600, 0, 3600, 420));
+  d.add(Dxf.text(L, 3020, 330, 40, '図番'), Dxf.text(L, 3620, 330, 40, 'DWG-SECRET-001'));
+  d.add(Dxf.text(L, 3020, 120, 40, '尺度'), Dxf.text(L, 3300, 120, 40, '1:1'), Dxf.text(L, 3020, 30, 40, '名称'), Dxf.text(L, 3200, 30, 40, 'SECRET-BOX'));
+  d.add(Dxf.text(L, 3620, 120, 40, '承認'), Dxf.text(L, 3620, 30, 40, 'SECRET株式会社'));
+  // 平面図
+  d.add(Dxf.rect(L, 500, 1700, 500, 600), Dxf.circle(L, 850, 1850, 17));
+  d.add(Dxf.text(L, 650, 2400, 50, '平面図'), Dxf.text(L, 720, 2320, 40, '500'), Dxf.text(L, 380, 2000, 40, '600'));
+  // 正面図: 脚 2 本・本体・屋根
+  d.add(Dxf.rect(L, 1500, 1300, 50, 390), Dxf.rect(L, 1950, 1300, 50, 390), Dxf.rect(L, 1500, 1700, 500, 700));
+  d.add(poly([[1490, 2410], [2010, 2410], [2010, 2430], [1750, 2480], [1490, 2430]]));
+  d.add(Dxf.text(L, 1650, 2560, 50, '正面図'), Dxf.text(L, 2040, 2000, 40, '700'), Dxf.text(L, 2040, 1480, 40, '400'), Dxf.text(L, 1700, 2500, 40, '520'));
+  // 側面図: 本体・段付きの台（図の左が手前）
+  d.add(Dxf.rect(L, 2600, 1700, 600, 700));
+  d.add(poly([[2600, 1280], [3200, 1280], [3200, 1480], [2900, 1480], [2900, 1680], [2600, 1680]]));
+  d.add(Dxf.text(L, 2800, 2560, 50, '側面図'), Dxf.text(L, 3230, 2000, 40, '700'), Dxf.text(L, 2850, 1200, 40, '600'), Dxf.text(L, 3230, 1360, 40, '200'));
+  // ボルト（小さな四角に円 2 個ずつ）
+  for (const bx of [2200, 2300]) d.add(Dxf.rect(L, bx, 600, 30, 30), Dxf.circle(L, bx + 9, 615, 4), Dxf.circle(L, bx + 21, 615, 4));
+  d.add(Dxf.text(L, 600, 500, 60, 'ステンレスボックス（架空）'));
+  return d;
+}
+
+module.exports = { Dxf, secretTankDxf, multiViewBoxDxf };

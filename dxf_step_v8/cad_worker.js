@@ -39,10 +39,11 @@ function toMMFactor(unit) {
   return f;
 }
 
-function toUVmm(pt, origin, scale, mmFactor) {
+function toUVmm(pt, origin, scale, mmFactor, mirror = null) {
   const k = scale * mmFactor;
   return {
-    u: (pt.x - origin.x) * k,
+    // mirror: 図の左右を裏返して使う場合（左側面図・背面図の輪郭）。輪郭を囲む四角の幅 spanRaw の中で左右を入れ替える
+    u: mirror ? (origin.x + mirror.spanRaw - pt.x) * k : (pt.x - origin.x) * k,
     v: (pt.y - origin.y) * k
   };
 }
@@ -66,7 +67,7 @@ function computeArcMidRaw(seg) {
 /**
  * 順序付け済み2D閉ループ（LINE / ARC / CIRCLE）から replicad の Drawing を構築（単位: mm）
  */
-function buildDrawingFromLoop(loop, origin, scale, mmFactor) {
+function buildDrawingFromLoop(loop, origin, scale, mmFactor, mirror = null) {
   if (!Array.isArray(loop) || loop.length === 0) {
     throw new Error("輪郭ループが空です。");
   }
@@ -74,20 +75,20 @@ function buildDrawingFromLoop(loop, origin, scale, mmFactor) {
   // 単一CIRCLE
   if (loop.length === 1 && loop[0].type === "CIRCLE") {
     const c = loop[0];
-    const center = toUVmm(c.center, origin, scale, mmFactor);
+    const center = toUVmm(c.center, origin, scale, mmFactor, mirror);
     const radius = c.radius * scale * mmFactor;
     if (!(radius > 1e-6)) throw new Error("円の半径が0以下です。");
     return replicad.drawCircle(radius).translate([center.u, center.v]);
   }
 
   // LINE / ARC 連結ループ
-  const firstStart = toUVmm(loop[0].snappedStart || loop[0].start, origin, scale, mmFactor);
+  const firstStart = toUVmm(loop[0].snappedStart || loop[0].start, origin, scale, mmFactor, mirror);
   let pen = replicad.draw([firstStart.u, firstStart.v]);
 
   for (let i = 0; i < loop.length; i++) {
     const seg = loop[i];
     const isLast = i === loop.length - 1;
-    const endPt = toUVmm(seg.snappedEnd || seg.end, origin, scale, mmFactor);
+    const endPt = toUVmm(seg.snappedEnd || seg.end, origin, scale, mmFactor, mirror);
 
     if (seg.type === "LINE") {
       if (isLast) {
@@ -101,7 +102,7 @@ function buildDrawingFromLoop(loop, origin, scale, mmFactor) {
       }
     } else if (seg.type === "ARC") {
       const midRaw = computeArcMidRaw(seg);
-      const midPt = toUVmm(midRaw, origin, scale, mmFactor);
+      const midPt = toUVmm(midRaw, origin, scale, mmFactor, mirror);
       const targetPt = isLast ? firstStart : endPt;
       pen = pen.threePointsArcTo([targetPt.u, targetPt.v], [midPt.u, midPt.v]);
     } else {
@@ -133,7 +134,8 @@ function buildExtrudeSolid(feat, mmFactor) {
   const absLen = Math.abs(lengthMm);
   const actualStart = lengthMm >= 0 ? startPosMm : startPosMm + lengthMm;
 
-  const drawing = buildDrawingFromLoop(feat.loop, feat.origin, feat.scale, mmFactor);
+  const mirror = feat.mirrorU && Number.isFinite(feat.mirrorSpanRaw) ? { spanRaw: feat.mirrorSpanRaw } : null;
+  const drawing = buildDrawingFromLoop(feat.loop, feat.origin, feat.scale, mmFactor, mirror);
   const sketch = drawing.sketchOnPlane("XY", 0);
   let solid = sketch.extrude(absLen);
   sketch.delete();

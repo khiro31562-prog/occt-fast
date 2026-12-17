@@ -1,0 +1,141 @@
+// 単体テスト（ブラウザ不要）: タンク以外の図面（多面図の箱・盤など）への対応（V8.12）
+//   表題欄らしい範囲の検出 / 図枠の扱い / 輪郭の番号の付け方 / 指示文の文言 / 正面図・側面図の輪郭の押し出し指定
+// 使い方: node unit_general_drawing.mjs
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "dxf_step_v8");
+const G = await import(path.join(APP, "geometry_utils.js"));
+const { buildV8PromptPackage, parseV8RecipeText, looksLikeV8Prompt, V8_EXAMPLE_SCALE_BASIS, V8_EXAMPLE_BODY_REASON } = await import(path.join(APP, "copilot_bridge.js"));
+
+let ng = 0;
+const ok = (name, cond, extra = "") => { if (!cond) ng++; console.log(cond ? "PASS" : "FAIL", name, extra); };
+
+// ---- 図形を作る補助 ----
+let seq = 0;
+const line = (x1, y1, x2, y2) => ({ entityId: "e" + (++seq), rawType: "LINE", layer: "0", geometry: { start: { x: x1, y: y1 }, end: { x: x2, y: y2 } } });
+const rect = (x, y, w, h) => [line(x, y, x + w, y), line(x + w, y, x + w, y + h), line(x + w, y + h, x, y + h), line(x, y + h, x, y)];
+const circle = (x, y, r) => ({ entityId: "e" + (++seq), rawType: "CIRCLE", layer: "0", geometry: { center: { x, y }, radius: r } });
+const text = (x, y, s, h = 40) => ({ entityId: "e" + (++seq), rawType: "TEXT", layer: "0", geometry: { position: { x, y } }, text: { value: s, height: h } });
+
+// 図枠 4200×2970 と、右下の表題欄（下辺・右辺は図枠と共用）
+const frame = () => rect(0, 0, 4200, 2970);
+const titleBlock = () => [
+  line(3000, 420, 4200, 420), line(3000, 0, 3000, 420), line(3000, 210, 4200, 210), line(3600, 0, 3600, 420),
+  text(3020, 330, "図番"), text(3620, 330, "DWG-SECRET-001"), text(3020, 120, "尺度"), text(3300, 120, "1:1"),
+  text(3020, 30, "名称"), text(3200, 30, "SECRET-BOX"), text(3620, 120, "承認"), text(3620, 30, "SECRET株式会社")
+];
+const views = () => [
+  ...rect(500, 1700, 500, 600), circle(850, 1850, 17), text(650, 2400, "平面図"), text(720, 2320, "500"), text(380, 2000, "600"),
+  ...rect(1500, 1700, 500, 700), text(1650, 2560, "正面図"), text(2040, 2000, "700"),
+  ...rect(2600, 1700, 600, 700), text(2800, 2560, "側面図"), text(3230, 2000, "700")
+];
+
+// ===== 1. 表題欄らしい範囲 =====
+{
+  const ents = [...frame(), ...titleBlock(), ...views()];
+  const tb = G.detectTitleBlockRegion(ents);
+  ok("表題欄: 見出し語と罫線の四角から範囲を見つける", Boolean(tb) && tb.bbox.minX === 3000 && tb.bbox.maxX === 4200 && tb.bbox.minY === 0 && tb.bbox.maxY === 420, JSON.stringify(tb && tb.bbox));
+  ok("表題欄: 見出し語の種類を返す", Boolean(tb) && ["図番", "尺度", "承認"].every((k) => tb.keywords.includes(k)), JSON.stringify(tb && tb.keywords));
+  const inside = ents.filter((e) => G.isEntityInsideRegion(e, tb.bbox));
+  const insideTexts = inside.filter((e) => e.rawType === "TEXT").map((e) => e.text.value);
+  ok("表題欄: 範囲の中の文字 8 個がすべて入る（SECRET を含む）", insideTexts.length === 8 && insideTexts.filter((s) => /SECRET/.test(s)).length === 3, JSON.stringify(insideTexts));
+  ok("表題欄: 図枠の線（範囲からはみ出す）と、各図の線・文字は入らない", inside.filter((e) => e.rawType === "LINE").length === 4 && !insideTexts.some((s) => /平面図|正面図|側面図|500|700/.test(s)), String(inside.length));
+  // 線が交点で切れていても（古い形式の DXF に多い）、つないで四角とみなす
+  const split = [line(0, 0, 3000, 0), line(3000, 0, 3600, 0), line(3600, 0, 4200, 0), line(4200, 0, 4200, 210), line(4200, 210, 4200, 420), line(4200, 420, 4200, 2970), line(4200, 2970, 0, 2970), line(0, 2970, 0, 0),
+    line(3000, 420, 3600, 420), line(3600, 420, 4200, 420), line(3000, 0, 3000, 210), line(3000, 210, 3000, 420), line(3000, 210, 3600, 210), line(3600, 210, 4200, 210), line(3600, 0, 3600, 210), line(3600, 210, 3600, 420),
+    ...titleBlock().filter((e) => e.rawType === "TEXT"), ...views()];
+  const tb2 = G.detectTitleBlockRegion(split);
+  ok("表題欄: 罫線が交点で切れていても見つける", Boolean(tb2) && tb2.bbox.minX === 3000 && tb2.bbox.maxY === 420, JSON.stringify(tb2 && tb2.bbox));
+}
+{
+  // 見つけてはいけない場合（本体の図まで外さないため）
+  const noStrong = [...frame(), ...rect(3000, 0, 1200, 420), text(3020, 330, "名称"), text(3400, 330, "材質"), text(3020, 120, "日付"), text(3400, 120, "型式"), ...views()];
+  ok("表題欄: 「図番・尺度・承認・検図」の類が 1 つも無ければ見つけない（ノズル表などを外さない）", G.detectTitleBlockRegion(noStrong) === null);
+  const scattered = [...frame(), text(100, 2800, "図番"), text(4000, 100, "尺度"), text(100, 100, "承認"), text(2000, 1500, "名称"), ...views()];
+  ok("表題欄: 見出し語がばらばらの位置にあれば見つけない", G.detectTitleBlockRegion(scattered) === null);
+  const noBox = [text(3020, 330, "図番"), text(3020, 120, "尺度"), text(3620, 120, "承認"), ...views()];
+  ok("表題欄: 罫線の四角が無ければ見つけない", G.detectTitleBlockRegion(noBox) === null);
+  // 見出し語を囲む四角が図枠しか無い（= 図面全体）場合は採用しない
+  const onlyFrame = [...frame(), text(3020, 330, "図番"), text(3020, 120, "尺度"), text(3620, 120, "承認"), ...views()];
+  ok("表題欄: 囲む四角が図面全体（図枠）しか無ければ見つけない", G.detectTitleBlockRegion(onlyFrame) === null);
+  const longNote = [...frame(), ...rect(3000, 0, 1200, 420), text(3020, 330, "この図面の尺度は現場で確認すること。承認図と図番を照合すること。検図済み。名称は別紙。"), ...views()];
+  ok("表題欄: 長い注記の中の語は見出し語に数えない", G.detectTitleBlockRegion(longNote) === null);
+  ok("表題欄: 図形が無い・引数が配列でない場合も落ちない", G.detectTitleBlockRegion([]) === null && G.detectTitleBlockRegion(null) === null);
+}
+
+// ===== 2. 図枠と番号の付け方 =====
+{
+  const bolts = [...rect(2200, 600, 30, 30), circle(2209, 615, 4), circle(2221, 615, 4), ...rect(2300, 600, 30, 30), circle(2309, 615, 4), circle(2321, 615, 4)];
+  const ents = [...frame(), ...views(), ...bolts, text(600, 500, "箱"), text(900, 500, "注記")];
+  const st = G.detectV6Structure(ents, 0.05, true);
+  ok("図枠: 図面全体を囲み、各図から離れた四角は、輪郭の番号を付けない（frames に入る）", (st.frames || []).length === 1 && !st.loops.some((l) => l.widthRaw > 4000) && st.tables.length === 0, JSON.stringify([st.frames?.length, st.loops.map((l) => [l.id, l.widthRaw, l.heightRaw]), st.tables.length]));
+  ok("番号: 円のある平面図の外形が L1（小さな四角は、円を 2 個含んでいても後ろ）", st.loops[0].widthRaw === 500 && st.loops[0].heightRaw === 600 && st.loops.slice(-2).every((l) => l.widthRaw === 30 && l.isMinor), JSON.stringify(st.loops.map((l) => [l.id, l.widthRaw, l.heightRaw, l.insideCircleCount])));
+  const st2 = G.detectV6Structure(ents, 0.05, true, { keepFrameLoops: true });
+  ok("図枠: 利用者が「番号を付ける」にすると、輪郭に戻る（表にはしない）", (st2.frames || []).length === 0 && st2.loops.some((l) => l.widthRaw > 4000) && st2.tables.length === 0, JSON.stringify(st2.loops.map((l) => [l.id, l.widthRaw])));
+  // 本体の外形を図枠と取り違えない: 寸法の文字が外側にある四角は、全体を囲んでいても輪郭のまま
+  const tank = [...rect(0, 0, 3000, 1500), ...rect(300, 300, 800, 600), ...rect(1700, 300, 800, 600), text(1400, 1600, "3000"), text(-200, 700, "1500"), text(100, 1700, "平面図"), text(3100, 100, "注1"), text(3100, 300, "注2"), text(400, 400, "A室")];
+  const st3 = G.detectV6Structure(tank, 0.05, true);
+  ok("図枠: 文字（寸法）が外側にある四角は、図枠とみなさない", (st3.frames || []).length === 0 && st3.loops.some((l) => l.widthRaw === 3000), JSON.stringify(st3.loops.map((l) => [l.id, l.widthRaw])));
+  // 輪郭より大きい円（詳細図を囲む円）は「輪郭の中の円」に数えない
+  const det = [...rect(0, 0, 1000, 800), ...rect(2000, 0, 100, 100), circle(2050, 50, 300), circle(2025, 30, 10), text(0, 900, "a"), text(1200, 900, "b")];
+  const st4 = G.detectV6Structure(det, 0.05, true);
+  const small = st4.loops.find((l) => l.widthRaw === 100);
+  ok("円: 輪郭より大きい円は、その輪郭の中の円に数えない", Boolean(small) && small.insideCircleCount === 1, JSON.stringify(st4.loops.map((l) => [l.id, l.widthRaw, l.insideCircleCount])));
+}
+
+// ===== 3. 指示文 =====
+{
+  const loops = [{ id: "L1", widthRaw: 500, heightRaw: 600, bbox: { minX: 500, minY: 1700, maxX: 1000, maxY: 2300 }, center: { x: 750, y: 2000 }, segmentCount: 4, insideCircleCount: 1, insideFlangeCount: 0 },
+    { id: "L2", widthRaw: 600, heightRaw: 700, bbox: { minX: 2600, minY: 1700, maxX: 3200, maxY: 2400 }, center: { x: 2900, y: 2050 }, segmentCount: 4 }];
+  const nozzles = [{ id: "N1", center: { x: 850, y: 1850 }, diameterRaw: 34, boltHoleCount: 0, nearbyLabels: [] }];
+  const pkg = buildV8PromptPackage({ v6Struct: { loops, nozzles, tables: [] }, visibleTexts: [], flangeMaster: [], extractionId: "X1-abc" });
+  const head = pkg.promptText.slice(0, pkg.promptText.indexOf("【DXF抽出サマリJSON】"));
+  ok("指示文: タンク専用の語（タンク・溢れ防止槽・躯体・脚部）が入っていない", !/タンク全体|プラント・タンク|溢れ防止槽|躯体|脚部/.test(head), (head.match(/タンク全体|プラント・タンク|溢れ防止槽|躯体|脚部/) || [""])[0]);
+  ok("指示文: 図面の種類を決めつけず、複数の図（平面図・正面図・側面図）の見分けを求めている", /箱・盤/.test(head) && /平面図（上から見た図）・正面図・側面図/.test(head) && /L1 が本体とは限りません/.test(head));
+  ok("指示文: 正面図・側面図の輪郭の押し出し（XZ / YZ / extrudeMm / mirror）と、平面図が無いときの BOX を説明している", /workPlane \\"XZ\\"|workPlane "XZ"/.test(head) && /workPlane \\"YZ\\"|workPlane "YZ"/.test(head) && /extrudeMm/.test(head) && /mirror/.test(head) && /平面図が無い図面は、寸法値から BOX/.test(head));
+  ok("指示文: 安全の決まり（フランジ寸法を暗記で書かない・仮定は isAssumed・照合番号）は残っている", /絶対に暗記で書かないこと/.test(head) && /"isAssumed": true|\\"isAssumed\\": true/.test(head) && /X1-abc/.test(head) && /flanges を空の配列/.test(head));
+  ok("指示文: 見本であることを明記し、見本の文は定数と同じ", head.includes("書式の見本") && head.includes(V8_EXAMPLE_SCALE_BASIS) && head.includes(V8_EXAMPLE_BODY_REASON));
+  const payload = JSON.parse(pkg.promptText.slice(pkg.promptText.indexOf("{", pkg.promptText.indexOf("【DXF抽出サマリJSON】")), pkg.promptText.lastIndexOf("```")));
+  ok("指示文のデータ: L1 基準の相対座標は渡さず、値の無い項目は省く", !("relXFromL1" in payload.nozzleGroups[0]) && !("boltHoles" in payload.nozzleGroups[0]) && payload.bodyLoops[0].innerCircles === 1 && !("innerCircles" in payload.bodyLoops[1]), JSON.stringify([payload.nozzleGroups[0], payload.bodyLoops[1]]));
+  ok("指示文かどうかの判定は、新しい指示文でも働く（目印の行を消しても）", looksLikeV8Prompt(pkg.promptText) && looksLikeV8Prompt(pkg.promptText.split("\n").slice(1).join("\n")));
+  ok("指示文をそのまま貼ったら読み込まない", parseV8RecipeText(pkg.promptText).ok === false);
+  // 見本だけを切り出して貼った場合（新旧どちらの見本でも）は読み込まない
+  const ex = head.slice(head.indexOf("```json"));
+  const r1 = parseV8RecipeText(ex);
+  ok("見本（新しい文面）だけを貼ったら読み込まない", r1.ok === false && /見本/.test(r1.error), r1.error || "");
+  const oldEx = "```json\n" + JSON.stringify({ schema: "v8_recipe", unit: "mm", scale: 15, scaleBasis: "仕様表・外周寸法 3,360 ÷ L1.wRaw(224.0) = 15.0 (奥行 1,400 ÷ 93.33 = 15.0 一致)", originLoopId: "L1", bodies: [{ name: "タンク躯体本体", kind: "EXTRUDE_LOOP", sourceId: "L1", zStartMm: 100, heightMm: 925, isAssumed: false, reason: "平面図外周L1を仕様表の躯体高さ925mmで押し出し（脚部100mmの上）" }], flanges: [] }) + "\n```";
+  const r2 = parseV8RecipeText(oldEx);
+  ok("見本（V8.11 までの文面）だけを貼っても読み込まない", r2.ok === false && /見本/.test(r2.error), r2.error || "");
+}
+
+// ===== 4. 正面図・側面図の輪郭の押し出し指定 =====
+{
+  const J = (bodies) => "```json\n" + JSON.stringify({ schema: "v8_recipe", unit: "mm", scale: 1, scaleBasis: "寸法 500 ÷ L1.wRaw 500", originLoopId: "L1", bodies, flanges: [] }) + "\n```";
+  const P = (b) => parseV8RecipeText(J([b])).recipe.bodies[0];
+  const a = P({ name: "屋根", kind: "EXTRUDE_LOOP", sourceId: "L5", workPlane: "XZ", xMm: -10, yMm: -20, zStartMm: 1100, extrudeMm: 640, mirror: false, isAssumed: false });
+  ok("XZ: 正面図の輪郭の押し出しを受け付ける（作れない扱いにしない・確定のまま）", a.unsupported === "" && a.workPlane === "XZ" && a.extrudeMm === 640 && a.xMm === -10 && a.yMm === -20 && a.zStartMm === 1100 && a.mirror === false && a.isAssumed === false, JSON.stringify(a));
+  const b = P({ name: "台", kind: "EXTRUDE_LOOP", sourceId: "L4", workPlane: "yz", xMm: 0, yMm: 0, zStartMm: 0, widthMm: 500, mirror: "true", isAssumed: false });
+  ok("YZ: 小文字の指定・幅 (widthMm) での長さ・文字の true を読む", b.unsupported === "" && b.workPlane === "YZ" && b.extrudeMm === 500 && b.mirror === true && b.isAssumed === false, JSON.stringify(b));
+  const c = P({ name: "屋根", kind: "EXTRUDE_LOOP", sourceId: "L5", workPlane: "XZ", xMm: 0, yMm: 0, zStartMm: 0, heightMm: 640, isAssumed: false });
+  ok("XZ: 高さ (heightMm) しか無い場合、押し出す長さとして読まない（空欄のまま＝画面で止まる）", c.extrudeMm === null && c.unsupported === "", JSON.stringify([c.extrudeMm, c.heightMm]));
+  const d = P({ name: "屋根", kind: "EXTRUDE_LOOP", sourceId: "L5", workPlane: "XZ", zStartMm: 0, extrudeMm: 100, isAssumed: false });
+  ok("XZ: 置く位置 (xMm / yMm) が無ければ 0 を補い、仮定にする", d.xMm === 0 && d.yMm === 0 && d.isAssumed === true && /X\/Y位置=0/.test(d.reason), JSON.stringify([d.xMm, d.yMm, d.isAssumed, d.reason]));
+  const e = P({ name: "屋根", kind: "EXTRUDE_LOOP", sourceId: "L5", workPlane: "XZ", xMm: 0, yMm: 0, zStartMm: 0, extrudeMm: -5, isAssumed: false });
+  ok("XZ: 0 以下の長さは使わない（空欄にして仮定にする）", e.extrudeMm === null && e.isAssumed === true, JSON.stringify([e.extrudeMm, e.isAssumed]));
+  const f = P({ name: "箱", kind: "BOX", workPlane: "XZ", xMm: 0, yMm: 0, widthMm: 1, depthMm: 1, heightMm: 1, isAssumed: false });
+  ok("XZ: 直方体・円筒への指定は「作れない」で止める", /輪郭の押し出し（EXTRUDE_LOOP）だけ/.test(f.unsupported), f.unsupported);
+  const g = P({ name: "本体", kind: "EXTRUDE_LOOP", sourceId: "L1", zStartMm: 0, heightMm: 10, mirror: true, isAssumed: false });
+  ok("mirror: 平面図の輪郭（XY）への指定は「作れない」で止める", /裏返し/.test(g.unsupported), g.unsupported);
+  const h = P({ name: "台", kind: "EXTRUDE_LOOP", sourceId: "L4", workPlane: "YZ", xMm: 0, yMm: 0, zStartMm: 0, extrudeMm: 500, mirror: "たぶん", isAssumed: false });
+  ok("mirror: 読めない値は「作れない」で止める（黙って false にしない）", /mirror/.test(h.unsupported), h.unsupported);
+  const i0 = P({ name: "本体", kind: "EXTRUDE_LOOP", sourceId: "L1", zStartMm: 0, heightMm: 10, isAssumed: false });
+  ok("XY: これまでどおり（作業平面の省略は XY、mirror は false、押し出す長さは空）", i0.workPlane === "XY" && i0.mirror === false && i0.extrudeMm === null && i0.unsupported === "" && i0.isAssumed === false);
+  // 作業の保存 → 読み直しで内容が変わらない
+  const rec = parseV8RecipeText(J([{ name: "屋根", kind: "EXTRUDE_LOOP", sourceId: "L5", workPlane: "XZ", xMm: -10, yMm: -20, zStartMm: 1100, extrudeMm: 640, isAssumed: false }, { name: "台", kind: "EXTRUDE_LOOP", sourceId: "L4", workPlane: "YZ", zStartMm: 0, extrudeMm: 500, mirror: true }])).recipe;
+  const again = parseV8RecipeText(JSON.stringify(rec), { fromSavedWork: true }).recipe;
+  const again2 = parseV8RecipeText(JSON.stringify(again), { fromSavedWork: true }).recipe;
+  ok("XZ / YZ: 作業ファイルの読み直しで、平面・長さ・裏返し・仮定の状態が変わらない", JSON.stringify(again2) === JSON.stringify(again) && again.bodies[0].workPlane === "XZ" && again.bodies[0].extrudeMm === 640 && again.bodies[1].mirror === true && again.bodies[0].isAssumed === false && again.bodies[1].isAssumed === true, JSON.stringify(again.bodies.map((x) => [x.workPlane, x.extrudeMm, x.mirror, x.isAssumed])));
+}
+
+console.log(ng === 0 ? "ALL PASS" : `NG ${ng} 件`);
+process.exit(ng === 0 ? 0 : 1);

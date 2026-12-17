@@ -61,7 +61,7 @@ ok("#24 線分 20,000 本を 5 秒以内に処理", ms < 5000 && r.unclosed.leng
   const nozzles = Array.from({ length: 60 }, (_, i) => ({ id: "N" + (i + 1), center: { x: i, y: i }, diameterRaw: 5, boltHoleCount: 0 }));
   const texts = Array.from({ length: 300 }, (_, i) => ({ text: { value: i === 290 ? "3,360" : "注記" + String.fromCharCode(65 + (i % 26)) }, geometry: { position: { x: 1000 + i, y: 1000 } } }));
   const pkg = buildV8PromptPackage({ v6Struct: { loops, nozzles, tables: [] }, visibleTexts: texts, flangeMaster: [] });
-  eq("#20 上限超過の種類を通知", pkg.truncatedKinds, ["ノズル・円群 45/60件", "図面文字 180/300件"]);
+  eq("#20 上限超過の種類を通知", pkg.truncatedKinds, ["円 45/60件", "図面文字 180/300件"]);
   ok("#20 数字を含む文字（3,360）を優先して残す", pkg.promptText.includes('"3,360"'));
   ok("#20 AI 用データに truncated を入れる", /"truncated":"件数上限/.test(pkg.promptText));
 }
@@ -85,9 +85,9 @@ ok("#24 線分 20,000 本を 5 秒以内に処理", ms < 5000 && r.unclosed.leng
   const base = { schema: "v8_recipe", unit: "mm", scale: 1, scaleBasis: "x", bodies: [], flanges: [] };
   const box = { name: "A", kind: "BOX", widthMm: 1, depthMm: 1, heightMm: 1, xMm: 0, yMm: 0, isAssumed: false };
   // 作れない指定は、保存して読み直しても作れないまま
-  const u1 = parseV8RecipeText(J({ ...base, bodies: [{ name: "立面", kind: "EXTRUDE_LOOP", sourceId: "L1", workPlane: "XZ", heightMm: 10, isAssumed: false }, { ...box, booleanOp: "XOR" }, { name: "球", kind: "SPHERE", heightMm: 1 }] })).recipe;
+  const u1 = parseV8RecipeText(J({ ...base, bodies: [{ name: "立面", kind: "EXTRUDE_LOOP", sourceId: "L1", workPlane: "ZZ", heightMm: 10, isAssumed: false }, { ...box, workPlane: "XZ" }, { ...box, booleanOp: "XOR" }, { name: "球", kind: "SPHERE", heightMm: 1 }] })).recipe;
   const u2 = parseV8RecipeText(JSON.stringify(u1), { fromSavedWork: true }).recipe;
-  ok("作れない指定（XZ・知らない組み合わせ方・知らない種類）は、読み直しても「作れない」のまま", u1.bodies.every((b) => b.unsupported) && u2.bodies.every((b) => b.unsupported), JSON.stringify(u2.bodies.map((b) => b.unsupported)));
+  ok("作れない指定（知らない作業平面・直方体の XZ・知らない組み合わせ方・知らない種類）は、読み直しても「作れない」のまま", u1.bodies.every((b) => b.unsupported) && u2.bodies.every((b) => b.unsupported), JSON.stringify(u2.bodies.map((b) => b.unsupported)));
   const u3 = parseV8RecipeText(JSON.stringify(u2), { fromSavedWork: true }).recipe;
   ok("作業ファイルの読み直しは、何度やっても内容が変わらない", JSON.stringify(u3) === JSON.stringify(u2));
   // 利用者が確定にした「くり抜き」は、読み直しで仮定に戻さない。確定にしていなければ仮定のまま

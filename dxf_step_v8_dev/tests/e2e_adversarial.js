@@ -85,8 +85,21 @@ fs.writeFileSync(SECRET_DXF, secretTankDxf().toString());
     const T = await open(); const { page, S } = T;
     await T.loadDxf(SECRET_DXF);
     const note0 = await T.txt('dxf-struct-note');
-    ok('D6 図枠らしいレイヤーが無い図面では「自動除外: なし」と表示する', /自動除外: なし/.test(note0) && !/除外済/.test(note0), note0.slice(0, 120));
+    // V8.12: レイヤー名に手がかりが無くても、見出し語（DWG NO・DATE …）と罫線の四角から表題欄の範囲を見つけて外す
+    ok('D6 レイヤー名に手がかりが無くても、表題欄らしい範囲を見つけて外し、そのことを表示する', /表題欄らしい範囲/.test(note0) && /外しているもの/.test(note0) && !/除外済/.test(note0), note0.slice(0, 160));
     let p = await T.copyPrompt();
+    ok('D6 表題欄の中の文字（客先名・図番など）は指示文に入らない。範囲の外の文字は入る（外したのは範囲の中だけ）', !/SECRET-CORP|PRJ-SECRET-77|X-SECRET-001|TANAKA-SECRET/.test(p.prompt) && /ACME-SECRET/.test(p.prompt), JSON.stringify(p.prompt.match(/[A-Z-]*SECRET[A-Z0-9-]*/g)));
+    // ［戻す］は、AI に渡ることを確かめてから（やめる → 外れたまま / 戻す → 指示文に入る）
+    await page.evaluate(() => { window.__dlgAnswer = false; });
+    await page.click('[data-restore-region="0"]'); await page.waitForTimeout(500);
+    ok('D6 表題欄の範囲の［戻す］で「やめる」を選ぶと、外れたまま', /表題欄らしい範囲/.test(await T.txt('dxf-struct-note')) && !/SECRET-CORP/.test((await T.copyPrompt()).prompt));
+    await page.evaluate(() => { window.__dlgAnswer = true; });
+    const uReg = S.ui.length;
+    await page.click('[data-restore-region="0"]'); await page.waitForTimeout(1200);
+    ok('D6 ［戻す］の前に「AI に渡る」ことを確かめる', S.ui.slice(uReg).some((d) => /AI に渡す指示文と図に入ります/.test(d)), S.ui.slice(uReg).join(' ').slice(0, 120));
+    const noteR = await T.txt('dxf-struct-note');
+    ok('D6 戻したあとは「自動除外: なし」と表示する', /自動除外: なし/.test(noteR) && !/表題欄らしい範囲（/.test(noteR), noteR.slice(0, 160));
+    p = await T.copyPrompt();
     xidOfSecretAll = p.xid;
     ok('（前提）全レイヤー表示のときは、表題欄の文字が指示文に入っている', /SECRET-CORP/.test(p.prompt) && /ACME-SECRET/.test(p.prompt));
     ok('D6 指示文も「図枠・表題欄は除外済」と言わない', !/除外済/.test(p.prompt));
@@ -94,7 +107,7 @@ fs.writeFileSync(SECRET_DXF, secretTankDxf().toString());
     await T.setLayer('KYAKU', false);
     p = await T.copyPrompt();
     ok('D1 レイヤーを外した直後のコピーでも、そのレイヤーの文字が指示文に無い', !/SECRET/.test(p.prompt), JSON.stringify(p.prompt.match(/[A-Z-]*SECRET[A-Z0-9-]*/g)));
-    ok('D1 表・近くのラベル・輪郭にも残らない', p.payload.tables.length === 0 && p.payload.nozzleGroups.every((n) => n.nearbyLabels.length === 0) && p.payload.bodyLoops.length === 1, JSON.stringify([p.payload.tables.length, p.payload.bodyLoops.map((l) => l.wRaw)]));
+    ok('D1 表・近くのラベル・輪郭にも残らない', p.payload.tables.length === 0 && p.payload.nozzleGroups.every((n) => (n.nearbyLabels || []).length === 0) && p.payload.bodyLoops.length === 1, JSON.stringify([p.payload.tables.length, p.payload.bodyLoops.map((l) => l.wRaw)]));
     ok('D5 表示を変えると照合番号が変わる', p.xid && p.xid !== xidOfSecretAll, `${xidOfSecretAll} → ${p.xid}`);
     // --- D2: 図
     await page.evaluate(() => { window.__ft = []; });
@@ -160,9 +173,9 @@ fs.writeFileSync(SECRET_DXF, secretTankDxf().toString());
     await T.paste(recipeOf({ bodies: [BODY], flanges: [] }));
     ok('B2 照合番号が無い回答は読み込むが、注意書きに出す', (await T.bodies()).length === 1 && /照合番号/.test(await T.txt('recipe-unknowns-box')), (await T.txt('recipe-unknowns-box')).slice(0, 100));
 
-    await T.paste(recipeOf({ extractionId: xid, bodies: [BODY, { name: '球', kind: 'SPHERE', diameterMm: 500, isAssumed: false }, Object.assign({}, BODY, { name: '側面', workPlane: 'XZ' }), Object.assign({}, BODY, { name: '排他', booleanOp: 'XOR' })], flanges: [] }));
+    await T.paste(recipeOf({ extractionId: xid, bodies: [BODY, { name: '球', kind: 'SPHERE', diameterMm: 500, isAssumed: false }, Object.assign({}, BODY, { name: '側面', workPlane: 'ZZ' }), Object.assign({}, BODY, { name: '排他', booleanOp: 'XOR' })], flanges: [] }));
     let b = await T.bodies();
-    ok('B3 知らない種類・XZ 面・知らない結合方法は「このツールでは作れません」で止める', b.length === 4 && b.slice(1).every((r) => /このツールでは作れません/.test(r)) && !/作れません/.test(b[0]), b.map((r) => r.slice(0, 60)).join(' | '));
+    ok('B3 知らない種類・知らない作業平面・知らない結合方法は「このツールでは作れません」で止める', b.length === 4 && b.slice(1).every((r) => /このツールでは作れません/.test(r)) && !/作れません/.test(b[0]), b.map((r) => r.slice(0, 60)).join(' | '));
     await page.click('#btnBuild3D'); await page.waitForTimeout(800);
     ok('B3 そのままでは 3D を作らない', /3D にできない部品が 3 件/.test(await T.status()) && await T.assumedDisabled(), await T.status());
 
@@ -487,10 +500,10 @@ fs.writeFileSync(SECRET_DXF, secretTankDxf().toString());
     // --- I1 「作れない」部品は、保存して開き直しても「作れない」まま
     await T.loadDxf(SECRET_DXF);
     await T.paste(recipeOf({ scale: 1, bodies: [BODY,
-      { name: '立面', kind: 'EXTRUDE_LOOP', sourceId: 'L1', workPlane: 'XZ', zStartMm: 0, heightMm: 10, isAssumed: false },
+      { name: '立面', kind: 'EXTRUDE_LOOP', sourceId: 'L1', workPlane: 'ZZ', zStartMm: 0, heightMm: 10, isAssumed: false },
       { name: '穴', kind: 'CYLINDER', nozzleId: 'N1', booleanOp: 'CUT', diameterMm: 100, zStartMm: 0, heightMm: 50, isAssumed: false }], flanges: [] }));
     let rows = await T.bodies();
-    ok('（前提）XZ の部品は「作れません」、くり抜きの部品は「仮定」で入る', /作れません/.test(rows[1]) && /くり抜き/.test(rows[2]), rows.join(' # ').slice(0, 200));
+    ok('（前提）知らない作業平面の部品は「作れません」、くり抜きの部品は「仮定」で入る', /作れません/.test(rows[1]) && /くり抜き/.test(rows[2]), rows.join(' # ').slice(0, 200));
     await page.click('[data-b-ass="2"]');
     const rowsSaved = (await T.bodies()).join('|');
     let [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btnSaveWork')]);
@@ -520,7 +533,7 @@ fs.writeFileSync(SECRET_DXF, secretTankDxf().toString());
     const tam = JSON.parse(JSON.stringify(saved1)); tam.v8Recipe.bodies[1].unsupported = '';
     const pj3 = path.join(OUT, 'work_round2c.json'); fs.writeFileSync(pj3, JSON.stringify(tam));
     await page.setInputFiles('#projectFileInput', pj3); await page.waitForTimeout(1500);
-    ok('I1 保存ファイルから「作れない理由」が消えていても、指定（XZ）が残っていれば止める', /作れません/.test((await T.bodies())[1] || ''), ((await T.bodies())[1] || '').slice(0, 100));
+    ok('I1 保存ファイルから「作れない理由」が消えていても、指定（知らない作業平面）が残っていれば止める', /作れません/.test((await T.bodies())[1] || ''), ((await T.bodies())[1] || '').slice(0, 100));
     ok('I 作業を開くときの確認は、画面内の窓で出る（ブラウザの OK / キャンセルは出ない）', S.native.length === 0 && S.ui.some((d) => /^confirm: いまの内容を置き換えます/.test(d)), S.native.join(' | ').slice(0, 100));
     await T.ctx.close();
 

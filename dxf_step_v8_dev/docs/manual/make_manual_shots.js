@@ -1,4 +1,4 @@
-// 取扱説明書の画面写真を撮り直す（V8.11 の画面用）。画面を変えたら、これを実行してから build_manual.py を実行する。
+// 取扱説明書の画面写真を撮り直す（V8.12 の画面用）。画面を変えたら、これを実行してから build_manual.py を実行する。
 //   使い方: node make_manual_shots.js <port> [出力先=./shots]
 //   先に、別の端末で  python3 ../../../dxf_step_v8/server.py <port>  を起動しておく。
 // 画面は Windows で start_v8.bat から起動したときと同じ見え方（自動受信 ON）にするため、
@@ -25,7 +25,11 @@ const VERSION = (fs.readFileSync(path.join(APP, 'dxf_worker.js'), 'utf8').match(
   await ctx.route((url) => !url.href.startsWith('http://127.0.0.1'), (r) => r.abort());
   await ctx.route('**/api/health', (r) => (fake.healthFail ? r.abort()
     : r.fulfill({ json: { ok: true, server: 'dxf_step_v8', version: VERSION, python: '3.13', clipboardAvailable: true } })));
-  await ctx.route('**/api/clipboard', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: fake.clip }) : r.fulfill({ json: { ok: true } })));
+  await ctx.route('**/api/clipboard', (r) => {
+    if (r.request().method() === 'GET') return r.fulfill({ json: fake.clip });
+    try { fake.lastPrompt = JSON.parse(r.request().postData()).text; } catch (e) { /* 写真には使わない */ }
+    return r.fulfill({ json: { ok: true } });
+  });
   const page = await ctx.newPage();
   page.on('dialog', async (d) => { console.log('BROWSER DIALOG', d.message().replace(/\s+/g, ' ').slice(0, 120)); await d.accept(); });
   page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
@@ -268,6 +272,40 @@ const VERSION = (fs.readFileSync(path.join(APP, 'dxf_worker.js'), 'utf8').match(
   await page.waitForFunction(() => /読み取りエラー/.test(document.getElementById('dxf-struct-note').textContent), null, { timeout: 30000 })
     .then(async () => { await page.waitForTimeout(600); await shot('12d_read_error', '#card-step1', 14); })
     .catch(() => console.log('WARN: 読み取りエラーの表示が出ない（12d_read_error は撮れていない）'));
+
+  // ---- 22〜24. タンク以外の図面（架空の多面図の箱。tests/_dxf_writer.js の multiViewBoxDxf）
+  const { multiViewBoxDxf } = require('../../tests/_dxf_writer.js');
+  const boxPath = path.join(OUT, '_multiview_box.dxf');
+  fs.writeFileSync(boxPath, multiViewBoxDxf().toString());
+  await start();
+  await loadDxf(boxPath);
+  await shot('22_region_hidden', '#card-step1', 14);
+  await page.click('#btnCopyV8Prompt');
+  await page.waitForFunction(() => /コピー完了|ファイル保存/.test(document.getElementById('prompt-copy-status').textContent), null, { timeout: 15000 });
+  {
+    const pr = fake.lastPrompt || '';
+    const payload = JSON.parse(pr.slice(pr.lastIndexOf('【DXF抽出サマリJSON】')).match(/```json\n([\s\S]*?)\n```/)[1]);
+    const idOf = (w, h) => payload.bodyLoops.find((l) => l.wRaw === w && l.hRaw === h).id;
+    const recipe = {
+      schema: 'v8_recipe', extractionId: payload.meta.extractionId, unit: 'mm', scale: 1,
+      scaleBasis: '平面図の幅の寸法 500 ÷ L1 の図面上の幅 500 = 1.0（奥行 600 ÷ 600 = 1.0 で一致）', originLoopId: 'L1',
+      bodies: [
+        { name: '本体', kind: 'EXTRUDE_LOOP', sourceId: 'L1', zStartMm: 400, heightMm: 700, isAssumed: false, reason: '平面図の外形 L1 を、正面図の本体高さ 700 で押し出し' },
+        { name: '屋根', kind: 'EXTRUDE_LOOP', sourceId: idOf(520, 70), workPlane: 'XZ', xMm: -10, yMm: -20, zStartMm: 1100, extrudeMm: 640, mirror: false, isAssumed: false, reason: '正面図の屋根の輪郭を、奥へ 640（本体の奥行 600 + 前後の出 20）' },
+        { name: '台', kind: 'EXTRUDE_LOOP', sourceId: idOf(600, 400), workPlane: 'YZ', xMm: 0, yMm: 0, zStartMm: 0, extrudeMm: 500, mirror: false, isAssumed: true, reason: '側面図の台の輪郭を、右へ 500。台の幅は図面に寸法が無いため本体の幅と同じと仮定' }
+      ],
+      flanges: []
+    };
+    await paste('```json\n' + JSON.stringify(recipe, null, 2) + '\n```');
+    await waitBuilt();
+    await shot('23_multiview_3d');
+    await openCard('card-step3');
+    await page.locator('#recipe-bodies-list .item-row').nth(1).scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    const row = await page.locator('#recipe-bodies-list .item-row').nth(1).boundingBox();
+    await page.screenshot({ path: path.join(OUT, '24_elevated_row.png'), clip: { x: Math.max(0, row.x - 8), y: Math.max(0, row.y - 8), width: row.width + 16, height: row.height + 16 } });
+    console.log('shot 24_elevated_row');
+  }
 
   // ---- 21. index.html を直接開いたときの案内（黒い窓を通さない file:// で開く）
   const ctx2 = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 2 });
