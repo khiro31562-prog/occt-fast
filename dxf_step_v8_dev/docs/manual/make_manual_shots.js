@@ -1,4 +1,4 @@
-// 取扱説明書の画面写真を撮り直す（V8.14 の画面用）。画面を変えたら、これを実行してから build_manual.py を実行する。
+// 取扱説明書の画面写真を撮り直す（V8.15 の画面用）。画面を変えたら、これを実行してから build_manual.py を実行する。
 //   使い方: node make_manual_shots.js <port> [出力先=./shots]
 //   先に、別の端末で  python3 ../../../dxf_step_v8/server.py <port>  を起動しておく。
 // 画面は Windows で start_v8.bat から起動したときと同じ見え方（自動受信 ON）にするため、

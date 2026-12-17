@@ -2574,6 +2574,7 @@
           <div class="preview-box" id="previewTexts">${escapeHtml(textList.join(" ／ ") || "（なし）")}</div>
           <strong style="display:block; margin-top:8px;">② 指示文の全文（${pkg.charCount.toLocaleString()} 文字。数値だけの座標と、上の文字が入っています）</strong>
           <div class="preview-box" id="previewPrompt">${escapeHtml(pkg.promptText)}</div>
+          <div class="note" style="margin-top:8px;"><strong>「Ⓐ 図面データを保存 (.txt)」を使うとき</strong>: そのファイルには、上の ① の文字の全部と、表示中の線・円弧・円の全部の座標、線種の名前が入ります（外しているレイヤー・範囲・表題欄、レイヤー名、図面のファイル名は入りません）。</div>
           <strong style="display:block; margin-top:8px;">③ 番号付きの図（「${escapeHtml(document.getElementById("selPngScope").selectedOptions[0].textContent)}」）</strong>
           ${imgHtml}`
       });

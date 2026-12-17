@@ -54,7 +54,7 @@ dxf_step_v8_dev/
 V8.9 では、これとは別に、公開パッケージに含まれる実際の CAD・機器由来の DXF 38 個でも確認した
 （ezdxf 1.4.5 のソース配布物 `integration_tests/data/`、dxfgrabber 1.0.1、three-dxf 1.3.1 の試験用データ）。
 他者の著作物なのでリポジトリには入れていない。再確認するときは PyPI / npm から各パッケージのソースを取得し、
-DXF を取り出して 1 個ずつ画面に読み込ませる（結果は `../dxf_step_v8/CHANGES_v8_14.txt` の V8.9 の項）。
+DXF を取り出して 1 個ずつ画面に読み込ませる（結果は `../dxf_step_v8/CHANGES_v8_15.txt` の V8.9 の項）。
 
 GitHub に push すると、`.github/workflows/dxf-step-v8-tests.yml` が `run_tests.sh` を自動で実行する。
 
@@ -86,7 +86,7 @@ wermac.org は自動取得を待機ページで止めることがある。その
 `extracted.json` はリポジトリに入れてあるので、資料が無くても 3〜5 は実行できる。
 資料の版が変わると表の位置や体裁が変わり、`extract.py` の読み取りが失敗することがある（その場合は止まる）。
 
-突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_14.txt` に書いてある。
+突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_15.txt` に書いてある。
 
 ## 照合シートの作り直し（docs/）
 
@@ -119,9 +119,9 @@ python3 docs/manual/build_manual.py /tmp/shots
 `dxf_step_v8` を `dxf_step_v8_<版>` という名前でコピーして zip にする（これまでの zip と同じ形）。
 
 ```bash
-cp -r dxf_step_v8 /tmp/dxf_step_v8_14 && (cd /tmp && zip -qr dxf_step_v8_14.zip dxf_step_v8_14 -x '*/__pycache__/*')
+cp -r dxf_step_v8 /tmp/dxf_step_v8_15 && (cd /tmp && zip -qr dxf_step_v8_15.zip dxf_step_v8_15 -x '*/__pycache__/*')
 # zip の中のファイル名は、すべて半角英数字であること（展開ソフトによる文字化けを避けるため）
-unzip -Z1 /tmp/dxf_step_v8_14.zip | LC_ALL=C grep -n '[^ -~]' && echo "NG: 半角英数字でない名前があります"
+unzip -Z1 /tmp/dxf_step_v8_15.zip | LC_ALL=C grep -n '[^ -~]' && echo "NG: 半角英数字でない名前があります"
 ```
 
-作ったら、展開したフォルダーに対してテストを流す（`./run_tests.sh /展開先/dxf_step_v8_14`）。
+作ったら、展開したフォルダーに対してテストを流す（`./run_tests.sh /展開先/dxf_step_v8_15`）。
