@@ -3193,7 +3193,8 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
       changed = false;
       for (let i = 0; i < pts.length && pts.length > 3; i++) {
         const a = pts[(i - 1 + pts.length) % pts.length], b = pts[i], c = pts[(i + 1) % pts.length];
-        if (collinear(a, b, c)) { pts.splice(i, 1); i--; changed = true; }
+        // すき間をふさいだ辺（a.gap = a→b がふさいだ辺 / b.gap = b→c がふさいだ辺）の両端は残す（どこをふさいだかを示すため）
+        if (!a.gap && !b.gap && collinear(a, b, c)) { pts.splice(i, 1); i--; changed = true; }
       }
     }
     if (pts.length < 3) return null;

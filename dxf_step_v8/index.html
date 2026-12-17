@@ -2086,7 +2086,7 @@
         const gapS = (v6Struct.outlines || []).filter((o) => o.closedGaps > 0);
         html += `<br>線が交わる図・T 字でつながる図から: 図の外形 <strong>${rangeTxt("S", nS)}</strong>（赤い破線） / 領域 <strong>${rangeTxt("R", nR)}</strong>（紫）。斜めの面や段のある形は、これを正面図・側面図として押し出して作れます。` +
           (nR > aiCaps().regions ? ` AI に渡す領域は R1〜R${aiCaps().regions} までです。` : "") +
-          (gapS.length > 0 ? `<br><span class="badge-warn">すき間をふさぎました</span> ${gapS.map((o) => `<strong>${escapeHtml(o.id)}</strong>（${o.closedGaps} か所）`).join("・")} は、線の切れ目をまっすぐ結んでふさいだ形です（図面に無い線です。2D で赤い点線の所を確かめてください。この形から作る部品は仮定モデルになります）。` : "");
+          (gapS.length > 0 ? `<br><span class="badge-warn">すき間をふさぎました</span> ${gapS.map((o) => `<strong>${escapeHtml(o.id)}</strong>（${o.closedGaps} か所）`).join("・")} は、線の切れ目をまっすぐ結んでふさいだ形です（図面に無い線です。2D で黄色い点線の所を確かめてください。この形から作る部品は仮定モデルになります）。` : "");
       }
       if (v6Struct.crossingNote) html += `<br><span class="badge-warn">外形・領域</span> ${escapeHtml(v6Struct.crossingNote)}`;
       if (s.loopCount === 0) {

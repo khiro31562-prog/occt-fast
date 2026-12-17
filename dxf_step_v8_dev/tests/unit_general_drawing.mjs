@@ -92,7 +92,7 @@ const views = () => [
   const head = pkg.promptText.slice(0, pkg.promptText.indexOf("【DXF抽出サマリJSON】"));
   ok("指示文: タンク専用の語（タンク・溢れ防止槽・躯体・脚部）が入っていない", !/タンク全体|プラント・タンク|溢れ防止槽|躯体|脚部/.test(head), (head.match(/タンク全体|プラント・タンク|溢れ防止槽|躯体|脚部/) || [""])[0]);
   ok("指示文: 図面の種類を決めつけず、複数の図（平面図・正面図・側面図）の見分けを求めている", /箱・盤/.test(head) && /平面図（上から見た図）・正面図・側面図/.test(head) && /L1 が本体とは限りません/.test(head));
-  ok("指示文: 正面図・側面図の輪郭の押し出し（XZ / YZ / extrudeMm / mirror）と、平面図が無いときの BOX を説明している", /workPlane \\"XZ\\"|workPlane "XZ"/.test(head) && /workPlane \\"YZ\\"|workPlane "YZ"/.test(head) && /extrudeMm/.test(head) && /mirror/.test(head) && /平面図が無い図面は、寸法値から BOX/.test(head));
+  ok("指示文: 正面図・側面図の輪郭の押し出し（XZ / YZ / extrudeMm / mirror）と、BOX を使う場面（どの図でも四角い部品だけ）を説明している", /workPlane \\"XZ\\"|workPlane "XZ"/.test(head) && /workPlane \\"YZ\\"|workPlane "YZ"/.test(head) && /extrudeMm/.test(head) && /mirror/.test(head) && /どの図で見ても四角い部品と、使える輪郭 \(L# \/ S# \/ R#\) が無い部分だけに使う/.test(head) && !/平面図が無い図面は、寸法値から BOX/.test(head));
   ok("指示文: 安全の決まり（フランジ寸法を暗記で書かない・仮定は isAssumed・照合番号）は残っている", /絶対に暗記で書かないこと/.test(head) && /"isAssumed": true|\\"isAssumed\\": true/.test(head) && /X1-abc/.test(head) && /flanges を空の配列/.test(head));
   ok("指示文: 見本であることを明記し、見本の文は定数と同じ", head.includes("書式の見本") && head.includes(V8_EXAMPLE_SCALE_BASIS) && head.includes(V8_EXAMPLE_BODY_REASON));
   const payload = JSON.parse(pkg.promptText.slice(pkg.promptText.indexOf("{", pkg.promptText.indexOf("【DXF抽出サマリJSON】")), pkg.promptText.lastIndexOf("```")));

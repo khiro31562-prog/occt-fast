@@ -1,4 +1,4 @@
-// 取扱説明書の画面写真を撮り直す（V8.13 の画面用）。画面を変えたら、これを実行してから build_manual.py を実行する。
+// 取扱説明書の画面写真を撮り直す（V8.14 の画面用）。画面を変えたら、これを実行してから build_manual.py を実行する。
 //   使い方: node make_manual_shots.js <port> [出力先=./shots]
 //   先に、別の端末で  python3 ../../../dxf_step_v8/server.py <port>  を起動しておく。
 // 画面は Windows で start_v8.bat から起動したときと同じ見え方（自動受信 ON）にするため、
@@ -305,6 +305,36 @@ const VERSION = (fs.readFileSync(path.join(APP, 'dxf_worker.js'), 'utf8').match(
     const row = await page.locator('#recipe-bodies-list .item-row').nth(1).boundingBox();
     await page.screenshot({ path: path.join(OUT, '24_elevated_row.png'), clip: { x: Math.max(0, row.x - 8), y: Math.max(0, row.y - 8), width: row.width + 16, height: row.height + 16 } });
     console.log('shot 24_elevated_row');
+  }
+
+  // ---- 26〜27. 平面図の無い外形図（架空。線が T 字でつながる。tests/_dxf_writer.js の crossViewDxf）
+  {
+    const { crossViewDxf } = require('../../tests/_dxf_writer.js');
+    const crossPath = path.join(OUT, '_cross_views.dxf');
+    fs.writeFileSync(crossPath, crossViewDxf().toString());
+    await start();
+    await loadDxf(crossPath);
+    await page.click('#btnLayout2D'); await page.waitForTimeout(700);
+    await page.click('#btnFitView').catch(() => {}); await page.waitForTimeout(500);
+    await shot('26_cross_views_2d');
+    await page.click('#btnLayoutSplit'); await page.waitForTimeout(500);
+    await page.click('#btnCopyV8Prompt');
+    await page.waitForFunction(() => /コピー完了|ファイル保存/.test(document.getElementById('prompt-copy-status').textContent), null, { timeout: 15000 });
+    const pr = fake.lastPrompt || '';
+    const payload = JSON.parse(pr.slice(pr.lastIndexOf('【DXF抽出サマリJSON】')).match(/```json\n([\s\S]*?)\n```/)[1]);
+    const stub = payload.regions.find((r) => r.wRaw === 200 && r.hRaw === 300).id;
+    const recipe = {
+      schema: 'v8_recipe', extractionId: payload.meta.extractionId, unit: 'mm', scale: 1,
+      scaleBasis: '正面図の全長の寸法 2000 ÷ S1 の図面上の幅 2000 = 1.0', originLoopId: 'S1',
+      bodies: [
+        { name: '本体とダクト（正面図の外形）', kind: 'EXTRUDE_LOOP', sourceId: 'S1', workPlane: 'XZ', xMm: 0, yMm: 0, zStartMm: 0, extrudeMm: 800, color: '#cbd5e1', isAssumed: false, reason: '正面図の外形 S1 を、側面図の本体の幅 800 だけ奥へ押し出し' },
+        { name: '側面の箱', kind: 'EXTRUDE_LOOP', sourceId: stub, workPlane: 'YZ', xMm: 500, yMm: 800, zStartMm: 600, extrudeMm: 300, color: '#94a3b8', isAssumed: true, reason: '側面図の箱の領域を右へ 300。左右の位置と幅は図面に寸法が無いため仮定' }
+      ],
+      flanges: []
+    };
+    await paste('```json\n' + JSON.stringify(recipe, null, 2) + '\n```');
+    await waitBuilt();
+    await shot('27_cross_views_3d');
   }
 
   // ---- 21. index.html を直接開いたときの案内（黒い窓を通さない file:// で開く）

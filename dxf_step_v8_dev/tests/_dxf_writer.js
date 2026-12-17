@@ -106,4 +106,31 @@ function manyShapesDxf(opt = {}) {
   return d;
 }
 
-module.exports = { Dxf, secretTankDxf, multiViewBoxDxf, manyShapesDxf };
+/** 平面図の無い外形図（架空。1 単位 = 1 mm）。線は T 字で突き当たっていて、端点どうしではつながっていない。
+ *  正面図: 台 2000×100 の上に本体 1600×1000（仕切り 1 本）と、右へ出る斜めのダクト（300×700 の台形）
+ *  側面図: 台 900×100 の上に本体 800×1000 と、右へ出る箱 200×300
+ *  詳細図: 台 800×50 の上に箱 2 個。箱のあいだに幅 10 のすき間（線が切れている所） */
+function crossViewDxf() {
+  const d = new Dxf();
+  d.layer('0');
+  const L = '0';
+  // 正面図
+  d.add(Dxf.rect(L, 0, 0, 2000, 100));
+  d.add(Dxf.line(L, 100, 100, 100, 1100), Dxf.line(L, 1700, 100, 1700, 1100), Dxf.line(L, 100, 1100, 1700, 1100), Dxf.line(L, 900, 100, 900, 1100));
+  d.add(Dxf.line(L, 1700, 300, 2000, 300), Dxf.line(L, 2000, 300, 2000, 700), Dxf.line(L, 2000, 700, 1700, 1000));
+  d.add(Dxf.text(L, 800, 1250, 60, '正面図'), Dxf.text(L, 900, -120, 50, '2000'), Dxf.text(L, -220, 550, 50, '1100'), Dxf.text(L, 2050, 480, 50, '400'));
+  // 側面図
+  d.add(Dxf.rect(L, 2950, 0, 900, 100));
+  d.add(Dxf.line(L, 3000, 100, 3000, 1100), Dxf.line(L, 3800, 100, 3800, 1100), Dxf.line(L, 3000, 1100, 3800, 1100));
+  d.add(Dxf.line(L, 3800, 600, 4000, 600), Dxf.line(L, 4000, 600, 4000, 900), Dxf.line(L, 4000, 900, 3800, 900));
+  d.add(Dxf.text(L, 3250, 1250, 60, '側面図'), Dxf.text(L, 3350, -120, 50, '800'), Dxf.text(L, 4050, 730, 50, '300'));
+  // 詳細図（すき間のある図）
+  d.add(Dxf.rect(L, 5000, 0, 800, 50));
+  d.add(Dxf.line(L, 5000, 50, 5000, 350), Dxf.line(L, 5000, 350, 5400, 350), Dxf.line(L, 5400, 350, 5400, 50));
+  d.add(Dxf.line(L, 5410, 50, 5410, 350), Dxf.line(L, 5410, 350, 5800, 350), Dxf.line(L, 5800, 350, 5800, 50));
+  d.add(Dxf.text(L, 5200, 480, 60, '詳細図'), Dxf.text(L, 5300, -120, 50, '800'));
+  d.add(Dxf.text(L, 0, -400, 60, '発電装置の箱（架空）'));
+  return d;
+}
+
+module.exports = { Dxf, secretTankDxf, multiViewBoxDxf, manyShapesDxf, crossViewDxf };

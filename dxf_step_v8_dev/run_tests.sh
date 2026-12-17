@@ -22,6 +22,7 @@ echo "== 単体テスト（ブラウザ不要）"
 run unit_logic          node "$HERE/tests/unit_logic.mjs"
 run unit_flange_master  node "$HERE/tests/unit_flange_master.mjs"
 run unit_general_drawing node "$HERE/tests/unit_general_drawing.mjs"
+run unit_crossing_regions node "$HERE/tests/unit_crossing_regions.mjs"
 
 echo "== 意地悪試験: 黒い窓 (server.py) 側（Python 標準ライブラリのみ）"
 run server_adversarial python3 "$HERE/tests/server_adversarial.py" "$APP" "$((PORT + 1))"

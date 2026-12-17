@@ -26,6 +26,7 @@ dxf_step_v8_dev/
 |---|---|
 | `tests/unit_logic.mjs` | 文字の正規化、円弧を含む輪郭の検出・面積、件数上限の通知、AI 回答の読み取り |
 | `tests/unit_general_drawing.mjs` | タンク以外の図面（V8.12）。表題欄らしい範囲の検出（見つける場合・見つけない場合）、図枠の四角の扱い、番号の付け方、指示文の文面（タンク前提でないこと）、正面図・側面図の輪郭（XZ / YZ・裏返し・押し出す長さ）の読み取り。V8.13: 表と詳細図の枠の見分け（表のままにすべき場合を含む） |
+| `tests/unit_crossing_regions.mjs` | 線が交わる図・T 字でつながる図（V8.14）。交点で線を区切って「図の外形 S#」「領域 R#」を見つける処理（`detectCrossingRegions`）。すき間をふさぐ・ふさがない、図枠・表・寸法線を外形にしない、線が多すぎる図、指示文に入る内容 |
 | `tests/unit_flange_master.mjs` | 同梱マスター 304 件を `master/extracted.json` と全項目照合（閉止フランジ厚さを含む）。表記ゆれ、未登録の扱い、CSV 往復 |
 | `tests/e2e_recipe_gate.js` | レシピの検証と停止条件（V8.2 の修正 #1〜#9）、外部通信が無いこと |
 | `tests/e2e_dxf_reading.js` | DXF 読み取り（V8.3 の修正 #10〜#23）、マスター取込、HTML 注入が無いこと |
@@ -53,7 +54,7 @@ dxf_step_v8_dev/
 V8.9 では、これとは別に、公開パッケージに含まれる実際の CAD・機器由来の DXF 38 個でも確認した
 （ezdxf 1.4.5 のソース配布物 `integration_tests/data/`、dxfgrabber 1.0.1、three-dxf 1.3.1 の試験用データ）。
 他者の著作物なのでリポジトリには入れていない。再確認するときは PyPI / npm から各パッケージのソースを取得し、
-DXF を取り出して 1 個ずつ画面に読み込ませる（結果は `../dxf_step_v8/CHANGES_v8_13.txt` の V8.9 の項）。
+DXF を取り出して 1 個ずつ画面に読み込ませる（結果は `../dxf_step_v8/CHANGES_v8_14.txt` の V8.9 の項）。
 
 GitHub に push すると、`.github/workflows/dxf-step-v8-tests.yml` が `run_tests.sh` を自動で実行する。
 
@@ -85,7 +86,7 @@ wermac.org は自動取得を待機ページで止めることがある。その
 `extracted.json` はリポジトリに入れてあるので、資料が無くても 3〜5 は実行できる。
 資料の版が変わると表の位置や体裁が変わり、`extract.py` の読み取りが失敗することがある（その場合は止まる）。
 
-突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_13.txt` に書いてある。
+突き合わせの結果と、裏付けが1社・1サイトだけの範囲は `../dxf_step_v8/CHANGES_v8_14.txt` に書いてある。
 
 ## 照合シートの作り直し（docs/）
 
@@ -118,9 +119,9 @@ python3 docs/manual/build_manual.py /tmp/shots
 `dxf_step_v8` を `dxf_step_v8_<版>` という名前でコピーして zip にする（これまでの zip と同じ形）。
 
 ```bash
-cp -r dxf_step_v8 /tmp/dxf_step_v8_13 && (cd /tmp && zip -qr dxf_step_v8_13.zip dxf_step_v8_13 -x '*/__pycache__/*')
+cp -r dxf_step_v8 /tmp/dxf_step_v8_14 && (cd /tmp && zip -qr dxf_step_v8_14.zip dxf_step_v8_14 -x '*/__pycache__/*')
 # zip の中のファイル名は、すべて半角英数字であること（展開ソフトによる文字化けを避けるため）
-unzip -Z1 /tmp/dxf_step_v8_13.zip | LC_ALL=C grep -n '[^ -~]' && echo "NG: 半角英数字でない名前があります"
+unzip -Z1 /tmp/dxf_step_v8_14.zip | LC_ALL=C grep -n '[^ -~]' && echo "NG: 半角英数字でない名前があります"
 ```
 
-作ったら、展開したフォルダーに対してテストを流す（`./run_tests.sh /展開先/dxf_step_v8_13`）。
+作ったら、展開したフォルダーに対してテストを流す（`./run_tests.sh /展開先/dxf_step_v8_14`）。

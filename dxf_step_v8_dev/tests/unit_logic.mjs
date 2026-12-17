@@ -68,7 +68,7 @@ ok("#24 線分 20,000 本を 5 秒以内に処理", ms < 5000 && r.unclosed.leng
   // 既定（標準: 輪郭 80・円 150・文字 300）では、同じ図面が全部入る
   const pkgStd = buildV8PromptPackage({ v6Struct: { loops, nozzles, tables: [] }, visibleTexts: texts, flangeMaster: [] });
   eq("V8.13 既定の件数（標準）では、円 60 個・文字 300 個が全部入る", [pkgStd.truncatedKinds, pkgStd.summaryCounts.nozzles, pkgStd.summaryCounts.texts, /"truncated"/.test(pkgStd.promptText)], [[], 60, 300, false]);
-  eq("V8.13 件数の 3 段階", [BR.V8_AI_AMOUNTS.small, BR.V8_AI_AMOUNTS.standard, BR.V8_AI_AMOUNTS.large], [{ loops: 25, nozzles: 45, texts: 180 }, { loops: 80, nozzles: 150, texts: 300 }, { loops: 200, nozzles: 400, texts: 600 }]);
+  eq("V8.13 件数の 3 段階", [BR.V8_AI_AMOUNTS.small, BR.V8_AI_AMOUNTS.standard, BR.V8_AI_AMOUNTS.large], [{ loops: 25, nozzles: 45, texts: 180, regions: 20 }, { loops: 80, nozzles: 150, texts: 300, regions: 40 }, { loops: 200, nozzles: 400, texts: 600, regions: 60 }]);
   // L1〜L3 は大きい輪郭（100×60）。L4 以降は面積の小さい輪郭（isMinor）。そのうち L7 だけは細長い板（90×1）
   const manyL = Array.from({ length: 100 }, (_, i) => {
     const w = i < 3 ? 100 : (i === 6 ? 90 : 10), h = i < 3 ? 60 : (i === 6 ? 1 : 6);
