@@ -2540,7 +2540,7 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
       };
       for (const r of regions) {
         const pt = r.labelPoint || r.center;
-        const parent = outlines.filter((o) => !o.beforeClosingOf && inside(o, pt)).sort((a, b) => a.areaRaw - b.areaRaw)[0];
+        const parent = outlines.filter((o) => !o.beforeClosingOf && o.areaRaw >= r.areaRaw * 0.999 && inside(o, pt)).sort((a, b) => a.areaRaw - b.areaRaw)[0];
         r.outlineId = parent ? parent.id : null;
       }
       for (const r of [...outlines, ...regions]) delete r.comp;
@@ -2955,6 +2955,7 @@ export function autoRecognizeV7Model(v6Struct, visibleTexts, flangeMaster, findF
  */
 export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
   const out = { outlines: [], regions: [], skipped: "", stats: { segments: 0, nodes: 0, edges: 0, components: 0, faces: 0 } };
+  const earlyNotes = [];
   if (!Array.isArray(visibleEntities) || !Number.isFinite(eps) || eps < 0) return out;
   const maxSegments = Number.isFinite(opts.maxSegments) ? opts.maxSegments : 15000;
   const exclude = opts.excludeEntityIds instanceof Set ? opts.excludeEntityIds : new Set();
@@ -3001,7 +3002,8 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
       const u = d / a.sw;
       return u > 0 && u < 1 ? u : null;
     };
-    const searchPoints = arcs.length * (segs.length + arcs.length) <= 4000000; // 多すぎる図では、端点・交点は探さない（上下左右の端だけ）
+    const searchPoints = arcs.length * (segs.length + arcs.length) <= 100000000; // 多すぎる図では、端点・交点は探さない（上下左右の端だけ）
+    if (!searchPoints) earlyNotes.push("円弧が多すぎるため、円弧の途中に突き当たる線・円弧と交わる線は、つながっていないものとして扱っています（不要なレイヤー・範囲を外すと、探せることがあります）");
     for (const a of arcs) {
       const c = a.p.center, r = a.p.radius;
       const must = [];
@@ -3016,7 +3018,12 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
           const dx = s.bx - s.ax, dy = s.by - s.ay, fx = s.ax - c.x, fy = s.ay - c.y;
           const A = dx * dx + dy * dy; if (!(A > 0)) continue;
           const B = 2 * (fx * dx + fy * dy), C = fx * fx + fy * fy - r * r, D = B * B - 4 * A * C;
-          if (D < 0) continue;
+          if (D < -4 * A * (2 * r * tolA + tolA * tolA)) continue; // 円から許容差より離れている
+          if (D <= 0) { // 接している（計算の誤差で、わずかに負になることがある）: 接点を、円の上に置く
+            const t = -B / (2 * A);
+            if (t > 0 && t < 1) { const px = s.ax + dx * t - c.x, py = s.ay + dy * t - c.y, pl = Math.hypot(px, py); if (pl > 0) add(c.x + px * r / pl, c.y + py * r / pl); }
+            continue;
+          }
           const sq = Math.sqrt(D);
           for (const t of [(-B - sq) / (2 * A), (-B + sq) / (2 * A)]) if (t > 0 && t < 1) add(s.ax + dx * t, s.ay + dy * t);
         }
@@ -3079,7 +3086,8 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
   const medLen = lens.length ? lens[Math.floor(lens.length / 2)] : diag;
   const regCount = (c) => { let n = 0; for (const l of lens) n += Math.ceil(l / (c * 0.5)) * 2 + 2; return n; };
   let cell = Math.max(tol * 8, Math.min(diag / 400, Math.max(medLen * 2, diag / 4000)));
-  if (regCount(cell) > 3000000) cell = Math.max(diag / 400, tol * 8);
+  const coarse = Math.max(diag / 400, tol * 8);
+  while (regCount(cell) > 3000000 && cell < coarse) cell = Math.min(cell * 2, coarse); // 細かすぎるときは、少しずつ粗くする
   if (regCount(cell) > 3000000) { out.skipped = tooDense; return out; }
   const grid = new Map();
   segs.forEach((s, i) => {
@@ -3145,7 +3153,7 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
         const ni = getNode(x, y);
         s1.splits.push({ t, node: ni });
         s2.splits.push({ t: u, node: ni });
-        if (++splitCount > 400000) { out.skipped = tooDense; return out; }
+        if (++splitCount > 120000) { out.skipped = tooDense; return out; }
       }
     }
   }
@@ -3416,12 +3424,13 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
     for (const r of outlineRecs) {
       if (!(r.widthRaw >= W * 0.85 && r.heightRaw >= H * 0.85)) continue;
       if (r.areaRaw < r.widthRaw * r.heightRaw * 0.98) continue; // 四角でない
+      if (existing.some((l) => /^L\d+$/.test(String(l.id || "")) && sameShape(r, l))) continue; // 部品の輪郭（L#）として番号の付いた四角は、図枠ではない
       const t = tol * 4;
       const enclosesOther = outlineRecs.some((o) => o.comp !== r.comp && o.bbox.minX >= r.bbox.minX - t && o.bbox.maxX <= r.bbox.maxX + t && o.bbox.minY >= r.bbox.minY - t && o.bbox.maxY <= r.bbox.maxY + t);
       if (enclosesOther) frameComps.add(r.comp);
     }
   }
-  const notes = [];
+  const notes = [...earlyNotes];
   if (frameComps.size > 0) notes.push("図面全体を囲む四角いかたまりは、図枠とみて、外形・領域にしていません");
   // 表の中（ます目）は、はじめから数えない
   const boxes = Array.isArray(opts.excludeBoxes) ? opts.excludeBoxes : [];

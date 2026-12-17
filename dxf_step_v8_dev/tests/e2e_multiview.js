@@ -574,7 +574,16 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await page.click('#btnBuild3D'); await page.waitForTimeout(900);
     ok('M4 高さが空欄のままでは、3D を作らずに止まる', /高さが未入力/.test(S.ui.join(' ') + (await T.status())), (await T.status()).slice(0, 120));
     await page.selectOption('[data-b-wp="0"]', 'XZ'); await page.waitForTimeout(300);
-    ok('M4 「上へ」から「奥へ」に戻すと、押し出す長さは前の値（800）のまま。高さの値を流用しない', await page.locator('[data-b-ext="0"]').inputValue() === '800' && await page.locator('[data-b-x="0"]').inputValue() === '0');
+    ok('M4 「上へ」から「奥へ」に戻しても、前の値は戻さない（押し出す長さは空欄。入れるまで 3D を作らない）', await page.locator('[data-b-ext="0"]').inputValue() === '' && await page.locator('[data-b-x="0"]').inputValue() === '0');
+    // 「奥へ」（長さ 800・位置 X 300 / Y 50・裏返し）→「右へ」: 奥行の長さを幅に流用しない。位置と裏返しも引き継がない
+    await page.fill('[data-b-ext="0"]', '800'); await page.locator('[data-b-ext="0"]').dispatchEvent('change');
+    await page.fill('[data-b-x="0"]', '300'); await page.locator('[data-b-x="0"]').dispatchEvent('change');
+    await page.fill('[data-b-y="0"]', '50'); await page.locator('[data-b-y="0"]').dispatchEvent('change');
+    await page.locator('[data-b-mir="0"]').check(); await page.waitForTimeout(300);
+    await page.selectOption('[data-b-wp="0"]', 'YZ'); await page.waitForTimeout(300);
+    ok('M4 「奥へ」から「右へ」に変えると、押し出す長さは空欄・位置は仮の値（X 0 / Y 0）・裏返しは外れる', await page.locator('[data-b-ext="0"]').inputValue() === '' && await page.locator('[data-b-x="0"]').inputValue() === '0' && await page.locator('[data-b-y="0"]').inputValue() === '0' && !(await page.locator('[data-b-mir="0"]').isChecked()), [await page.locator('[data-b-ext="0"]').inputValue(), await page.locator('[data-b-x="0"]').inputValue(), await page.locator('[data-b-y="0"]').inputValue()].join());
+    await page.click('#btnBuild3D'); await page.waitForTimeout(900);
+    ok('M4 その状態では 3D を作らずに止まる（押し出す長さが未入力）', /押し出す長さが未入力/.test(S.ui.join(' ') + (await T.status()) + (await T.bodies())[0]), (await T.status()).slice(0, 120));
 
     // --- M5: 部品が使っている外形の形が変わったら、止まる（囲む四角が同じでも）
     await T.paste(cross({ bodies: [WHOLE] }));
@@ -600,6 +609,8 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     ok('M5 その状態では 3D を作らない', /3D にできない部品/.test(await T.status()), (await T.status()).slice(0, 100));
     row0 = await loadWork((s) => { s.g = 1; }, 'cross_work_gap.json');
     ok('M5 形は同じでも、ふさいだすき間の数が違えば止まる（確定のまま すき間をふさいだ形にすり替わらない）', /指す図形が変わりました/.test(row0), row0.slice(0, 120));
+    row0 = await loadWork((s) => { s.a = 'x'; }, 'cross_work_broken.json');
+    ok('M5 面積などの項目が壊れた指紋は、合わないものとして止まる（囲む四角だけの照合に落とさない）', /指す図形が変わりました/.test(row0), row0.slice(0, 120));
     row0 = await loadWork((s) => { delete s.a; delete s.n; delete s.g; }, 'cross_work_old.json');
     ok('M5 古い作業ファイル（指紋が囲む四角だけ）は、これまでどおり開ける', !/指す図形が変わりました/.test(row0), row0.slice(0, 100));
     await page.locator('g.auto-badge[data-autoid="S3"]').dispatchEvent('click'); await page.waitForTimeout(400);

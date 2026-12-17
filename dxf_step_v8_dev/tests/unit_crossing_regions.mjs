@@ -176,6 +176,12 @@ const gapView = (ox = 0) => [...rect(ox, -50, 800, 50), line(ox, 0, ox, 300), li
   for (let i = 0; i < 1000; i++) { lots.push(line(0, i, 999, i)); lots.push(line(i, 0, i, 999)); }
   let t1 = Date.now();
   const dense = G.detectCrossingRegions(lots, 0.05, {});
+  {
+    const g400 = [];
+    for (let i = 0; i < 400; i++) { g400.push(line(0, i, 399, i)); g400.push(line(i, 0, i, 399)); }
+    const t2 = Date.now(), r400 = G.detectCrossingRegions(g400, 0.05, {});
+    ok("400 × 400 本の格子（交点 16 万）も、探さずに理由を返す（3 秒以内。画面を固めない）", Date.now() - t2 < 3000 && /込み入りすぎ/.test(r400.skipped), [Date.now() - t2, r400.skipped]);
+  }
   ok("1000 × 1000 本の格子（交点 100 万）は、探さずに理由を返す（3 秒以内）", Date.now() - t1 < 3000 && dense.outlines.length === 0 && /込み入りすぎ/.test(dense.skipped), [Date.now() - t1, dense.skipped]);
   // 広い図面の隅に、短い線 12,000 本が集まっている（細かい詳細図）
   const tiny = [...rect(0, 0, 100000, 70000), ...frontView(20000, 20000)];
@@ -184,6 +190,51 @@ const gapView = (ox = 0) => [...rect(ox, -50, 800, 50), line(ox, 0, ox, 300), li
   let tinyRes = null, threw = "";
   try { tinyRes = G.detectCrossingRegions(tiny, 0.05, {}); } catch (e) { threw = String(e && e.message); }
   ok("短い線 12,000 本が 1 か所に集まった図でも、例外を出さずに終わり（10 秒以内）、ほかの図の外形は見つかる", threw === "" && Date.now() - t1 < 10000 && tinyRes.outlines.some((o) => dims(o).join() === "2000,1100"), [threw, Date.now() - t1, tinyRes && tinyRes.outlines.map(dims), tinyRes && tinyRes.skipped]);
+
+  // 長い線 4,000 本 ＋ 1 か所に集まった短い線 5,000 本（文字やロゴが線に分解された図）: 込み入りすぎと取り違えない
+  {
+    let sd = 12345; const rnd = () => (sd = (sd * 1664525 + 1013904223) >>> 0) / 4294967296;
+    const mix = [...rect(1000, 1000, 20000, 1000), line(2000, 2000, 2000, 12000), line(18000, 2000, 18000, 12000), line(2000, 12000, 18000, 12000), line(10000, 2000, 10000, 12000)];
+    for (let i = 0; i < 4000; i++) { const x = rnd() * 37500, y = 14000 + rnd() * 11500; mix.push(i % 2 ? line(x, y, x + 2500, y) : line(x, y, x, y + 2500)); }
+    for (let i = 0; i < 5000; i++) { const x = 30000 + rnd() * 90, y = 2000 + rnd() * 90, a = rnd() * Math.PI; mix.push(line(x, y, x + 1.5 * Math.cos(a), y + 1.5 * Math.sin(a))); }
+    const t2 = Date.now(), mx = G.detectCrossingRegions(mix, 0.05, {});
+    ok("長い線 4,000 本 ＋ 1 か所に集まった短い線 5,000 本の図は、ふつうに探せる（込み入りすぎとしない。10 秒以内）", mx.skipped === "" && Date.now() - t2 < 10000 && mx.outlines.some((o) => dims(o).join() === "20000,11000") && mx.regions.length >= 3, [Date.now() - t2, mx.skipped, mx.outlines.map(dims)]);
+  }
+  // 円弧 1,000 本 ＋ 線 3,000 本がほかにある図でも、鏡板に突き当たるノズルの線はつながる
+  {
+    const R = 1000, hx = R * Math.cos(Math.PI / 6), hy = R * Math.sin(Math.PI / 6), pt = (deg) => [R * Math.cos(deg * Math.PI / 180), R * Math.sin(deg * Math.PI / 180)];
+    const [ax, ay] = pt(80), [bx, by] = pt(100);
+    const ves = [arc(0, 0, R, 30, 150), line(-hx, hy, -hx, -800), line(-hx, -800, hx, -800), line(hx, -800, hx, hy), line(ax, ay, ax, 1200), line(bx, by, bx, 1200), line(ax, 1200, bx, 1200)];
+    for (let i = 0; i < 1000; i++) ves.push(arc(5000 + (i % 50) * 100, Math.floor(i / 50) * 100, 20, 0, 90));
+    for (let i = 0; i < 3000; i++) { const x = 5000 + (i % 50) * 100, y = 3000 + Math.floor(i / 50) * 100; ves.push(line(x, y, x + 60, y + 30)); }
+    const vr = G.detectCrossingRegions(ves, 0.05, {});
+    const s1 = vr.outlines.find((o) => o.bbox.maxX < 2000);
+    ok("ほかに円弧 1,000 本・線 3,000 本がある図でも、鏡板に突き当たるノズルがつながる（外形の高さ 2000。ノズルの領域あり）", Boolean(s1) && near(s1.heightRaw, 2000, 0.01) && vr.regions.some((r) => r.bbox.maxX < 2000 && near(r.bbox.maxY, 1200, 0.01)), [s1 && dims(s1), vr.notes]);
+  }
+  // 円に接する線（斜め）: 接点でつながる（計算の誤差で、つながったり切れたりしない）
+  {
+    let conn = 0, tot = 0; const bad = [];
+    for (let deg = 1; deg < 360; deg += 7) {
+      const R = 100, th = deg * Math.PI / 180, cx = 1234.5, cy = 987.6, tx = cx + R * Math.cos(th), ty = cy + R * Math.sin(th), dx = -Math.sin(th), dy = Math.cos(th);
+      const r = G.detectCrossingRegions([arc(cx, cy, R, 0, 360), line(tx - 300 * dx, ty - 300 * dy, tx + 300 * dx, ty + 300 * dy), line(0, 0, 1, 0), line(1, 0, 1, 1)], 0.05, {});
+      tot++; if (r.stats.edges >= 36) conn++; else bad.push(deg);
+    }
+    ok("円に接する斜めの線 52 通り: どの角度でも、接点で区切られる", conn === tot, bad.join());
+  }
+  // 中に浮いた小さい図（島）がある領域: 親は、自分を囲む外形（島ではない）
+  {
+    const inner = [...rect(300, 450, 400, 200), line(400, 650, 400, 800), line(400, 800, 600, 800), line(600, 800, 600, 650)];
+    const isl = G.detectV6Structure([...frontView(), ...inner, ...frontView(3000, 0)], 0.05, true, {});
+    const big = isl.regions.filter((r) => r.bbox.maxX < 2500 && near(r.areaRaw, 800000, 1));
+    const island = isl.outlines.find((o) => dims(o).join() === "400,350");
+    ok("中に島のある領域の「どの外形の中か」は、その領域を囲む外形（島を親にしない）", big.length === 2 && Boolean(island) && big.every((r) => r.outlineId === "S1"), isl.regions.map((r) => [dims(r), r.outlineId]));
+  }
+  // 全体が四角い図（台と本体が同じ幅）で、中に離れた四角（扉）がある: 図枠と取り違えない
+  {
+    const sq = [...rect(0, 0, 2000, 100), line(0, 100, 0, 1100), line(0, 1100, 2000, 1100), line(2000, 1100, 2000, 100), line(900, 100, 900, 1100), ...rect(300, 400, 200, 300)];
+    const sr = G.detectV6Structure(sq, 0.05, true, {});
+    ok("全体が四角い図（輪郭 L1 として番号が付く）の中に離れた四角があっても、中の領域 3 つを返す（図枠としない）", sr.loops.some((l) => dims(l).join() === "2000,1100") && sr.regions.length === 3 && !/図枠/.test(sr.crossingNote), [sr.loops.map(dims), sr.regions.map(dims), sr.crossingNote]);
+  }
 
   // (5) 件数の上限で切ったときは、知らせる
   const g8 = [];

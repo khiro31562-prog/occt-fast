@@ -1275,7 +1275,7 @@
     }
     function refSigMatches(sig, item) {
       const cur = refSigOf(item);
-      if (!sig || !cur) return false;
+      if (!sig || !cur || sig.bad) return false;
       const tol = Math.max(1e-6, 0.001 * Math.max(sig.w, sig.h, 1));
       if (!(sig.kind === cur.kind &&
         Math.abs(sig.cx - cur.cx) <= tol && Math.abs(sig.cy - cur.cy) <= tol &&
@@ -2868,23 +2868,22 @@
         bEl.querySelectorAll("[data-b-wp]").forEach((el) => el.addEventListener("change", () => {
           const b = r.bodies[+el.dataset.bWp];
           const v = el.value;
-          const wasElev = isElevated(b);
-          const tag = "（押し出す向きを画面で変更）";
+          const prev = isElevated(b) ? b.workPlane : "XY";
+          if (v === prev) return;
+          // 向きが変わると、長さも位置も別の向きの寸法になる。前の向きの値は流用しない（空欄にして、入れるまで 3D を作らない）
           if (v === "XZ" || v === "YZ") {
             b.workPlane = v;
-            // 高さの値を「押し出す長さ」に流用しない（別の向きの寸法なので）。空欄のままなら、入れるまで 3D を作らない
-            if (!wasElev) {
-              const lp = findV6Item(b.sourceId);
-              const pos = lp && lp.kind === "LOOP" ? elevatedDefaultPos(lp) : null;
-              b.xMm = v === "XZ" && pos ? pos.u : 0; b.yMm = v === "YZ" && pos ? pos.u : 0;
-              if (pos) b.zStartMm = pos.z;
-              b.mirror = false;
-              b.reason = `${String(b.reason || "").replace(/（押し出す向きを画面で変更[^）]*）/g, "")}（押し出す向きを画面で変更。置く位置は${pos ? `、${pos.baseId} の左下を 0 として図の上で測った仮の値` : "仮に 0"}。押し出す長さを入れてください）`;
-            } else if (!String(b.reason || "").includes(tag.slice(0, -1))) b.reason = `${b.reason || ""}${tag}`;
+            const lp = findV6Item(b.sourceId);
+            const pos = lp && lp.kind === "LOOP" ? elevatedDefaultPos(lp) : null;
+            b.xMm = v === "XZ" && pos ? pos.u : 0; b.yMm = v === "YZ" && pos ? pos.u : 0;
+            if (pos) b.zStartMm = pos.z;
+            b.mirror = false;
+            b.extrudeMm = null;
+            b.reason = `${String(b.reason || "").replace(/（押し出す向きを画面で変更[^）]*）/g, "")}（押し出す向きを画面で変更。置く位置は${pos ? `、${pos.baseId} の左下を 0 として図の上で測った仮の値` : "仮に 0"}。押し出す長さを入れてください）`;
           } else {
             delete b.workPlane;
             delete b.mirror; // 裏返しは、正面図・側面図の輪郭だけで使える
-            // 押し出す長さの値を「高さ」に流用しない。空欄のままなら、入れるまで 3D を作らない
+            b.heightMm = null;
             b.reason = `${String(b.reason || "").replace(/（押し出す向きを画面で変更[^）]*）/g, "")}（押し出す向きを画面で変更。位置は、原点の輪郭との位置関係で決まります。高さを入れてください）`;
           }
           b.isAssumed = true; b.confirmedByUser = false;
@@ -3874,7 +3873,9 @@
           const rec = norm.recipe;
           const numSig = (sg) => (sg && typeof sg === "object" && ["cx", "cy", "w", "h"].every((k) => Number.isFinite(Number(sg[k])))
             ? { kind: String(sg.kind || ""), cx: Number(sg.cx), cy: Number(sg.cy), w: Number(sg.w), h: Number(sg.h),
-                ...(["a", "n", "g"].every((k) => Number.isFinite(Number(sg[k])) && sg[k] !== null && sg[k] !== "") ? { a: Number(sg.a), n: Number(sg.n), g: Number(sg.g) } : {}) } : null);
+                ...(["a", "n", "g"].every((k) => typeof sg[k] === "number" && Number.isFinite(sg[k]) && sg[k] >= 0) ? { a: sg.a, n: sg.n, g: sg.g }
+                  // 面積などの項目があるのに読めない（壊れた・書き換えられた）指紋は、合わないものとして扱う（囲む四角だけの照合に落とさない）
+                  : (["a", "n", "g", "bad"].some((k) => sg[k] !== undefined) ? { bad: true } : {})) } : null);
           // parseV8RecipeText は読めない要素（null など）を除くため、同じ条件で元データを絞ってから対応付ける
           const isObj = (x) => x && typeof x === "object" && !Array.isArray(x);
           const srcBodies = pr.bodies.filter(isObj), srcFlanges = pr.flanges.filter(isObj);
