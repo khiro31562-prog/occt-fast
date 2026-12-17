@@ -25,7 +25,9 @@ PROMPT_MARKER = "__V8_DXF_PROMPT_MARKER__"
 CLIPBOARD_LOCK = threading.Lock()
 LAST_PROMPT_HASH = ""
 APP_VERSION = "unknown"  # filled in main() from dxf_worker.js (single source of the version text)
-CLIP_CACHE = {"seq": 0, "text": ""}  # last clipboard text, reused while Windows says the clipboard is unchanged
+CLIP_CACHE = (0, "")  # (sequence number, text): last clipboard text, reused while Windows says it is unchanged
+# Windows device names: opening a "file" with one of these names can block a handler thread forever.
+RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {f"COM{i}" for i in range(10)} | {f"LPT{i}" for i in range(10)}
 
 
 def say(jp, en):
@@ -173,18 +175,21 @@ def read_clipboard_text_cached():
     """Same as read_clipboard_text(), but does not open the clipboard again while Windows reports
     that its content has not changed (the page polls about once a second; opening the clipboard
     that often can get in the way of other applications)."""
+    global CLIP_CACHE
     seq = 0
     if IS_WINDOWS:
         try:
             seq = int(user32.GetClipboardSequenceNumber())
         except Exception:
             seq = 0
-    if seq != 0 and seq == CLIP_CACHE["seq"]:
-        return True, CLIP_CACHE["text"], None
+    cached_seq, cached_text = CLIP_CACHE  # one read of the pair (handlers run on several threads)
+    if seq != 0 and seq == cached_seq:
+        return True, cached_text, None
+    # The number is read BEFORE the text: if the clipboard changes in between, the next poll sees a
+    # newer number and reads again, so a stale text can never be served under a current number.
     ok, text, err = read_clipboard_text()
     if ok and seq != 0:
-        CLIP_CACHE["seq"] = seq
-        CLIP_CACHE["text"] = text
+        CLIP_CACHE = (seq, text)
     return ok, text, err
 
 
@@ -241,8 +246,16 @@ class V8RequestHandler(SimpleHTTPRequestHandler):
         self.send_error(404, "Not found")
         return None
 
+    def reserved_name(self):
+        """True (and a 404 is sent) when the path names a Windows device such as CON or NUL."""
+        for seg in self.path.split("?", 1)[0].split("#", 1)[0].replace("\\", "/").split("/"):
+            if seg.split(".", 1)[0].strip().upper() in RESERVED_NAMES:
+                self.send_error(404, "Not found")
+                return True
+        return False
+
     def do_HEAD(self):
-        if not self.host_ok():
+        if not self.host_ok() or self.reserved_name():
             return
         super().do_HEAD()
 
@@ -278,19 +291,14 @@ class V8RequestHandler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         # このツールは外部と一切通信しない。ブラウザ側でも強制する（スクリプト・通信先を自分自身に限定）。
-        is_cad_worker = self.path.split("?", 1)[0] == "/cad_worker.js"
+        # self.path does not exist yet when a malformed request is rejected before parsing finishes
+        is_cad_worker = (getattr(self, "path", "") or "").split("?", 1)[0] == "/cad_worker.js"
         self.send_header("Content-Security-Policy", CSP_POLICY_CAD_WORKER if is_cad_worker else CSP_POLICY)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
         self.send_header("Pragma", "no-cache")
         super().end_headers()
-
-    def log_message(self, format, *args):
-        # Suppress noisy /api/clipboard polling logs
-        if args and "/api/clipboard" in str(args[0]):
-            return
-        super().log_message(format, *args)
 
     def send_json(self, status, obj):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -304,7 +312,13 @@ class V8RequestHandler(SimpleHTTPRequestHandler):
         global LAST_PROMPT_HASH
         path = self.path.split("?", 1)[0]
 
-        if not self.host_ok():
+        if not self.host_ok() or self.reserved_name():
+            return
+        if path == "/favicon.ico":
+            # Edge asks for this on every page load; answer quietly instead of printing a 404.
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         if path.startswith("/api/") and not self.api_guard():
             return
@@ -409,8 +423,11 @@ def open_edge(url):
     """Open the page in Microsoft Edge (same command start_v8.bat used before); fall back to the default browser."""
     try:
         if IS_WINDOWS:
-            subprocess.Popen(["cmd", "/c", "start", "", "msedge", url])
-            return
+            # cwd: cmd.exe complains when its working folder is a network share (UNC path)
+            rc = subprocess.call([os.environ.get("COMSPEC") or "cmd.exe", "/c", "start", "", "msedge", url],
+                                 cwd=os.environ.get("SystemRoot") or None, timeout=20)
+            if rc == 0:
+                return
     except Exception:
         pass
     try:
@@ -436,10 +453,24 @@ def main():
     APP_VERSION = read_app_version()
     url = f"http://127.0.0.1:{port}/index.html"
     ALLOWED_HOSTS.update({f"127.0.0.1:{port}", f"localhost:{port}"})
-    try:
-        server = V8Server(("127.0.0.1", port), V8RequestHandler)
-    except OSError as exc:
-        other = probe_existing(port)
+    server = None
+    other = None
+    exc = None
+    for attempt in range(6):
+        try:
+            server = V8Server(("127.0.0.1", port), V8RequestHandler)
+            break
+        except OSError as bind_exc:
+            exc = bind_exc
+            other = probe_existing(port)
+            # On Windows the port can stay "in use" for a moment after the previous black window was
+            # closed (the browser still holds a connection). Nobody answers the probe then: wait and retry.
+            if other is not None or not IS_WINDOWS or attempt == 5:
+                break
+            if attempt == 0:
+                say("前回の終了を待っています…（数秒かかることがあります）", "Waiting for the previous session to close...")
+            time.sleep(1.0)
+    if server is None:
         if other is not None and other == APP_VERSION:
             say(f"このツール ({APP_VERSION}) は、すでに別の黒い窓で動いています。そちらの画面を開きます。この窓は閉じてかまいません。",
                 f"This tool ({APP_VERSION}) is already running in another window. Opening its page. You can close this window.")

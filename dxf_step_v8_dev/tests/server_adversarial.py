@@ -114,6 +114,24 @@ st, js, raw, _ = req("GET", "/api/health")
 ver = re.search(r'APP_VERSION\s*=\s*"([^"]+)"', open(os.path.join(APP, "dxf_worker.js"), encoding="utf-8").read(4000)).group(1)
 ok("G /api/health が版を返す（dxf_worker.js と同じ）", st == 200 and js and js.get("version") == ver and js.get("server") == "dxf_step_v8", js)
 
+# ---- 二巡目の検査で見つかった点
+st, js, raw, _ = req("GET", "/favicon.ico")
+ok("G Edge が毎回たずねる /favicon.ico には静かに答える (204)", st == 204, st)
+for name in ("/con", "/NUL", "/vendor/aux.js", "/com1.txt", "/sample/LPT1"):
+    st, js, raw, _ = req("GET", name)
+    ok(f"G Windows の装置名 ({name}) は開かない (404)", st == 404, st)
+for bad in (b"\x16\x03\x01 foo bar\r\n\r\n", b"GARBAGE\r\n\r\n", b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\n\r\n"):
+    sk = socket.create_connection(("127.0.0.1", PORT), timeout=5)
+    sk.sendall(bad)
+    try:
+        resp = sk.recv(4000)
+    except Exception:
+        resp = b""
+    sk.close()
+    ok("G 壊れた通信を受けても、エラー応答を返して動き続ける", resp.startswith(b"HTTP/") and b"Content-Security-Policy" in resp, resp[:40])
+st, js, raw, _ = req("GET", "/api/health")
+ok("G その後もふつうに応答する", st == 200)
+
 # ---- G7: 不正な POST
 before = clip["text"]
 st, js, raw, _ = req("POST", "/api/clipboard", headers={"Content-Type": "text/plain"}, body='{"text":"x"}')

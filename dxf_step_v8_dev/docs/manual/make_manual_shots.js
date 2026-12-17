@@ -1,31 +1,40 @@
-// 取扱説明書の画面写真を撮り直す。画面を変えたら、これを実行してから build_manual.py を実行する。
+// 取扱説明書の画面写真を撮り直す（V8.11 の画面用）。画面を変えたら、これを実行してから build_manual.py を実行する。
 //   使い方: node make_manual_shots.js <port> [出力先=./shots]
 //   先に、別の端末で  python3 ../../../dxf_step_v8/server.py <port>  を起動しておく。
 // 画面は Windows で start_v8.bat から起動したときと同じ見え方（自動受信 ON）にするため、
 // /api/health と /api/clipboard だけ差し替えている。外部への通信は遮断する。
+//   - 画面内の窓（お知らせ・確認）は、撮るとき以外は自動で閉じる（tests/_ui_helper.js と同じ仕組み）。
+//   - ブラウザの確認窓（置き換えてよいか、など）は自動で「OK」にする。
 const { chromium } = require('playwright');
 const path = require('path');
 const fs = require('fs');
+const { installUi } = require('../../tests/_ui_helper.js');
 const PORT = process.argv[2] || '8773';
 const OUT = path.resolve(process.argv[3] || path.join(__dirname, 'shots'));
-const SAMPLE = path.join(__dirname, '..', '..', '..', 'dxf_step_v8', 'sample');
+const APP = path.join(__dirname, '..', '..', '..', 'dxf_step_v8');
+const SAMPLE = path.join(APP, 'sample');
 fs.mkdirSync(OUT, { recursive: true });
 const W = 1366, H = 768;
+const VERSION = (fs.readFileSync(path.join(APP, 'dxf_worker.js'), 'utf8').match(/APP_VERSION = "([^"]+)"/) || [])[1] || '';
 
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 2, acceptDownloads: true });
+  // 差し替える応答（途中で切り替える）
+  const fake = { healthFail: false, clip: { ok: true, hash: 'h0', isRecipeCandidate: false, text: '' } };
   await ctx.route((url) => !url.href.startsWith('http://127.0.0.1'), (r) => r.abort());
-  await ctx.route('**/api/health', (r) => r.fulfill({ json: { ok: true, python: 'manual', clipboardAvailable: true } }));
-  await ctx.route('**/api/clipboard', (r) => (r.request().method() === 'GET'
-    ? r.fulfill({ json: { ok: true, hash: 'h0', isRecipeCandidate: false, text: '' } }) : r.fulfill({ json: { ok: true } })));
+  await ctx.route('**/api/health', (r) => (fake.healthFail ? r.abort()
+    : r.fulfill({ json: { ok: true, server: 'dxf_step_v8', version: VERSION, python: '3.13', clipboardAvailable: true } })));
+  await ctx.route('**/api/clipboard', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: fake.clip }) : r.fulfill({ json: { ok: true } })));
   const page = await ctx.newPage();
-  page.on('dialog', async (d) => { console.log('DIALOG', d.message().slice(0, 200)); await d.accept(); });
+  page.on('dialog', async (d) => { console.log('BROWSER DIALOG', d.message().replace(/\s+/g, ' ').slice(0, 120)); await d.accept(); });
   page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
+  const notices = await installUi(page, []);
 
   // 番号札を重ねる: marks = [[セレクタ, 番号, 横位置(0〜1), 縦位置(0〜1), 横ずらし px, 縦ずらし px], ...]
   const mark = (marks) => page.evaluate((ms) => {
     document.querySelectorAll('.__mk').forEach((e) => e.remove());
+    const host = document.getElementById('appDialog').open ? document.getElementById('appDialog') : document.body;
     for (const [sel, n, fx = 0, fy = 0, dx = 0, dy = 0] of ms) {
       const el = typeof sel === 'string' ? document.querySelector(sel) : null;
       if (!el) { console.log('no element', sel); continue; }
@@ -34,10 +43,11 @@ const W = 1366, H = 768;
       d.className = '__mk'; d.textContent = String(n);
       d.style.cssText = `position:fixed;z-index:99999;left:${r.left + r.width * fx - 12 + dx}px;top:${r.top + r.height * fy - 12 + dy}px;width:24px;height:24px;border-radius:50%;` +
         'background:#e11d48;color:#fff;font:bold 14px/20px Arial,sans-serif;text-align:center;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.6);pointer-events:none;';
-      document.body.appendChild(d);
+      host.appendChild(d);
     }
   }, marks);
   const unmark = () => mark([]);
+  page.on('console', (m) => { if (/^no element/.test(m.text())) console.log('WARN', m.text()); });
   const shot = async (name, clipSel = null, pad = 8) => {
     const opt = { path: path.join(OUT, name + '.png') };
     if (clipSel) {
@@ -51,104 +61,221 @@ const W = 1366, H = 768;
     await page.screenshot(opt);
     console.log('shot', name);
   };
+  const banner = () => page.locator('#next-action-banner').innerText();
   const waitBuilt = async () => {
     await page.waitForFunction(() => /生成中/.test(document.getElementById('next-action-banner').textContent), null, { timeout: 15000 }).catch(() => {});
-    await page.waitForFunction(() => !/生成中/.test(document.getElementById('next-action-banner').textContent) && /完成|エラー|停止|できない/.test(document.getElementById('status-bar').textContent + document.getElementById('next-action-banner').textContent), null, { timeout: 180000 });
+    await page.waitForFunction(() => !/生成中/.test(document.getElementById('next-action-banner').textContent) &&
+      /完成|そろいました|作れませんでした/.test(document.getElementById('next-action-banner').textContent), null, { timeout: 180000 });
     await page.waitForTimeout(1200);
   };
-  const paste = async (text) => { await page.fill('#txtAiReply', text); await page.click('#btnParseManualReply'); };
+  const openCard = (id, open = true) => page.evaluate(([cid, want]) => {
+    const c = document.getElementById(cid);
+    if (c.classList.contains('collapsed') === want) c.querySelector(':scope > h3').click();
+  }, [id, open]);
+  const dlgAuto = (on) => page.evaluate((v) => { window.__dlgAuto = v; }, on);
+  const dlgOpen = () => page.waitForFunction(() => document.getElementById('appDialog').open, null, { timeout: 15000 });
+  const paste = async (text) => { await openCard('card-step2'); await page.fill('#txtAiReply', text); await page.click('#btnParseManualReply'); };
+  const start = async () => { await page.goto(`http://127.0.0.1:${PORT}/index.html`); await page.waitForTimeout(1500); };
+  const loadDxf = async (file) => {
+    await page.setInputFiles('#fileInput', file);
+    await page.waitForFunction(() => /L:\d/.test(document.getElementById('dxf-struct-badge').textContent), null, { timeout: 60000 });
+    await page.waitForTimeout(900);
+  };
+  const ans = fs.readFileSync(path.join(SAMPLE, 'sample_ai_answer.txt'), 'utf8');
+  const sampleDxf = path.join(SAMPLE, 'sample_tank.dxf');
 
-  // ---- 1. 起動直後
-  await page.goto(`http://127.0.0.1:${PORT}/index.html`);
-  await page.waitForTimeout(1500);
-  await mark([['#btnOpenFile', 1, 0.5, 1, 0, 9], ['#next-action-banner', 2, 0.5, 1, 0, 9], ['#left-scroll', 3, 1, 0.3, -4, 0], ['#svg-container', 4, 0.5, 0.25], ['#three-container', 5, 0.5, 0.25],
-    ['#pinned-action-bar', 6, 1, 0.5, -4, 0], ['#btnClipWatchToggle', 7, 0.5, 1, 0, 9], ['#btnLayoutSplit', 8, 0.5, 1, 0, 9], ['#btnToggleAdmin', 9, 0.5, 1, 0, 9], ['#btnManual', 10, 0.5, 1, 0, 9]]);
+  // ---- 1. 起動直後（最初は 2D だけの表示）
+  await start();
+  await mark([['#btnOpenFile', 1, 0.5, 1, 0, 9], ['#btnSaveWork', 2, 1, 1, 4, 9], ['#next-action-banner', 3, 0.5, 1, 0, 9], ['#step-strip', 4, 1, 0.5, -12, 0],
+    ['#card-step2 > h3', 5, 0.55, 0.5], ['#btnTrySample', 6, 1, 0.5, 14, 0], ['#pinned-action-bar', 7, 1, 0.3, -4, 0], ['#btnClipWatchToggle', 8, 0.5, 1, 0, 9],
+    ['#btnLayoutSplit', 9, 0.5, 1, 0, 9], ['#btnFontSize', 10, 0.5, 1, 0, 9], ['#btnToggleAdmin', 11, 0.5, 1, 0, 9], ['#btnManual', 12, 0.5, 1, 0, 9]]);
   await shot('01_start'); await unmark();
 
-  // ---- 2. 図面を開いた直後（2D のみ表示）
-  await page.click('#btnLayout2D'); await page.waitForTimeout(300);
-  await page.setInputFiles('#fileInput', path.join(SAMPLE, 'sample_tank.dxf'));
+  // ---- 2. 練習用の図面を開いた直後
+  await page.click('#btnTrySample');
   await page.waitForFunction(() => /L:\d/.test(document.getElementById('dxf-struct-badge').textContent), null, { timeout: 60000 });
-  await page.waitForTimeout(800);
-  await mark([['#dxf-struct-badge', 1, 0, 0.5, -16, 0], ['#dxf-struct-note', 2, 1, 1, -6, -4], ['g.auto-badge[data-autoid="L1"]', 3, 0.5, 1, 0, 16], ['g.auto-badge[data-autoid="N1"]', 4, 0, 0, -8, -10], ['g.auto-badge[data-autoid="T1"]', 5, 0, 0.5, -16, 0]]);
+  await page.waitForTimeout(900);
+  await mark([['#dxf-struct-badge', 1, 0, 0.5, -16, 0], ['#dxf-struct-note', 2, 1, 0.5, -6, 0], ['g.auto-badge[data-autoid="L1"]', 3, 0.5, 1, 0, 16], ['g.auto-badge[data-autoid="N1"]', 4, 0, 0, -8, -10],
+    ['g.auto-badge[data-autoid="T1"]', 5, 0, 0.5, -16, 0], ['#step-strip', 6, 1, 0.5, -12, 0], ['#chkShowText', 7, 0.5, 1, 0, 14]]);
   await shot('02_loaded'); await unmark();
 
-  // ---- 3. 札をクリック
+  // ---- 3. 番号をクリック
   await page.locator('g.auto-badge[data-autoid="N1"]').first().click({ force: true });
   await page.waitForTimeout(500);
   await shot('03_balloon', '#svg-container', 0);
   await page.click('#popFitAll'); await page.waitForTimeout(400);
 
-  // ---- 4. AI へ渡す
+  // ---- 19. 「文字」のチェックを外したときの注意（外すと少しして番号を付け直す）
+  await page.uncheck('#chkShowText');
+  await page.waitForFunction(() => /文字が非表示/.test(document.getElementById('dxf-struct-note').textContent), null, { timeout: 15000 }).catch(() => console.log('WARN: 「文字が非表示」の注意が出ない'));
+  await page.waitForTimeout(400);
+  await shot('19_text_off', '#card-step1', 14);
+  await page.check('#chkShowText');
+  await page.waitForFunction(() => /L:7/.test(document.getElementById('dxf-struct-badge').textContent) && !/文字が非表示/.test(document.getElementById('dxf-struct-note').textContent), null, { timeout: 15000 });
+  await page.waitForTimeout(400);
+
+  // ---- 4. AI に渡す
+  await mark([['#btnCopyV8Prompt', 1, 0.04, 0.5], ['#selPngScope', 2, 1, 0, -8, -4], ['#btnDownloadPng', 3, 1, 0, -6, -4], ['#btnCopyPng', 4, 1, 0, -6, -4], ['#btnPreviewHandoff', 5, 1, 0.5, 14, 0]]);
+  await shot('04_send', '#card-step1', 14); await unmark();
+  await dlgAuto(false);
+  await page.click('#btnPreviewHandoff'); await dlgOpen(); await page.waitForTimeout(900);
+  await shot('04b_preview', '#appDialog', 6);
+  await page.click('#dlgOk'); await dlgAuto(true);
   await page.click('#btnCopyV8Prompt'); await page.waitForTimeout(700);
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btnDownloadPng')]);
+  console.log('図のファイル名:', dl.suggestedFilename());
   await dl.saveAs(path.join(OUT, '05_idpng.png'));
   await page.waitForTimeout(300);
-  const card1 = '#left-scroll .card:nth-of-type(1)', card2 = '#left-scroll .card:nth-of-type(2)', card3 = '#left-scroll .card:nth-of-type(3)';
-  await mark([['#btnCopyV8Prompt', 1, 0.04, 0.5], ['#btnDownloadPng', 2, 0.5, 1, 0, 8], ['#btnCopyPng', 3, 0.5, 1, 0, 8], ['#selPngScope', 4, 0.5, 1, 0, 8]]);
-  await shot('04_send', card1, 14); await unmark();
 
-  // ---- 6. 回答を貼る（手動）
-  const ans = fs.readFileSync(path.join(SAMPLE, 'sample_ai_answer.txt'), 'utf8');
+  // ---- 6. 回答を貼る（手で貼ったところ。fill では貼り付けの合図が出ないので、まだ読み込まれない）
+  await openCard('card-step1', false);
   await page.fill('#txtAiReply', ans);
   await page.locator('#txtAiReply').evaluate((el) => { el.scrollTop = 0; });
-  await mark([['#clip-watcher-note', 1, 1, 0.5, -6, 0], ['#chkAutoBuildOnReceive', 2, 0, 0.5, -16, 0], ['#txtAiReply', 3, 1, 0.5, -8, 0], ['#btnParseManualReply', 4, 0.04, 0.5]]);
-  await shot('06_receive', card2, 14); await unmark();
-  await page.click('#btnLayoutSplit'); await page.waitForTimeout(300);
-  await page.click('#btnFitView'); await page.waitForTimeout(300);
+  await mark([['#clip-watcher-note', 1, 1, 1, -8, -6], ['#chkAutoBuildOnReceive', 2, 0, 0.5, -16, 0], ['#txtAiReply', 3, 1, 0.5, -8, 0], ['#btnParseManualReply', 4, 0.04, 0.5], ['#btnClearReply', 5, 0.5, 1, 0, 8]]);
+  await shot('06_receive', '#card-step2', 14); await unmark();
   await page.click('#btnParseManualReply');
   await waitBuilt();
 
-  // ---- 7. 3D 完成（全体）
+  // ---- 7. 3D 完成（全体。3D ができると自動で「2D+3D」になる）
   await page.locator('#left-scroll').evaluate((el) => { el.scrollTop = 0; });
-  await page.click('#btnFitView'); await page.waitForTimeout(500);
-  await shot('07c_built_plain');   // 番号札なし（改善提案の「いまの画面」用）
-  await mark([['#next-action-banner', 1, 0.5, 1], ['#three-container', 2, 0.5, 0.2], ['#dims-readout-box', 3, 1, 0, -10, 0], ['#btnSaveAssumedStep', 4, 0.06, 0, 0, -2], ['#btnSaveVerifiedStep', 5, 0.06, 0, 0, -2]]);
+  await page.waitForTimeout(500);
+  await shot('07c_built_plain');   // 番号札なし（改善提案の資料用）
+  await mark([['#next-action-banner', 1, 0.5, 1, 0, 9], ['#step-strip', 2, 1, 0.5, -12, 0], ['#three-container', 3, 0.5, 0.3], ['#dims-readout-box', 4, 1, 0.5, -10, 0],
+    ['#gate-checklist', 5, 1, 0.3, -10, 0], ['#btnSaveAssumedStep', 6, 0.06, 0, 0, -2], ['#btnSaveVerifiedStep', 7, 0.06, 0, 0, -2]]);
   await shot('07_built'); await unmark();
   await page.click('#btnLayout3D'); await page.waitForTimeout(900);
+  await page.click('#btnFit3D'); await page.waitForTimeout(600);
   await shot('07b_3d', '#three-container', 0);
   await page.click('#btnLayoutSplit'); await page.waitForTimeout(600);
 
-  // ---- 8. レシピ確認（背の高い画面にして、手順 3 の全体を撮る）
-  await page.setViewportSize({ width: W, height: 2100 }); await page.waitForTimeout(600);
-  await mark([['#scale-basis-box', 1, 1, 0.5, -4, 0], ['#recipe-assumptions-box', 2, 1, 0, -4, 4], ['#recipe-unknowns-box', 3, 1, 0, -4, 4], ['#recipe-bodies-list', 4, 1, 0, 0, 4], ['#recipe-flanges-list', 5, 1, 0, 0, 4], ['#btnBatchConfirmAssumed', 6, 0, 0.5, -16, 0]]);
-  await shot('08_recipe', card3, 14); await unmark();
+  // ---- 8. 内容の確認（背の高い画面にして、カード 3 の全体を撮る）
+  await page.setViewportSize({ width: W, height: 2500 }); await page.waitForTimeout(600);
+  await mark([['#recipe-assumptions-box', 1, 1, 0, -4, 4], ['#recipe-unknowns-box', 2, 1, 0, -4, 4], ['#scale-basis-box', 3, 1, 0.5, -4, 0], ['#recipe-bodies-list', 4, 1, 0, 0, 4],
+    ['#recipe-flanges-list', 5, 1, 0, 0, 4], ['#btnBatchConfirmAssumed', 6, 0, 0.5, -16, 0], ['#btnAddBodyManual', 7, 0, 0.5, -16, 0]]);
+  await shot('08_recipe', '#card-step3', 14); await unmark();
   const row = '#recipe-flanges-list .item-row:nth-of-type(1)';
   await mark([[`${row} [data-f-chk="0"]`, 1, 0.5, 0, 0, -14], [`${row} .badge-info`, 2, 0.5, 0, 0, -14], [`${row} .badge-ok`, 3, 0.5, 0, 0, -14], [`${row} [data-f-ass="0"]`, 4, 0.5, 0, 0, -14], [`${row} [data-f-hi]`, 5, 0.5, 0, 0, -14], [`${row} [data-f-del="0"]`, 6, 0.5, 0, 0, -14],
-    [`${row} [data-f-z="0"]`, 7, 0.88, 0.5], [`${row} [data-f-proj="0"]`, 8, 0.88, 0.5], [`${row} [data-f-dir="0"]`, 9, 0.6, 0.5], [`${row} [data-f-bf="0"]`, 10, 1, 0.5, 96, 0]]);
+    [`${row} [data-f-z="0"]`, 7, 0.88, 0.5], [`${row} [data-f-proj="0"]`, 8, 0.88, 0.5], [`${row} [data-f-dir="0"]`, 9, 0.6, 0.5], [`${row} [data-f-bf="0"]`, 10, 1, 0.5, 96, 0], [`${row} [data-cross="0"]`, 11, 1, 0.5, -14, 0]]);
   await shot('09_flange_row', row, 30); await unmark();
   await page.setViewportSize({ width: W, height: H }); await page.waitForTimeout(600);
 
-  // ---- 10. 保存ボタンまわり（仮定が残っている状態）
+  // ---- 10. 左下の条件の一覧（仮定が残っている状態）
   await shot('10_gate_assumed', '#pinned-action-bar', 4);
 
-  // ---- 仮定をすべて確定に切り替え → 再生成 → 目視確認
-  await page.click('#btnBatchConfirmAssumed'); await page.waitForTimeout(400);
+  // ---- 仮定をまとめて確定（確認の窓）→ 作り直し → ④ のチェック
+  await dlgAuto(false);
+  await page.click('#btnBatchConfirmAssumed'); await dlgOpen(); await page.waitForTimeout(400);
+  await shot('10a_batch_dialog', '#appDialog', 6);
+  await page.click('#dlgOk'); await dlgAuto(true); await page.waitForTimeout(500);
   await shot('10b_gate_rebuild', '#pinned-action-bar', 4);
+  await shot('10e_stale', '#three-container', 0);
   await page.click('#btnBuild3D'); await waitBuilt();
   await shot('10c_gate_check', '#pinned-action-bar', 4);
   await page.check('#chkHumanApproved'); await page.waitForTimeout(400);
   await shot('10d_gate_ok', '#pinned-action-bar', 4);
-  await page.click('#btnFitView'); await page.waitForTimeout(400);
+  const [dlStep] = await Promise.all([page.waitForEvent('download'), page.click('#btnSaveVerifiedStep')]);
+  console.log('確定 STEP のファイル名:', dlStep.suggestedFilename());
+  await page.waitForTimeout(400);
+  await page.locator('#left-scroll').evaluate((el) => { el.scrollTop = 0; });
   await shot('11_all_clear');
 
-  // ---- 12. 止まる例: 規格マスターに無いフランジ・閉止板の厚さが無いフランジ
+  // ---- 18. × で消したあとの「元に戻す」
+  await openCard('card-step2', false);
+  await page.locator('#left-scroll').evaluate((el) => { el.scrollTop = 0; });
+  await page.locator('#recipe-bodies-list [data-b-del]').last().click(); await page.waitForTimeout(400);
+  await page.locator('#left-scroll').evaluate((el) => { el.scrollTop = 0; });
+  await shot('18_undo', ['#card-step3 > h3', '#undo-bar'], 8);
+  await page.click('#btnUndoDelete'); await page.waitForTimeout(300);
+
+  // ---- 12. 規格の表に無いフランジ（3D に入らない）・閉止板の厚さが表に無いフランジ
   const bad = ans.replace('"rating": "10K", "nominalSize": "100A"', '"rating": "30K", "nominalSize": "100A"')
     .replace('"nominalSize": "50A", "facing": "FF",\n      "hasBlindFlange": false', '"nominalSize": "50A", "facing": "FF",\n      "hasBlindFlange": true');
-  if (bad === ans) console.log('WARN: 止まる例の置き換えに失敗');
+  if (bad === ans) console.log('WARN: 「規格の表に無い例」の置き換えに失敗');
   await paste(bad); await waitBuilt();
-  await page.setViewportSize({ width: W, height: 2100 }); await page.waitForTimeout(600);
+  await openCard('card-step2', false);
+  await page.setViewportSize({ width: W, height: 2500 }); await page.waitForTimeout(600);
   await shot('12_flange_ng', ['#recipe-flanges-list .item-row:nth-of-type(1)', '#recipe-flanges-list .item-row:nth-of-type(3)'], 10);
   await page.setViewportSize({ width: W, height: H }); await page.waitForTimeout(600);
   await shot('12b_gate_ng', '#pinned-action-bar', 4);
+
+  // ---- 20. 図面の円と規格が合わない例・同じ円にフランジが 2 件
+  const cross = ans.replace('"nominalSize": "100A", "facing": "FF"', '"nominalSize": "50A", "facing": "FF"').replace('"nozzleId": "N3"', '"nozzleId": "N2"');
+  if (cross === ans) console.log('WARN: 「見比べの例」の置き換えに失敗');
+  await paste(cross); await waitBuilt();
+  await openCard('card-step2', false);
+  await page.setViewportSize({ width: W, height: 2500 }); await page.waitForTimeout(600);
+  await shot('20_cross_ng', ['#recipe-flanges-list .item-row:nth-of-type(1)', '#recipe-flanges-list .item-row:nth-of-type(2)'], 10);
+  await page.setViewportSize({ width: W, height: H }); await page.waitForTimeout(600);
   await paste(ans); await waitBuilt();
 
-  // ---- 13. 詳細・管理
+  // ---- 13〜16. 設定・記録
   await page.click('#btnToggleAdmin'); await page.waitForTimeout(500);
   await shot('13_admin_audit', '#adminDrawer', 0);
   for (const [n, t] of [['14_admin_filters', 'dp-filters'], ['15_admin_master', 'dp-flange'], ['16_admin_tools', 'dp-tools']]) {
     await page.click(`.drawer-tab[data-dpane="${t}"]`); await page.waitForTimeout(400);
     await shot(n, '#adminDrawer', 0);
   }
+
+  // ---- 17. 規格マスターの取り込み: 確認済の寸法が変わるときの確認（差の一覧）。撮ったあと「取り込まない」
+  await page.click('.drawer-tab[data-dpane="dp-flange"]'); await page.waitForTimeout(300);
+  const [dlCsv] = await Promise.all([page.waitForEvent('download'), page.click('#btnExportFlangeCsv')]);
+  const csvPath = path.join(OUT, '_master.csv');
+  await dlCsv.saveAs(csvPath);
+  const csvLines = fs.readFileSync(csvPath, 'utf8').replace(/^\uFEFF/, '').trim().split(/\r?\n/);
+  const target = csvLines.find((l) => l.startsWith('JIS,JIS B 2220,2012,10K,100A,FF,114.3,210,'));
+  if (!target) console.log('WARN: 規格マスターの CSV に JIS 10K 100A FF の行が見つからない');
+  else {
+    fs.writeFileSync(path.join(OUT, '_master_changed.csv'), '\uFEFF' + [csvLines[0], target.replace('10K,100A,FF,114.3,210,', '10K,100A,FF,114.3,215,')].join('\r\n'));
+    await dlgAuto(false);
+    await page.setInputFiles('#flangeCsvInput', path.join(OUT, '_master_changed.csv'));
+    await dlgOpen(); await page.waitForTimeout(400);
+    await shot('17_master_diff', '#appDialog', 6);
+    await page.click('#dlgCancel'); await dlgAuto(true);
+  }
+  await page.click('#btnCloseAdmin'); await page.waitForTimeout(300);
+
+  // ---- 12c. 黒い窓が閉じられたときの赤い帯（/api/health に応答しないようにして再現）
+  fake.healthFail = true;
+  await page.waitForFunction(() => document.getElementById('server-down-bar').classList.contains('show'), null, { timeout: 30000 });
+  await page.waitForTimeout(600);
+  await shot('12c_server_down', ['header', '#server-down-bar', '#step-strip'], 0);
+  fake.healthFail = false;
+  await page.waitForFunction(() => !document.getElementById('server-down-bar').classList.contains('show'), null, { timeout: 30000 });
+
+  // ---- 12e. 図面を開く前からコピーしてあった回答（自動では読み込まず、ボタンで知らせる）
+  fake.clip = { ok: true, hash: 'hPending', isRecipeCandidate: true, text: ans };
+  await start();
+  await loadDxf(sampleDxf);
+  await page.waitForSelector('#btnLoadPendingClip', { timeout: 15000 }).catch(() => console.log('WARN: 「これを読み込む」が出ない'));
+  await openCard('card-step1', false); await page.waitForTimeout(300);
+  await shot('12e_pending_clip', '#card-step2', 14);
+  fake.clip = { ok: true, hash: 'h0', isRecipeCandidate: false, text: '' };
+
+  // ---- 12f. 別の図面への回答（照合番号が違う）
+  await start();
+  await loadDxf(sampleDxf);
+  await dlgAuto(false);
+  await paste(ans.replace('"schema": "v8_recipe",', '"schema": "v8_recipe",\n  "extractionId": "X123abc-0000aaaa",'));
+  await dlgOpen(); await page.waitForTimeout(400);
+  await shot('12f_other_drawing', '#appDialog', 6);
+  await page.click('#dlgOk'); await dlgAuto(true);
+
+  // ---- 12d. 読み取りエラーのある DXF（練習用の図面の終わりを切り落としたもの）
+  const cutPath = path.join(OUT, '_cut_sample.dxf');
+  fs.writeFileSync(cutPath, fs.readFileSync(sampleDxf).subarray(0, 60000));
+  await start();
+  await page.setInputFiles('#fileInput', cutPath);
+  await page.waitForFunction(() => /読み取りエラー/.test(document.getElementById('dxf-struct-note').textContent), null, { timeout: 30000 })
+    .then(async () => { await page.waitForTimeout(600); await shot('12d_read_error', '#card-step1', 14); })
+    .catch(() => console.log('WARN: 読み取りエラーの表示が出ない（12d_read_error は撮れていない）'));
+
+  // ---- 21. index.html を直接開いたときの案内（黒い窓を通さない file:// で開く）
+  const ctx2 = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 2 });
+  const page2 = await ctx2.newPage();
+  await page2.goto('file://' + path.join(APP, 'index.html')); await page2.waitForTimeout(800);
+  await page2.screenshot({ path: path.join(OUT, '21_file_proto.png'), clip: { x: 0, y: 0, width: 880, height: 230 } });
+  console.log('shot 21_file_proto');
+
+  console.log('画面内の窓:', notices.length, '件');
   await browser.close();
 })().catch((e) => { console.error(e); process.exit(1); });

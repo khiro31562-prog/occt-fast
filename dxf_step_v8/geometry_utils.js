@@ -1045,12 +1045,18 @@ export function suggestSmartFilterDefaults(parsedData) {
   const hideLinetypes = new Set();
   const hideColors = new Set();
   const reasons = [];
+  // 「外周枠らしい」条件には当たったが、外さなかったレイヤーとその理由（{ layer, why, message }）
+  const notHidden = [];
+  // 図枠・表題欄らしいが、レイヤー単位では外せないもの（共有レイヤーに配置されたブロックなど。{ kind, name, count, layers }）
+  const suspects = [];
 
-  if (!parsedData) return { hideLayers, hideLinetypes, hideColors, reasons };
+  if (!parsedData) return { hideLayers, hideLinetypes, hideColors, reasons, notHidden, suspects };
 
   const totalW = Math.max(parsedData.bbox?.width || 1, 1);
   const totalH = Math.max(parsedData.bbox?.height || 1, 1);
-  const frameNameRe = /(付図|図枠|表題|枠|TITLE|BORDER|FRAME|LOGO|HATCH)/i;
+  // 英字の SHEET / T-BLOCK は、前が英字でないときだけ（TUBESHEET＝管板、OUTLETBLOCK などを巻き込まない）。
+  // 「REV」「TB」単独は、REVOLVE・STB などに当たりやすいので入れていない。
+  const frameNameRe = /(付図|図枠|表題|標題|タイトル|枠|客先|社名|改訂|TITLE|BORDER|FRAME|LOGO|HATCH|WAKU|FORMAT|(?:^|[^A-Z])(?:T-?BLOCK|SHEET))/i;
 
   for (const l of parsedData.layers || []) {
     if (frameNameRe.test(l.name)) {
@@ -1060,18 +1066,14 @@ export function suggestSmartFilterDefaults(parsedData) {
   }
 
   const layerSpanCount = new Map();
+  const layersWithCircle = new Set();
   for (const ent of parsedData.entities || []) {
+    if (ent.rawType === "CIRCLE" && ent.geometry?.center) layersWithCircle.add(ent.layer);
     if (ent.rawType !== "LINE" || !ent.geometry?.start || !ent.geometry?.end) continue;
     const dx = Math.abs(ent.geometry.end.x - ent.geometry.start.x);
     const dy = Math.abs(ent.geometry.end.y - ent.geometry.start.y);
     if (dx >= totalW * 0.88 || dy >= totalH * 0.88) {
       layerSpanCount.set(ent.layer, (layerSpanCount.get(ent.layer) || 0) + 1);
-    }
-  }
-  for (const l of parsedData.layers || []) {
-    if (l.count <= 20 && (layerSpanCount.get(l.name) || 0) >= 2 && !hideLayers.has(l.name)) {
-      hideLayers.add(l.name);
-      reasons.push(`レイヤー '${l.name}' (図面外周枠と推定)`);
     }
   }
 
@@ -1081,7 +1083,70 @@ export function suggestSmartFilterDefaults(parsedData) {
     }
   }
 
-  return { hideLayers, hideLinetypes, hideColors, reasons };
+  // 画面側の既定の表示条件（名前で外したレイヤー・CAD 側で OFF/フリーズのレイヤー・実線以外の線種を外す）に合わせて、
+  // 「さらに extraHidden のレイヤーを外したとき」に表示される要素を求める。
+  const cadHidden = new Set((parsedData.layers || []).filter((l) => l.isOff || l.isFrozen).map((l) => l.name));
+  const visibleWith = (extraHidden) => (parsedData.entities || []).filter((e) => {
+    const off = (name) => hideLayers.has(name) || cadHidden.has(name) || extraHidden.has(name);
+    if (off(e.layer) || (e.ownerLayers || []).some(off)) return false;
+    if (hideLinetypes.has(e.effectiveLinetype)) return false;
+    return true;
+  });
+  const loopCountWith = (extraHidden) => detectAutoLoopsAndCircles(
+    visibleWith(extraHidden).filter((e) => !(e.fromDimension || e.annotationOnly)), 0.05, true).loops.length;
+
+  // 「図面の端から端まで届く線が 2 本以上ある、要素の少ないレイヤー」は外周枠とみなして外す。ただし次の場合は外さない:
+  //   - そのレイヤーに円がある（枠ではなく、ノズル付きの本体外形である可能性が高い）
+  //   - 外すと閉じた輪郭が 1 つも残らなくなる（枠の無い図面で、本体外形そのものを外してしまう）
+  // 外さなかった場合は notHidden に理由を残す（黙って判断を変えない）。
+  const spanHidden = new Set();
+  for (const l of parsedData.layers || []) {
+    if (!(l.count <= 20 && (layerSpanCount.get(l.name) || 0) >= 2 && !hideLayers.has(l.name))) continue;
+    if (cadHidden.has(l.name)) continue; // CAD 側ですでに非表示。画面側で「CAD側でOFF/フリーズ」として外される
+    if (layersWithCircle.has(l.name)) {
+      notHidden.push({
+        layer: l.name,
+        why: "HAS_CIRCLES",
+        message: `レイヤー '${l.name}' には図面の端から端まで届く線がありますが、円（ノズルなど）もあるため、外周枠としては外していません。`
+      });
+      continue;
+    }
+    const trial = new Set(spanHidden);
+    trial.add(l.name);
+    if (loopCountWith(trial) === 0 && loopCountWith(spanHidden) > 0) {
+      notHidden.push({
+        layer: l.name,
+        why: "WOULD_LEAVE_NO_LOOP",
+        message: `レイヤー '${l.name}' には図面の端から端まで届く線がありますが、外すと閉じた輪郭が 1 つも残らないため、外周枠としては外していません。`
+      });
+      continue;
+    }
+    spanHidden.add(l.name);
+    reasons.push(`レイヤー '${l.name}' (図面外周枠と推定)`);
+  }
+  for (const name of spanHidden) hideLayers.add(name);
+
+  // 図枠・表題欄らしい名前のブロックが、外されないレイヤーに配置されて表示される場合。
+  // 外すかどうかはレイヤー単位なので、ほかの図形と共有しているレイヤーごと外すことはしない。
+  // 代わりに suspects で知らせ、画面で「図枠らしいブロックが表示されています」と示せるようにする。
+  const blockHits = new Map();
+  for (const e of visibleWith(new Set())) {
+    if (!Array.isArray(e.blockPath) || e.blockPath.length === 0) continue;
+    for (const seg of e.blockPath) {
+      // blockPath の要素は「ブロック名(配置した要素のID)」
+      const cut = String(seg).lastIndexOf("(");
+      const bName = cut > 0 ? String(seg).slice(0, cut) : String(seg);
+      if (bName.startsWith("*") || !frameNameRe.test(bName)) continue; // *D# / *T# などの無名ブロックは対象外
+      const hit = blockHits.get(bName) || { kind: "block", name: bName, count: 0, layers: new Set() };
+      hit.count++;
+      hit.layers.add(e.layer);
+      blockHits.set(bName, hit);
+      break;
+    }
+  }
+  for (const hit of blockHits.values()) suspects.push({ kind: hit.kind, name: hit.name, count: hit.count, layers: Array.from(hit.layers) });
+
+  return { hideLayers, hideLinetypes, hideColors, reasons, notHidden, suspects };
 }
 
 /**
@@ -1107,11 +1172,20 @@ export function detectAutoLoopsAndCircles(visibleEntities, eps = 0.05, includeBr
   const prims = [];
   const rawCircles = [];
 
+  // 座標・半径が数字でない／無限大の要素は、節点を作れないので使わない
+  //（通常は DXF 読み取り側で除かれている。ここでも守るのは、1 件混ざるだけで検出が終わらなくなるため）。
+  const finitePt = (q) => Boolean(q) && Number.isFinite(q.x) && Number.isFinite(q.y);
+  let maxAbsCoord = 0;
   for (const ent of visibleEntities) {
     if (ent.rawType === "CIRCLE" && ent.geometry?.center && ent.geometry?.radius > 0) {
-      rawCircles.push(ent);
+      if (finitePt(ent.geometry.center) && Number.isFinite(ent.geometry.radius)) rawCircles.push(ent);
     } else if (["LINE", "ARC", "LWPOLYLINE", "POLYLINE"].includes(ent.rawType)) {
-      prims.push(...extractPrimitivesFromEntity(ent));
+      for (const p of extractPrimitivesFromEntity(ent)) {
+        if (!finitePt(p.start) || !finitePt(p.end)) continue;
+        if (p.type === "ARC" && (!finitePt(p.center) || !Number.isFinite(p.radius))) continue;
+        prims.push(p);
+        maxAbsCoord = Math.max(maxAbsCoord, Math.abs(p.start.x), Math.abs(p.start.y), Math.abs(p.end.x), Math.abs(p.end.y));
+      }
     }
   }
 
@@ -1144,14 +1218,19 @@ export function detectAutoLoopsAndCircles(visibleEntities, eps = 0.05, includeBr
   // 端点の同一視（距離 eps 以内）: 格子ハッシュで近傍セルだけを調べる（全ノード総当たりの O(n²) を回避）。
   // 従来と同じく「eps 以内で最も先に登録されたノード」へ合流させる。
   const nodes = [];
-  const cellSize = eps > 0 ? eps : 1e-9;
+  // 格子の大きさは eps 以上、かつ「最大座標の 10 億分の 1」以上にする。
+  // 格子番号（座標 ÷ 格子の大きさ）が 2^53 を超えると ±1 が区別できなくなり、隣のセルを調べられない
+  //（例: 世界座標 X=35,000,000 の図面で eps=0）。格子が eps より大きくても、隣接セルまで調べるので eps 以内の節点は必ず見つかる。
+  const cellSize = Math.max(eps, 1e-9 * maxAbsCoord) || 1e-9;
   const nodeGrid = new Map();
+  const NODE_CELL_OFFSETS = [-1, 0, 1];
   function getOrCreateNode(pt) {
     const ix = Math.floor(pt.x / cellSize), iy = Math.floor(pt.y / cellSize);
     let best = -1;
-    for (let gx = ix - 1; gx <= ix + 1; gx++) {
-      for (let gy = iy - 1; gy <= iy + 1; gy++) {
-        const bucket = nodeGrid.get(`${gx}_${gy}`);
+    // 「gx++」で回すと、格子番号が巨大なとき（1e308 ÷ eps など）に値が変わらず永久に終わらない。固定の差分で回す。
+    for (const ox of NODE_CELL_OFFSETS) {
+      for (const oy of NODE_CELL_OFFSETS) {
+        const bucket = nodeGrid.get(`${ix + ox}_${iy + oy}`);
         if (!bucket) continue;
         for (const ni of bucket) {
           if ((best === -1 || ni < best) && dist2D(nodes[ni], pt) <= eps) best = ni;
@@ -1358,6 +1437,8 @@ export function detectAutoLoopsAndCircles(visibleEntities, eps = 0.05, includeBr
       widthRaw,
       heightRaw,
       areaRaw,
+      // 外周にまとめたとき使わなかった内側の辺の本数（区画線・共有している壁など）。単純な閉ループでは 0。
+      droppedInnerEdges: 0,
       loop: orderedLoop
     };
   }
@@ -1439,6 +1520,11 @@ export function detectAutoLoopsAndCircles(visibleEntities, eps = 0.05, includeBr
         if (obEdges && obEdges.length >= 3) {
           const rec = buildLoopRecordFromEdgeIndices(obEdges, "OUTER_BOUNDARY");
           if (rec) {
+            // 枝を払った後に残った辺のうち、外周に使わなかったもの＝外周の内側にある区画線など。
+            // どの輪郭を出すかは変えず、「内側に線がある」ことだけを記録する（画面で「区画線あり」と示せるように）。
+            const coreEdges = new Set();
+            for (const list of filteredAdj.values()) for (const item of list) coreEdges.add(item.ei);
+            rec.droppedInnerEdges = Math.max(0, coreEdges.size - new Set(obEdges).size);
             detectedLoopEntries.push(rec);
             result.stats.outerBoundaryCount++;
             extractedOuter = true;
@@ -1526,9 +1612,16 @@ export function extractQuickNumericCandidates(entities) {
  * 【V6】同心円およびフランジボルト穴リングを1つのノズル/円グループ (N1, N2...) へ統合
  *
  * 計算ロジック・前提条件:
- *   1. 同心判定: 中心距離 d <= max(2*eps, 0.08 * R_parent) を同一中心リングとして統合。
+ *   1. 同心判定: 中心距離 d <= max(2*eps, 0.08 * min(R_parent, R_child)) を同一中心リングとして統合。
+ *      （小さい方の半径で判定する。大きい方で判定すると、丸いタンク(R=1500)の中心から 36 ずれたノズルまで「同心」になる）
  *   2. ボルト穴リング判定: R_child <= 0.25 * R_parent かつ 0.45*R_parent <= d <= 0.96*R_parent の小円群のうち、
  *      半径・中心距離がともに ±18% 以内で一致する小円が 4個以上 揃う場合のみ「フランジのボルト穴群」として統合する。
+ *      さらに次をすべて満たすこと（丸いタンクに載ったノズルをボルト穴と読まないため）:
+ *        a. PCD 半径が中央値の ±3%、穴の半径が中央値の ±5% にそろっている（そろわない円は穴に数えない）
+ *        b. 穴とみなす円が、自分と同心の別の円（ノズルの内径など）を持たない
+ *        c. 角度の間隔が等間隔（最小間隔の整数倍。欠けた穴は許す。ずれは間隔の ±10% まで）で、1 周分の穴数の半分以上が描かれている
+ *        d. 穴とみなす円が、親より小さい別の円（同心でない）のボルト穴位置に載っていない（その小さい円の穴として扱う）
+ *   3. 許容差に使う eps は、円の半径の 20% で頭打ちにする（メートル単位の図面で eps=0.05 が円より大きくなる場合の誤統合を防ぐ）。
  *   適用範囲: 溢れ防止槽(φ355等)の内部に置かれた異径の独立ノズル(100A/50A/32A等)は4個以上の等径リングを作らないため、
  *            誤統合されず独立した N グループとして保持される。
  */
@@ -1536,14 +1629,18 @@ export function clusterNozzleCircles(rawCircles, eps = 0.05) {
   if (!Array.isArray(rawCircles) || rawCircles.length === 0) return [];
 
   // 【V7修正】重複作図された同一円（中心距離・半径差がともに許容差以内）を事前に1個へ統合し、ボルト穴の過剰カウント(例: 8穴→9穴)を防止
+  // eps は図面単位の絶対値。円が小さい図面（メートル単位など）では eps の方が円より大きくなり、
+  // 「同じ円」「同心」の判定が別の円まで巻き込む。円の半径の 20% を上限にして使う（mm 単位の通常の図面では従来と同じ値になる）。
+  const epsFor = (r) => Math.min(eps * 2, r * 0.2);
   const uniqueCircles = [];
   for (const c of rawCircles) {
     const cc = c.geometry?.center;
     const cr = c.geometry?.radius;
-    if (!cc || !(cr > 0)) continue;
+    if (!cc || !(cr > 0) || !Number.isFinite(cr) || !Number.isFinite(cc.x) || !Number.isFinite(cc.y)) continue;
     let isDup = false;
     for (const u of uniqueCircles) {
-      const tol = Math.max(eps * 2, Math.min(cr, u.geometry.radius) * 0.03);
+      const minR = Math.min(cr, u.geometry.radius);
+      const tol = Math.max(epsFor(minR), minR * 0.03);
       if (dist2D(cc, u.geometry.center) <= tol && Math.abs(cr - u.geometry.radius) <= tol) {
         isDup = true;
         break;
@@ -1557,6 +1654,46 @@ export function clusterNozzleCircles(rawCircles, eps = 0.05) {
   );
   const used = new Uint8Array(sorted.length);
   const groups = [];
+  // 「自分と同心の別の円を持つか」（ボルト穴の確認 b 用）。同じ円を何度も調べないよう結果を覚えておく
+  // 全部の円を総当たりしないよう、中心の X 座標順に並べた一覧から近い円だけを調べる（許容差は最大でも半径の 20%）
+  const ownConcentricMemo = new Map();
+  let circlesByX = null;
+  const hasOwnConcentric = (bEnt) => {
+    if (ownConcentricMemo.has(bEnt)) return ownConcentricMemo.get(bEnt);
+    if (!circlesByX) circlesByX = [...sorted].sort((a, b) => a.geometry.center.x - b.geometry.center.x);
+    const bc = bEnt.geometry.center;
+    const reach = bEnt.geometry.radius * 0.2;
+    let lo = 0, hi = circlesByX.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (circlesByX[mid].geometry.center.x < bc.x - reach) lo = mid + 1; else hi = mid;
+    }
+    let found = false;
+    for (let q = lo; q < circlesByX.length && circlesByX[q].geometry.center.x <= bc.x + reach; q++) {
+      const o = circlesByX[q];
+      if (o === bEnt) continue;
+      const minR = Math.min(o.geometry.radius, bEnt.geometry.radius);
+      if (dist2D(o.geometry.center, bc) <= Math.max(epsFor(minR), minR * 0.08)) { found = true; break; }
+    }
+    ownConcentricMemo.set(bEnt, found);
+    return found;
+  };
+  // 円 bEnt が「ボルト穴の位置」に載っている円の一覧（確認 d 用）。親より小さい別の円のボルト穴位置にある円は、
+  // その小さい円（タンク上のノズルのフランジ）の穴であって、大きい円（タンク本体）の穴ではない。
+  const hostMemo = new Map();
+  const boltHostsOf = (bEnt) => {
+    if (hostMemo.has(bEnt)) return hostMemo.get(bEnt);
+    const br = bEnt.geometry.radius;
+    const hosts = [];
+    // sorted は半径の大きい順。穴の 4 倍以上の半径を持つ円（先頭側）だけが対象
+    for (let q = 0; q < sorted.length && sorted[q].geometry.radius * 0.25 >= br; q++) {
+      const qr = sorted[q].geometry.radius;
+      const dq = dist2D(sorted[q].geometry.center, bEnt.geometry.center);
+      if (dq >= qr * 0.45 && dq <= qr * 0.96 && dq + br <= qr + Math.max(epsFor(br), qr * 0.05)) hosts.push(sorted[q]);
+    }
+    hostMemo.set(bEnt, hosts);
+    return hosts;
+  };
 
   for (let i = 0; i < sorted.length; i++) {
     if (used[i]) continue;
@@ -1575,7 +1712,8 @@ export function clusterNozzleCircles(rawCircles, eps = 0.05) {
       const cr = ch.geometry.radius;
       const d = dist2D(pc, cc);
 
-      if (d <= Math.max(eps * 2, pr * 0.08)) {
+      // 同心: 小さい方の円（cr <= pr）の半径を基準にする
+      if (d <= Math.max(epsFor(cr), cr * 0.08)) {
         used[j] = 1;
         concentric.push(ch);
       } else if (
@@ -1591,8 +1729,9 @@ export function clusterNozzleCircles(rawCircles, eps = 0.05) {
     // ボルト穴リング（4個以上のほぼ同径・同PCD円群）のみを親フランジへ吸収＋同一角度重複(5度以内)を除外
     const bolts = [];
     const localUsed = new Set();
+    const triedTight = new Set(); // 確認 a〜d で不合格になった集まりの円。同じ集まりを起点を変えて何度も調べ直さない
     for (let a = 0; a < candBolts.length; a++) {
-      if (localUsed.has(a)) continue;
+      if (localUsed.has(a) || triedTight.has(a)) continue;
       const ca = candBolts[a];
       const ring = [a];
       for (let b = a + 1; b < candBolts.length; b++) {
@@ -1605,20 +1744,57 @@ export function clusterNozzleCircles(rawCircles, eps = 0.05) {
           ring.push(b);
         }
       }
-      if (ring.length >= 4) {
-        const seenAngles = [];
-        for (const k of ring) {
-          localUsed.add(k);
-          used[candBolts[k].j] = 1;
-          const bEnt = candBolts[k].ent;
-          const ang = ((Math.atan2(bEnt.geometry.center.y - pc.y, bEnt.geometry.center.x - pc.x) * 180) / Math.PI + 360) % 360;
-          const dupAng = seenAngles.some((ua) => Math.min(Math.abs(ang - ua), 360 - Math.abs(ang - ua)) < 5.0);
-          if (!dupAng) {
-            seenAngles.push(ang);
-            bolts.push(candBolts[k]);
-          }
+      if (ring.length < 4) continue;
+
+      // --- ボルト穴らしさの確認（a〜d。満たさなければ吸収せず、それぞれ独立した円として残す）---
+      // a. 本物のボルト穴は同じ PCD 上の同じ径。中央値にそろっている円だけを穴の候補にする
+      const median = (vals) => { const sv = [...vals].sort((x, y) => x - y); return sv[Math.floor(sv.length / 2)]; };
+      const dMed = median(ring.map((k) => candBolts[k].d));
+      const rMed = median(ring.map((k) => candBolts[k].r));
+      const dTol = Math.max(epsFor(rMed), dMed * 0.03);
+      const rTol = Math.max(epsFor(rMed) * 0.5, rMed * 0.05);
+      // b. 自分と同心の別の円を持つ円は、それ自体がノズル（内径＋フランジ外径など）なので穴ではない
+      // d. この親より小さい、同心でない別の円のボルト穴位置にある円は、その小さい円の穴なので取らない
+      const belongsToSmaller = (bEnt) => boltHostsOf(bEnt).some((q) =>
+        q.geometry.radius < pr && dist2D(q.geometry.center, pc) > Math.max(epsFor(q.geometry.radius), q.geometry.radius * 0.08));
+      const tight = ring.filter((k) => Math.abs(candBolts[k].d - dMed) <= dTol && Math.abs(candBolts[k].r - rMed) <= rTol);
+      const members = tight.length >= 4 ? tight.filter((k) => !hasOwnConcentric(candBolts[k].ent) && !belongsToSmaller(candBolts[k].ent)) : [];
+      if (members.length < 4) {
+        for (const k of tight) triedTight.add(k);
+        continue;
+      }
+
+      // 同一角度の重複(5度以内)を除外
+      const seenAngles = [];
+      const ringBolts = [];
+      for (const k of members) {
+        const bEnt = candBolts[k].ent;
+        const ang = ((Math.atan2(bEnt.geometry.center.y - pc.y, bEnt.geometry.center.x - pc.x) * 180) / Math.PI + 360) % 360;
+        const dupAng = seenAngles.some((ua) => Math.min(Math.abs(ang - ua), 360 - Math.abs(ang - ua)) < 5.0);
+        if (!dupAng) {
+          seenAngles.push(ang);
+          ringBolts.push(candBolts[k]);
         }
       }
+      // c. 等間隔か: 隣り合う角度の差が、最小の差から決まる間隔（360°/N）の整数倍になっていること
+      //    （一部の穴が他の図形に隠れて欠けている場合は許す。不ぞろいに並んだ円は穴ではない）
+      const angs = [...seenAngles].sort((x, y) => x - y);
+      const gaps = angs.map((av, idx) => (idx + 1 < angs.length ? angs[idx + 1] - av : angs[0] + 360 - av));
+      //    さらに、その間隔で 1 周したときの穴数 N の半分以上が実際に描かれていること（まばらな円の偶然の一致を除く）
+      const holeCountFull = Math.max(1, Math.round(360 / Math.min(...gaps)));
+      const pitch = 360 / holeCountFull;
+      const evenPitch = angs.length >= 3 && angs.length * 2 >= holeCountFull &&
+        gaps.every((gp) => Math.abs(gp - Math.max(1, Math.round(gp / pitch)) * pitch) <= pitch * 0.1);
+      if (!evenPitch) {
+        for (const k of tight) triedTight.add(k);
+        continue;
+      }
+
+      for (const k of members) {
+        localUsed.add(k);
+        used[candBolts[k].j] = 1;
+      }
+      bolts.push(...ringBolts);
     }
 
     const memberEnts = [...concentric, ...bolts.map((b) => b.ent)];
@@ -1788,6 +1964,65 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
     nz.isArcComposed = arcCircleIdSet.has(nz.parentEntityId);
   }
 
+  // --- 図面の大きさの目安（許容差を図面単位の固定値にしないため）---
+  // 文字の高さの中央値: 表の行分け・近くのラベル探しの基準にする（メートル単位の図面でも、文字 100 の図面でも同じ考え方で働く）
+  const medianOf = (vals) => {
+    const sv = vals.filter((v) => Number.isFinite(v) && v > 0).sort((x, y) => x - y);
+    return sv.length > 0 ? sv[Math.floor(sv.length / 2)] : null;
+  };
+  const medianTextH = medianOf(visibleTexts.map((te) => te.text.height));
+  // 表示中の要素全体の外接矩形
+  let visMinX = Infinity, visMinY = Infinity, visMaxX = -Infinity, visMaxY = -Infinity;
+  for (const e of visibleEntities) {
+    const bb = getEntityBBox(e);
+    if (!bb) continue;
+    if (bb.minX < visMinX) visMinX = bb.minX;
+    if (bb.minY < visMinY) visMinY = bb.minY;
+    if (bb.maxX > visMaxX) visMaxX = bb.maxX;
+    if (bb.maxY > visMaxY) visMaxY = bb.maxY;
+  }
+  const visW = Number.isFinite(visMinX) ? visMaxX - visMinX : 0;
+  const visH = Number.isFinite(visMinY) ? visMaxY - visMinY : 0;
+  const visDiag = Math.hypot(visW, visH);
+
+  // 表の罫線判定用: 水平・垂直の線分（LINE とポリラインの直線区間）。必要になったときだけ集める
+  let axisLines = null;
+  const getAxisLines = () => {
+    if (axisLines) return axisLines;
+    axisLines = { h: [], v: [] };
+    for (const e of visibleEntities) {
+      if (e.rawType !== "LINE" && e.rawType !== "LWPOLYLINE" && e.rawType !== "POLYLINE") continue;
+      for (const pr of extractPrimitivesFromEntity(e)) {
+        if (pr.type !== "LINE") continue;
+        const dx = Math.abs(pr.end.x - pr.start.x), dy = Math.abs(pr.end.y - pr.start.y);
+        if (dy <= dx * 1e-3) axisLines.h.push({ at: (pr.start.y + pr.end.y) / 2, a: Math.min(pr.start.x, pr.end.x), b: Math.max(pr.start.x, pr.end.x) });
+        else if (dx <= dy * 1e-3) axisLines.v.push({ at: (pr.start.x + pr.end.x) / 2, a: Math.min(pr.start.y, pr.end.y), b: Math.max(pr.start.y, pr.end.y) });
+      }
+    }
+    return axisLines;
+  };
+  // 矩形 b の内側を端から端まで横切る罫線（水平＋垂直）の本数。同じ高さで途切れ途切れに描かれた線は合算して 1 本と数える。
+  const countInteriorRulings = (b) => {
+    const lines = getAxisLines();
+    const count = (list, lo, hi, from, to) => {
+      const span = to - from;
+      const edgeTol = (hi - lo) * 0.02; // 枠線そのもの（上下・左右の辺）は数えない
+      const cover = new Map();
+      for (const ln of list) {
+        if (ln.at <= lo + edgeTol || ln.at >= hi - edgeTol) continue;
+        const len = Math.min(ln.b, to) - Math.max(ln.a, from);
+        if (len <= 0) continue;
+        const key = Math.round((ln.at - lo) / ((hi - lo) * 0.005));
+        cover.set(key, (cover.get(key) || 0) + len);
+      }
+      let n = 0;
+      for (const len of cover.values()) if (len >= span * 0.9) n++;
+      return n;
+    };
+    if (!(b.width > 0) || !(b.height > 0)) return 0;
+    return count(lines.h, b.minY, b.maxY, b.minX, b.maxX) + count(lines.v, b.minX, b.maxX, b.minY, b.maxY);
+  };
+
   // 表枠 T1, T2... と 本体ループ L1, L2... の堅牢分離
   const tableHeaderRe = /(No\.|名称|仕様・規格|材質|タンク仕様|躯体寸法|内空寸法|容積：|容量：)/i;
   const bodyLoops = [];
@@ -1818,13 +2053,19 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
     const hasTableKeyword = insideTextValues.some((v) => tableHeaderRe.test(v));
     const isAcadTable = acadTableIds.size > 0 && Array.isArray(lp.entityIds) && lp.entityIds.length > 0 &&
       lp.entityIds.every((id) => acadTableIds.has(id));
+    // 4 辺の矩形を「文字が多い」だけで表にすると、ラベルの多い正面図・側面図（HHL / N1 / DRAIN …）が
+    // 本体候補から消えて高さを参照できなくなる。表とみなすのは、見出し語があるか、内側に罫線（端から端までの線）が
+    // 2 本以上ある場合だけにする。どちらも無ければ本体候補のまま残し、tableCandidate で「表かもしれない」と示す。
+    const manyTexts = insideNozzleCount === 0 && (insideTextValues.length >= 15 || (lp.segmentCount === 4 && insideTextValues.length >= 8));
+    const looksLikeTextBox = rectRatio >= 0.92 && insideFlangeCount === 0 && manyTexts;
+    const needsRulings = lp.segmentCount === 4;
+    const hasRulings = looksLikeTextBox && needsRulings ? countInteriorRulings(b) >= 2 : false;
     const isTableFrame = isAcadTable ||
       rectRatio >= 0.92 &&
       insideFlangeCount === 0 &&
       (
         (hasTableKeyword && insideTextValues.length >= 4) ||
-        (lp.segmentCount === 4 && insideNozzleCount === 0 && insideTextValues.length >= 8) ||
-        (insideNozzleCount === 0 && insideTextValues.length >= 15)
+        (manyTexts && (!needsRulings || hasRulings))
       );
 
     if (isTableFrame) {
@@ -1838,8 +2079,24 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
         ...lp,
         insideTextCount: insideTextValues.length,
         insideCircleCount: insideNozzleCount,
-        insideFlangeCount
+        insideFlangeCount,
+        tableCandidate: looksLikeTextBox,
+        maybeFrame: false
       });
+    }
+  }
+
+  // 図枠かもしれない輪郭の目印（目印だけ。除外も番号の付け替えもしない）:
+  // 4 辺の矩形で、ほかの輪郭を内側に含み、表示中の図形全体の幅・高さの 85% 以上を占めるもの。
+  if (visW > 0 && visH > 0) {
+    for (const lp of bodyLoops) {
+      const b = lp.bbox;
+      const rectRatio = (b.width * b.height) > 0 ? lp.areaRaw / (b.width * b.height) : 0;
+      if (lp.segmentCount !== 4 || rectRatio < 0.98) continue;
+      if (b.width < visW * 0.85 || b.height < visH * 0.85) continue;
+      lp.maybeFrame = base.loops.some((o) => o.bbox !== b &&
+        o.bbox.minX >= b.minX && o.bbox.maxX <= b.maxX && o.bbox.minY >= b.minY && o.bbox.maxY <= b.maxY &&
+        (o.bbox.width < b.width || o.bbox.height < b.height));
     }
   }
 
@@ -1855,16 +2112,24 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
   tables.sort((a, b) => (b.insideTextCount - a.insideTextCount) || (b.areaRaw - a.areaRaw));
   tables.forEach((tb, idx) => {
     tb.id = `T${idx + 1}`;
+    // 行分けの許容差 = その表の中の文字高さの中央値 × 0.6（無ければ図面全体の中央値、それも無ければ従来の固定値 3.0）。
+    // 固定値 3.0 のままだと、メートル単位の図面では全行が 1 行にまとまり、文字 100 の図面では少しのずれで行が割れる。
+    const tbb = tb.bbox;
+    const tableTextH = medianOf(visibleTexts
+      .filter((te) => { const q = te.geometry.position; return q.x >= tbb.minX && q.x <= tbb.maxX && q.y >= tbb.minY && q.y <= tbb.maxY; })
+      .map((te) => te.text.height)) ?? medianTextH;
     tb.parsedTable = parseTableRegionTexts(
       { id: tb.id, name: tb.id, bbox: tb.bbox },
       visibleTexts,
-      3.0
+      tableTextH ? tableTextH * 0.6 : 3.0
     );
   });
 
   // 各ノズルグループの近傍テキストを参考ヒントとして抽出
+  // 探す範囲 = 円の直径、または文字高さの 4.5 倍（文字 3 mm 程度の図面で従来の固定値 14 に相当）の大きい方
+  const labelPadMin = medianTextH ? medianTextH * 4.5 : 14;
   for (const nz of nozzles) {
-    const pad = Math.max(nz.radiusRaw * 2.0, 14);
+    const pad = Math.max(nz.radiusRaw * 2.0, labelPadMin);
     const near = [];
     for (const te of visibleTexts) {
       const p = te.geometry.position;
@@ -1878,8 +2143,16 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
     nz.nearbyLabels = near.slice(0, 3).map((x) => x.text);
   }
 
+  // 許容誤差 eps が図面の大きさに対して粗すぎる場合の注意（メートル単位の図面に既定の 0.05 を使った場合など）。
+  // 端点の同一視・二重線の判定は eps をそのまま使うので、小さな段差や近接した線がつぶれるおそれがある。
+  const toleranceWarning = eps > 0 && visDiag > 0 && eps > visDiag * 1e-3
+    ? `端点をつなぐ許容誤差（${eps}）が、表示中の図面の大きさ（対角 約 ${Number(visDiag.toPrecision(3))}）に対して大きすぎます。` +
+      `小さな段差や近い線が 1 つにつぶれて、輪郭を読み違えるおそれがあります。許容誤差を ${Number((visDiag * 1e-5).toPrecision(1))} 程度まで小さくして再抽出してください。`
+    : null;
+
   return {
     eps,
+    toleranceWarning,
     loops: bodyLoops,
     nozzles,
     tables,
