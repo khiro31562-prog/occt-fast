@@ -4,7 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "dxf_step_v8");
 const G = await import(path.join(APP, "geometry_utils.js"));
-const { buildV8PromptPackage, parseV8RecipeText } = await import(path.join(APP, "copilot_bridge.js"));
+const BR = await import(path.join(APP, "copilot_bridge.js"));
+const { buildV8PromptPackage, parseV8RecipeText } = BR;
 
 let ng = 0;
 const ok = (name, cond, extra = "") => { if (!cond) ng++; console.log(cond ? "PASS" : "FAIL", name, extra); };
@@ -60,8 +61,24 @@ ok("#24 線分 20,000 本を 5 秒以内に処理", ms < 5000 && r.unclosed.leng
   const loops = [{ id: "L1", widthRaw: 224, heightRaw: 93, bbox: { minX: 0, minY: 0, maxX: 224, maxY: 93 }, center: { x: 112, y: 46 }, segmentCount: 8 }];
   const nozzles = Array.from({ length: 60 }, (_, i) => ({ id: "N" + (i + 1), center: { x: i, y: i }, diameterRaw: 5, boltHoleCount: 0 }));
   const texts = Array.from({ length: 300 }, (_, i) => ({ text: { value: i === 290 ? "3,360" : "注記" + String.fromCharCode(65 + (i % 26)) }, geometry: { position: { x: 1000 + i, y: 1000 } } }));
-  const pkg = buildV8PromptPackage({ v6Struct: { loops, nozzles, tables: [] }, visibleTexts: texts, flangeMaster: [] });
-  eq("#20 上限超過の種類を通知", pkg.truncatedKinds, ["円 45/60件", "図面文字 180/300件"]);
+  // 「少なめ」（V8.12 までの上限: 輪郭 25・円 45・文字 180）
+  const SM = BR.V8_AI_AMOUNTS.small;
+  const pkg = buildV8PromptPackage({ v6Struct: { loops, nozzles, tables: [] }, visibleTexts: texts, flangeMaster: [], maxLoops: SM.loops, maxNozzles: SM.nozzles, maxTexts: SM.texts });
+  eq("#20 上限超過の種類を通知（少なめ）", pkg.truncatedKinds, ["円 45/60件", "図面文字 180/300件"]);
+  // 既定（標準: 輪郭 80・円 150・文字 300）では、同じ図面が全部入る
+  const pkgStd = buildV8PromptPackage({ v6Struct: { loops, nozzles, tables: [] }, visibleTexts: texts, flangeMaster: [] });
+  eq("V8.13 既定の件数（標準）では、円 60 個・文字 300 個が全部入る", [pkgStd.truncatedKinds, pkgStd.summaryCounts.nozzles, pkgStd.summaryCounts.texts, /"truncated"/.test(pkgStd.promptText)], [[], 60, 300, false]);
+  eq("V8.13 件数の 3 段階", [BR.V8_AI_AMOUNTS.small, BR.V8_AI_AMOUNTS.standard, BR.V8_AI_AMOUNTS.large], [{ loops: 25, nozzles: 45, texts: 180 }, { loops: 80, nozzles: 150, texts: 300 }, { loops: 200, nozzles: 400, texts: 600 }]);
+  const manyL = Array.from({ length: 100 }, (_, i) => ({ id: "L" + (i + 1), widthRaw: 10, heightRaw: 6, bbox: { minX: i * 20, minY: 0, maxX: i * 20 + 10, maxY: 6 }, center: { x: i * 20 + 5, y: 3 }, segmentCount: 4, isMinor: i >= 3, insideCircleCount: i === 5 ? 2 : 0 }));
+  const manyN = Array.from({ length: 200 }, (_, i) => ({ id: "N" + (i + 1), center: { x: i, y: i }, diameterRaw: 5, boltHoleCount: 0 }));
+  const pkgMany = buildV8PromptPackage({ v6Struct: { loops: manyL, nozzles: manyN, tables: [] }, visibleTexts: texts.concat(texts), flangeMaster: [] });
+  eq("V8.13 標準の上限を超えたら、その旨を通知", pkgMany.truncatedKinds, ["閉ループ 80/100件", "円 150/200件", "図面文字 300/600件"]);
+  const payMany = JSON.parse(pkgMany.promptText.slice(pkgMany.promptText.lastIndexOf("【DXF抽出サマリJSON】")).match(/```json\n([\s\S]*?)\n```/)[1]);
+  eq("V8.13 大きい輪郭は全項目、小さい輪郭は項目を減らして渡す（small: true。中心は囲む四角の中心）", [payMany.bodyLoops[0], payMany.bodyLoops[5]],
+    [{ id: "L1", wRaw: 10, hRaw: 6, minX: 0, minY: 0, cx: 5, cy: 3, segs: 4 }, { id: "L6", wRaw: 10, hRaw: 6, cx: 105, cy: 3, small: true, innerCircles: 2 }]);
+  ok("V8.13 小さい輪郭の省略を、AI 用データの説明に書く", /\\"small\\":true の輪郭は小さい輪郭/.test(pkgMany.promptText));
+  const pkgLg = buildV8PromptPackage({ v6Struct: { loops: manyL, nozzles: manyN, tables: [] }, visibleTexts: texts.concat(texts), flangeMaster: [], maxLoops: BR.V8_AI_AMOUNTS.large.loops, maxNozzles: BR.V8_AI_AMOUNTS.large.nozzles, maxTexts: BR.V8_AI_AMOUNTS.large.texts });
+  eq("V8.13 「多め」では、輪郭 100 個・円 200 個・文字 600 個が全部入る", pkgLg.truncatedKinds, []);
   ok("#20 数字を含む文字（3,360）を優先して残す", pkg.promptText.includes('"3,360"'));
   ok("#20 AI 用データに truncated を入れる", /"truncated":"件数上限/.test(pkg.promptText));
 }

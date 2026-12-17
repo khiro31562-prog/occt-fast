@@ -1,4 +1,4 @@
-// 画面テスト: タンク以外の図面（多面図の箱など）への対応（V8.12）。使い方: node e2e_multiview.js <port>
+// 画面テスト: タンク以外の図面（多面図の箱など）への対応（V8.12〜V8.13）。使い方: node e2e_multiview.js <port>
 //   図面は _dxf_writer.js の multiViewBoxDxf()（架空の箱。図枠・表題欄も本体と同じレイヤー "0"）。
 //   確かめること:
 //     K1 表題欄らしい範囲を見つけて外す（文字が指示文・画面に出ない）／戻すときは確かめる／読み直しても外れたまま
@@ -7,9 +7,10 @@
 //     K4 範囲を指定して外す（2 か所クリック・Esc でやめる・確かめてから外す）
 //     K5 正面図・側面図の輪郭を立てて押し出す（位置と大きさ・裏返し）／足りない値では止まる
 //     K6 作業の保存 → 開き直しで、外した範囲と部品の指定が保たれる
+//     L1 AI に渡す件数（標準・少なめ・多め）／番号は変わらない　L2 番号付きの図に全部の札があり、重ならない（V8.13）
 const { chromium } = require('playwright');
 const { installUi, openCards } = require('./_ui_helper.js');
-const { multiViewBoxDxf } = require('./_dxf_writer.js');
+const { multiViewBoxDxf, manyShapesDxf } = require('./_dxf_writer.js');
 const fs = require('fs');
 const path = require('path');
 const OUT = path.join(__dirname, '..', 'out', 'multiview');
@@ -21,6 +22,8 @@ const BOX_DXF = path.join(OUT, 'multiview_box.dxf');
 fs.writeFileSync(BOX_DXF, multiViewBoxDxf().toString());
 const BOX_SPLIT_DXF = path.join(OUT, 'multiview_box_split.dxf');
 fs.writeFileSync(BOX_SPLIT_DXF, multiViewBoxDxf({ splitFrame: true }).toString());
+const MANY_DXF = path.join(OUT, 'many_shapes.dxf');
+fs.writeFileSync(MANY_DXF, manyShapesDxf().toString());
 const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8_recipe', unit: 'mm', scale: 1, scaleBasis: '平面図の幅 500 ÷ L1.wRaw 500 = 1.0', originLoopId: 'L1' }, o)) + '\n```';
 
 (async () => {
@@ -320,6 +323,99 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     ok('K6 開き直して作った 3D も同じ形（裏返しのまま）', base2.topFront === 200 && base2.topBack === 400 && /520 × 640 × 1,170/.test(await T2.txt('dims-readout-box')), JSON.stringify(base2));
     ok('K6 ページのエラー 0 件', T2.S.errors.length === 0, T2.S.errors.join(' | '));
     await T2.ctx.close();
+  });
+
+  // =====================================================================================
+  // L: AI に渡す件数と、番号付きの図の札（V8.13）。図面は 輪郭 100 個（大 4・小 96）・円 200 個
+  // =====================================================================================
+  await section('L', async () => {
+    const T = await open(); const { page, S } = T;
+    // 番号付きの図に描いた札（黒い枠の四角）と文字を記録する
+    await page.addInitScript(() => {
+      window.__badges = []; window.__ft = [];
+      const sr = CanvasRenderingContext2D.prototype.strokeRect, ft = CanvasRenderingContext2D.prototype.fillText;
+      CanvasRenderingContext2D.prototype.strokeRect = function (x, y, w, h) { if (String(this.strokeStyle).toLowerCase() === '#000000') window.__badges.push([x, y, w, h]); return sr.call(this, x, y, w, h); };
+      CanvasRenderingContext2D.prototype.fillText = function (t, ...a) { window.__ft.push(String(t)); return ft.call(this, t, ...a); };
+    });
+    await page.reload(); await page.waitForTimeout(800);
+    ok('L1 最初の設定は「標準（輪郭 80・円 150・文字 300 まで）」', await page.locator('#selAiAmount').inputValue() === 'standard' && /標準（輪郭 80・円 150・文字 300 まで）/.test(await page.locator('#selAiAmount option:checked').innerText()));
+    await T.loadDxf(MANY_DXF);
+    ok('（前提）輪郭 100 個・円 200 個の図面', /L:100 \/ N:200 \/ T:0/.test(await T.txt('dxf-struct-badge')), await T.txt('dxf-struct-badge'));
+    let note = await T.note();
+    ok('L1 標準: 上限を超えていることと、増やし方を画面で知らせる', /件数上限 画面・図・AI 用データに出すのは L1〜L80 \/ N1〜N150 までです（全部で 輪郭 100 個・円 200 個）。下の「AI に渡す件数」を増やすか/.test(note), note.slice(note.indexOf('件数上限'), note.indexOf('件数上限') + 140));
+    const pStd = await T.copyPrompt();
+    const stStd = (await T.txt('prompt-copy-status')).replace(/\s+/g, ' ');
+    ok('L1 標準: 輪郭 80・円 150 まで渡し、一部だけであることを AI にも伝える', pStd.payload.bodyLoops.length === 80 && pStd.payload.nozzleGroups.length === 150 && /件数上限のため一部のみ送信: 閉ループ 80\/100件 \/ 円 150\/200件/.test(pStd.payload.meta.truncated || '') && /件数上限のため一部のみ送信 閉ループ 80\/100件 \/ 円 150\/200件（下の「AI に渡す件数」を増やすか/.test(stStd), stStd.slice(0, 200));
+    ok('L1 大きい輪郭 4 個が L1〜L4（全項目）。小さい輪郭は small: true で項目を減らす', pStd.payload.bodyLoops.slice(0, 4).every((l) => l.wRaw >= 700 && 'minX' in l && !l.small) && pStd.payload.bodyLoops.slice(4).every((l) => l.small === true && !('minX' in l) && l.wRaw <= 42), JSON.stringify(pStd.payload.bodyLoops.slice(0, 6)));
+    ok('L1 コピーすると「渡し済み」の印が付く', /✓/.test(await page.locator('#btnCopyV8Prompt').innerText()));
+
+    // --- 番号付きの図（標準）: 指示文に入れた L / N の札が全部あり、重ならない
+    const pngCheck = async (nL, nN, tag) => {
+      await page.evaluate(() => { window.__badges = []; window.__ft = []; });
+      const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btnDownloadPng')]);
+      await dl.saveAs(path.join(OUT, `many_${tag}.png`));
+      await page.waitForTimeout(300);
+      const r = await page.evaluate(() => {
+        const b = window.__badges; let ov = 0;
+        for (let i = 0; i < b.length; i++) for (let j = i + 1; j < b.length; j++) {
+          const w = Math.min(b[i][0] + b[i][2], b[j][0] + b[j][2]) - Math.max(b[i][0], b[j][0]);
+          const h = Math.min(b[i][1] + b[i][3], b[j][1] + b[j][3]) - Math.max(b[i][1], b[j][1]);
+          if (w > 0.5 && h > 0.5) ov++;
+        }
+        return { ft: window.__ft, n: b.length, ov };
+      });
+      const Ls = new Set(r.ft.filter((t) => /^L\d+$/.test(t))), Ns = new Set(r.ft.filter((t) => /^N\d+/.test(t)).map((t) => t.replace(/\(.*$/, '')));
+      const allL = Array.from({ length: nL }, (_, i) => 'L' + (i + 1)).every((id) => Ls.has(id)) && Ls.size === nL;
+      const allN = Array.from({ length: nN }, (_, i) => 'N' + (i + 1)).every((id) => Ns.has(id)) && Ns.size === nN;
+      return { allL, allN, n: r.n, ov: r.ov, head: r.ft.find((t) => /^AI に渡す番号付きの図/.test(t)) || '' };
+    };
+    let pc = await pngCheck(80, 150, 'standard');
+    ok('L2 標準: 番号付きの図に、L1〜L80・N1〜N150 の札が全部ある（小さい輪郭も。それ以外の番号は無い）', pc.allL && pc.allN && pc.n === 230, JSON.stringify(pc));
+    ok('L2 標準: 札どうしが重ならない', pc.ov === 0, `重なり ${pc.ov} 組`);
+    ok('L2 標準: 図の見出しに、全体の件数を書く', /輪郭: L1〜L80\(全100件中\) \/ 円: N1〜N150\(全200件中\) \/ 表: なし/.test(pc.head), pc.head);
+
+    // --- 多め
+    const u0 = S.ui.length;
+    await page.selectOption('#selAiAmount', 'large'); await page.waitForTimeout(600);
+    ok('L1 件数を変えると、渡し直しを促す（「渡し済み」の印が消える・番号はそのままと知らせる）', !/✓/.test(await page.locator('#btnCopyV8Prompt').innerText()) && /AI に渡す件数を変えました（輪郭 200・円 400・文字 600 まで）。番号はそのままです/.test(await T.status()) && S.ui.length === u0, await T.status());
+    note = await T.note();
+    const pLg = await T.copyPrompt();
+    ok('L1 多め: 輪郭 100・円 200 が全部入り、「件数上限」の知らせが消える', pLg.payload.bodyLoops.length === 100 && pLg.payload.nozzleGroups.length === 200 && !pLg.payload.meta.truncated && !/件数上限/.test(note) && !/件数上限/.test(await T.txt('prompt-copy-status')), (await T.txt('prompt-copy-status')).slice(0, 120));
+    ok('L1 件数を変えても、照合番号と番号の付き方は変わらない', pLg.xid === pStd.xid && JSON.stringify(pLg.payload.bodyLoops.slice(0, 80)) === JSON.stringify(pStd.payload.bodyLoops) && JSON.stringify(pLg.payload.nozzleGroups.slice(0, 150)) === JSON.stringify(pStd.payload.nozzleGroups));
+    pc = await pngCheck(100, 200, 'large');
+    ok('L2 多め: 番号付きの図に、L1〜L100・N1〜N200 の札が全部あり、重ならない', pc.allL && pc.allN && pc.ov === 0, JSON.stringify(pc));
+    ok('L1 多め: 2D 画面にも N200 の番号が出る', await page.locator('g.auto-badge[data-autoid="N200"]').count() === 1 && await page.locator('g.auto-badge[data-autoid="N1"]').count() === 1);
+
+    // --- 少なめ（V8.12 までの上限）
+    await page.selectOption('#selAiAmount', 'small'); await page.waitForTimeout(600);
+    const pSm = await T.copyPrompt();
+    ok('L1 少なめ: 輪郭 25・円 45 まで', pSm.payload.bodyLoops.length === 25 && pSm.payload.nozzleGroups.length === 45 && /閉ループ 25\/100件 \/ 円 45\/200件/.test(pSm.payload.meta.truncated || '') && pSm.xid === pStd.xid);
+    ok('L1 少なめ: 2D 画面の番号も N45 まで', await page.locator('g.auto-badge[data-autoid="N45"]').count() === 1 && await page.locator('g.auto-badge[data-autoid="N46"]').count() === 0);
+    // 上限の外の番号（L90）を使った回答でも、同じ図形を指して 3D を作れる
+    await T.paste(recipeOf({ extractionId: pSm.xid, scaleBasis: '寸法 1200 ÷ L1.wRaw 1200 = 1.0', bodies: [
+      { name: '本体', kind: 'EXTRUDE_LOOP', sourceId: 'L1', zStartMm: 0, heightMm: 500, isAssumed: false },
+      { name: '金具', kind: 'EXTRUDE_LOOP', sourceId: 'L90', zStartMm: 500, heightMm: 20, isAssumed: false }], flanges: [] }));
+    await T.waitBuilt();
+    const l90 = pLg.payload.bodyLoops[89];
+    const done = (await page.evaluate(() => window.__done)).pop();
+    const kg = done.find((b) => b.name === '金具');
+    ok('L1 件数を減らしたあとでも、上限の外の番号（L90）は同じ図形を指す（位置と大きさが合う）', Boolean(kg) && Math.abs((kg.max[0] - kg.min[0]) - l90.wRaw) < 0.2 && Math.abs((kg.min[0] + kg.max[0]) / 2 - (l90.cx - pLg.payload.bodyLoops[0].minX)) < 0.2 && kg.min[2] === 500 && kg.max[2] === 520, JSON.stringify([kg, l90]));
+
+    // --- 設定を覚える／でたらめな設定は無視する
+    await page.reload(); await page.waitForTimeout(800);
+    ok('L2 件数の設定を、この PC に覚えている（開き直しても「少なめ」）', await page.locator('#selAiAmount').inputValue() === 'small');
+    await page.evaluate(() => localStorage.setItem('v8_ai_amount', '__proto__'));
+    await page.reload(); await page.waitForTimeout(800);
+    const v1 = await page.locator('#selAiAmount').inputValue();
+    await page.evaluate(() => localStorage.setItem('v8_ai_amount', '<img src=x onerror=alert(1)>'));
+    await page.reload(); await page.waitForTimeout(800);
+    const v2 = await page.locator('#selAiAmount').inputValue();
+    await T.loadDxf(MANY_DXF);
+    const pBad = await T.copyPrompt();
+    ok('L2 保存領域にでたらめな設定があっても、無視して「標準」で動く', v1 === 'standard' && v2 === 'standard' && pBad.payload.bodyLoops.length === 80 && pBad.payload.nozzleGroups.length === 150, `${v1} / ${v2}`);
+    await page.evaluate(() => localStorage.removeItem('v8_ai_amount'));
+    ok('L ページのエラー 0 件・外部への通信 0 件', S.errors.length === 0 && S.ext.length === 0, S.errors.concat(S.ext).join(' | '));
+    await T.ctx.close();
   });
 
   await browser.close();

@@ -88,4 +88,20 @@ function multiViewBoxDxf(opts = {}) {
   return d;
 }
 
-module.exports = { Dxf, secretTankDxf, multiViewBoxDxf };
+/** 図形の多い図面（架空）: 大きい輪郭 4 個・小さい四角 96 個（輪郭 計 100 個）・円 200 個・文字 5 個。
+ *  「AI に渡す件数」の上限（標準 80 / 150、少なめ 25 / 45、多め 200 / 400）を確かめるためのもの。 */
+function manyShapesDxf() {
+  const d = new Dxf();
+  d.layer('0');
+  const L = '0';
+  // 大きい輪郭 4 個（大きさを変えて、番号の順が決まるようにする）
+  d.add(Dxf.rect(L, 0, 2000, 1200, 800), Dxf.rect(L, 1500, 2000, 1000, 800), Dxf.rect(L, 2800, 2000, 900, 700), Dxf.rect(L, 4000, 2000, 700, 700));
+  // 小さい四角 96 個（12 列 × 8 行。大きさを少しずつ変える）
+  for (let i = 0; i < 96; i++) { const sz = 30 + (i % 12); d.add(Dxf.rect(L, (i % 12) * 150, 1700 - Math.floor(i / 12) * 100, sz, sz)); }
+  // 円 200 個（20 列 × 10 行。径を少しずつ変える。間隔は、ボルト穴の並びと取り違えない広さ）
+  for (let i = 0; i < 200; i++) d.add(Dxf.circle(L, 100 + (i % 20) * 230, 700 - Math.floor(i / 20) * 75, 6 + (i % 7)));
+  d.add(Dxf.text(L, 0, 2900, 50, '平面図'), Dxf.text(L, 500, 2830, 40, '1200'), Dxf.text(L, -150, 2400, 40, '800'), Dxf.text(L, 1900, 2830, 40, '1000'), Dxf.text(L, 0, 1850, 40, '金具'));
+  return d;
+}
+
+module.exports = { Dxf, secretTankDxf, multiViewBoxDxf, manyShapesDxf };

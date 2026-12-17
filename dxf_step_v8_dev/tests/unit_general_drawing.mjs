@@ -209,5 +209,59 @@ const views = () => [
   ok("図枠: 二重の図枠は 2 つとも番号を付けない（外側の枠が L1 にならない）", st.frames.length === 2 && st.loops[0].widthRaw === 500 && !st.loops.some((l) => l.widthRaw > 4000), JSON.stringify([st.frames.length, st.loops.map((l) => [l.id, l.widthRaw, l.heightRaw])]));
 }
 
+// ===== 6. 詳細図・拡大図を囲む枠と、表の見分け（V8.13） =====
+{
+  const arc = (cx, cy, r, a0, a1) => ({ entityId: "e" + (++seq), rawType: "ARC", layer: "0", geometry: { center: { x: cx, y: cy }, radius: r, startAngleDeg: a0, endAngleDeg: a1 } });
+  // 幅 1000 × 高さ 600 の四角に、文字 10 個
+  const boxTexts = (x, y) => Array.from({ length: 10 }, (_, i) => text(x + 30 + (i % 2) * 500, y + 40 + Math.floor(i / 2) * 110, ["SUS304", "t=3", "M12", "4 箇所", "溶接", "仕上げ", "扉", "ちょうつがい", "パッキン", "取手"][i], 30));
+  const grid = (x, y) => [line(x + 500, y, x + 500, y + 600), ...[110, 220, 330, 440, 550].map((d) => line(x, y + d, x + 1000, y + d))];
+  const other = () => [...rect(0, 2000, 3000, 1500), circle(1500, 2700, 200)]; // 本体の図（表・枠より大きい）
+  const find = (st, w) => ({ loop: st.loops.find((l) => l.widthRaw === w), table: st.tables.find((t) => t.widthRaw === w) });
+
+  // 6-1 罫線（端から端までの線）がそろった四角は、これまでどおり表
+  let st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), ...grid(0, 0), ...boxTexts(0, 0)], 0.05, true, {});
+  let r = find(st, 1000);
+  ok("見分け: 罫線のそろった四角（文字 10 個）は表として読む", Boolean(r.table) && !r.loop, JSON.stringify([st.loops.map((l) => [l.id, l.widthRaw]), st.tables.length]));
+
+  // 6-2 同じ罫線があっても、中に斜めの線が 4 本以上あれば、詳細図の枠（輪郭のまま・viewFrame の印・「表かもしれない」は付けない）
+  const diag = (x, y) => [line(x + 100, y + 100, x + 300, y + 250), line(x + 300, y + 250, x + 450, y + 120), line(x + 600, y + 100, x + 800, y + 300), line(x + 800, y + 300, x + 900, y + 150)];
+  st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), ...grid(0, 0), ...boxTexts(0, 0), ...diag(0, 0)], 0.05, true, {});
+  r = find(st, 1000);
+  ok("見分け: 中に斜めの線が 4 本ある四角は、表にしない（詳細図の枠として輪郭に残す）", !r.table && Boolean(r.loop) && r.loop.viewFrame === true && r.loop.tableCandidate === false, JSON.stringify(r.loop && [r.loop.id, r.loop.viewFrame, r.loop.tableCandidate]));
+  // 斜めの線が 3 本までなら表のまま（表の中の引出線・斜線 1〜2 本で取り違えない）
+  st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), ...grid(0, 0), ...boxTexts(0, 0), ...diag(0, 0).slice(0, 3)], 0.05, true, {});
+  ok("見分け: 斜めの線が 3 本までなら、表のまま", Boolean(find(st, 1000).table));
+  // ごく短い斜めの線（矢印の先など。短辺の 5% 未満）は数えない
+  const tiny = Array.from({ length: 12 }, (_, i) => line(50 + i * 70, 50, 60 + i * 70, 62));
+  st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), ...grid(0, 0), ...boxTexts(0, 0), ...tiny], 0.05, true, {});
+  ok("見分け: ごく短い斜めの線（矢印の先など）が多くても、表のまま", Boolean(find(st, 1000).table));
+
+  // 6-3 円弧: 中心が枠の外でも、描かれている部分が枠の中なら数える（扉の開き角など）
+  const arcs = [arc(500, -700, 900, 80, 100), arc(500, -700, 1000, 80, 100), arc(500, -700, 1100, 80, 100), arc(500, -700, 1200, 82, 98)];
+  st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), ...grid(0, 0), ...boxTexts(0, 0), ...arcs], 0.05, true, {});
+  r = find(st, 1000);
+  ok("見分け: 中心が枠の外にある円弧 4 本（描かれた部分は枠の中）でも、詳細図の枠とみなす", !r.table && Boolean(r.loop) && r.loop.viewFrame === true, JSON.stringify([Boolean(r.table), r.loop && r.loop.viewFrame]));
+  // 枠の外にある斜めの線・円弧は数えない
+  st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), ...grid(0, 0), ...boxTexts(0, 0), ...diag(1500, 0)], 0.05, true, {});
+  ok("見分け: 枠の外にある斜めの線は数えない（表のまま）", Boolean(find(st, 1000).table));
+
+  // 6-4 罫線が縦横 1 本ずつあっても、内側の線の大半が短い線（図の線）なら、詳細図の枠
+  const shortLines = [];
+  for (let i = 0; i < 12; i++) { shortLines.push(line(80 + i * 70, 60 + (i % 5) * 90, 80 + i * 70 + 240, 60 + (i % 5) * 90)); shortLines.push(line(70 + i * 75, 100 + (i % 3) * 120, 70 + i * 75, 100 + (i % 3) * 120 + 200)); }
+  st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), line(500, 0, 500, 600), line(0, 300, 1000, 300), ...boxTexts(0, 0), ...shortLines], 0.05, true, {});
+  r = find(st, 1000);
+  ok("見分け: 水平・垂直の線だけでも、短い線が大半なら表にしない（罫線の割合が 3 割未満）", !r.table && Boolean(r.loop) && r.loop.viewFrame === true, JSON.stringify([Boolean(r.table), r.loop && r.loop.viewFrame]));
+
+  // 6-5 見出し語（No. / 名称 / 材質 …）がある四角は、斜めの線があっても表（これまでどおり）
+  const kw = [text(30, 560, "No.", 30), text(300, 560, "名称", 30), text(600, 560, "材質", 30)];
+  st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), ...grid(0, 0), ...boxTexts(0, 0), ...kw, ...diag(0, 0)], 0.05, true, {});
+  ok("見分け: 表の見出し語がある四角は、斜めの線があっても表として読む", Boolean(find(st, 1000).table));
+
+  // 6-6 罫線の無い、文字の多い四角は、これまでどおり輪郭（「表かもしれない」の印。viewFrame ではない）
+  st = G.detectV6Structure([...other(), ...rect(0, 0, 1000, 600), ...boxTexts(0, 0)], 0.05, true, {});
+  r = find(st, 1000);
+  ok("見分け: 罫線の無い、文字の多い四角は、輪郭のまま「表かもしれない」と示す（これまでどおり）", !r.table && Boolean(r.loop) && r.loop.tableCandidate === true && !r.loop.viewFrame, JSON.stringify(r.loop && [r.loop.tableCandidate, r.loop.viewFrame]));
+}
+
 console.log(ng === 0 ? "ALL PASS" : `NG ${ng} 件`);
 process.exit(ng === 0 ? 0 : 1);

@@ -22,9 +22,19 @@ export function looksLikeV8Prompt(text) {
   return t.includes('"availableFlangeMasterKeys"') && t.includes('"bodyLoops"') && t.includes("【DXF抽出サマリJSON】") &&
     (t.includes("【厳守ルール") || t.includes("【出力JSONスキーマ】"));
 }
-export const V8_MAX_LOOPS = 25;
-export const V8_MAX_NOZZLES = 45;
-export const V8_MAX_TEXTS = 180;
+// AI に渡す件数の上限（輪郭 L#・円 N#・表の外の文字）。図面によって必要な量が違うので、利用者が 3 段階から選べる。
+//   small    = V8.12 までの上限。AI の入力欄に指示文が入りきらないとき用
+//   standard = 既定。部品の多い多面図（輪郭 60 個・円 140 個ほど）でも全部が渡る量
+//   large    = さらに細かい図面用（指示文は長くなる）
+// 番号（L# / N#）は件数に関係なく同じ順で付くので、段階を変えても、すでに受け取った回答の番号はそのまま使える。
+export const V8_AI_AMOUNTS = Object.freeze({
+  small: Object.freeze({ loops: 25, nozzles: 45, texts: 180 }),
+  standard: Object.freeze({ loops: 80, nozzles: 150, texts: 300 }),
+  large: Object.freeze({ loops: 200, nozzles: 400, texts: 600 })
+});
+export const V8_MAX_LOOPS = V8_AI_AMOUNTS.standard.loops;
+export const V8_MAX_NOZZLES = V8_AI_AMOUNTS.standard.nozzles;
+export const V8_MAX_TEXTS = V8_AI_AMOUNTS.standard.texts;
 export const V8_MAX_TEXT_CHARS = 200; // 図面の文字 1 件を指示文に入れるときの上限（超えた分は切り詰めて知らせる）
 
 export const LOOP_PALETTE = [
@@ -86,7 +96,17 @@ export function buildV8PromptPackage({
   };
   const planRef = (v6Struct?.loops || [])[0] || null;
 
-  const loopsSummary = (v6Struct?.loops || []).slice(0, maxLoops).map((l) => ({
+  // 小さい輪郭（いちばん大きい輪郭の 2% 未満。金具・ボルト・記号など）は、項目を減らして渡す（指示文を短くするため）。
+  // 省くのは minX / minY / segs だけで、囲む四角の左下は cx - wRaw/2, cy - hRaw/2 で求められる（cx, cy は囲む四角の中心）。
+  const loopsSummary = (v6Struct?.loops || []).slice(0, maxLoops).map((l) => (l.isMinor ? {
+    id: l.id,
+    wRaw: r2(l.widthRaw),
+    hRaw: r2(l.heightRaw),
+    cx: r2((l.bbox.minX + l.bbox.maxX) / 2),
+    cy: r2((l.bbox.minY + l.bbox.maxY) / 2),
+    small: true,
+    ...(l.insideCircleCount > 0 ? { innerCircles: l.insideCircleCount } : {})
+  } : {
     id: l.id,
     wRaw: r2(l.widthRaw),
     hRaw: r2(l.heightRaw),
@@ -162,7 +182,7 @@ export function buildV8PromptPackage({
 
   const payload = {
     meta: {
-      note: "画面に表示中の線と文字だけを抽出したデータ。bodyLoops=閉じた輪郭(L#)、nozzleGroups=円(N#)、tables=表(T#)、drawingTexts=図面の文字。座標と wRaw/hRaw/diaRaw は図面上の長さ（縮尺を掛ける前）。各L#/N#の厳密な頂点・中心座標はローカルツール側がDXFから保持済。",
+      note: "画面に表示中の線と文字だけを抽出したデータ。bodyLoops=閉じた輪郭(L#)、nozzleGroups=円(N#)、tables=表(T#)、drawingTexts=図面の文字。座標と wRaw/hRaw/diaRaw は図面上の長さ（縮尺を掛ける前）。各L#/N#の厳密な頂点・中心座標はローカルツール側がDXFから保持済。\"small\":true の輪郭は小さい輪郭（金具・ボルト・記号など）で、minX/minY を省いている（cx, cy は囲む四角の中心）。",
       ...(Array.isArray(readNotes) && readNotes.length > 0
         ? { readNotes: `${readNotes.join(" / ")}。データに不足がある前提で、根拠が足りない項目は unknowns に記載すること。` }
         : {}),
@@ -737,7 +757,9 @@ export async function renderAnnotatedPngBlob({
   v6Struct,
   bbox,
   lightBg = true,
-  widthPx = 2400
+  widthPx = 2400,
+  maxLoops = V8_MAX_LOOPS,
+  maxNozzles = V8_MAX_NOZZLES
 }) {
   if (!bbox || !(bbox.width > 0) || !(bbox.height > 0)) {
     throw new Error("描画対象の図面範囲が空です。");
@@ -846,10 +868,48 @@ export async function renderAnnotatedPngBlob({
     if (inView(tb.bbox.minX, tb.bbox.maxY)) drawBadge(x1 + 24, y1 - 12, tb.id, "#475569", "#ffffff", 14);
   });
 
-  // 2. Major body loops L1.. (skip tiny clutter < 4% of L1 area)
-  const maxArea = v6Struct?.loops?.[0]?.areaRaw || 1;
-  (v6Struct?.loops || []).slice(0, V8_MAX_LOOPS).forEach((lp, idx) => {
-    if (lp.areaRaw < maxArea * 0.04) return;
+  // 番号札の置き場所: 指示文に入れた L# / N# には、必ず札を付ける（データにあるのに図に番号が無い、をなくす）。
+  // 札どうしが重ならないように、基準の位置のまわりで空いている所を探す。動かしたときは、図形から札へ細い線を引く。
+  const placed = [];
+  const overlapArea = (r) => placed.reduce((s, q) => {
+    const w = Math.min(r.x + r.w, q.x + q.w) - Math.max(r.x, q.x), h = Math.min(r.y + r.h, q.y + q.h) - Math.max(r.y, q.y);
+    return s + (w > 0 && h > 0 ? w * h : 0);
+  }, 0);
+  /** (ax, ay) = 図形側の基準点。offsets = 札の中心の候補（基準点からのずれ。札の幅 bw・高さ bh を使って決める） */
+  function placeBadge(ax, ay, text, bgColor, fontSize, offsetsOf) {
+    ctx.font = `bold ${fontSize}px Consolas, Meiryo, sans-serif`;
+    const bw = ctx.measureText(text).width + 10, bh = fontSize + 6;
+    let best = null;
+    for (const [dx, dy] of offsetsOf(bw, bh)) {
+      let cx = ax + dx, cy = ay + dy;
+      cx = Math.max(bw / 2 + 2, Math.min(widthPx - bw / 2 - 2, cx));
+      cy = Math.max(bh / 2 + 50, Math.min(heightPx - bh / 2 - 2, cy)); // 上の 50px は見出しの帯
+      const r = { x: cx - bw / 2 - 1, y: cy - bh / 2 - 1, w: bw + 2, h: bh + 2 };
+      const ov = overlapArea(r);
+      if (!best || ov < best.ov) best = { cx, cy, r, ov };
+      if (ov === 0) break;
+    }
+    placed.push(best.r);
+    if (Math.hypot(best.cx - ax, best.cy - ay) > Math.max(bw, bh) * 0.75) {
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(best.cx, best.cy);
+      ctx.strokeStyle = bgColor; ctx.lineWidth = 1.2; ctx.stroke();
+    }
+    drawBadge(best.cx, best.cy, text, bgColor, "#ffffff", fontSize);
+  }
+  const ring = (bw, bh, base) => {
+    const out = [base];
+    for (const k of [1, 2, 3]) {
+      const sx = (bw + 4) * k, sy = (bh + 3) * k;
+      out.push([base[0], base[1] - sy], [base[0] + sx, base[1]], [base[0] - sx, base[1]], [base[0], base[1] + sy],
+        [base[0] + sx, base[1] - sy], [base[0] - sx, base[1] - sy], [base[0] + sx, base[1] + sy], [base[0] - sx, base[1] + sy]);
+    }
+    return out;
+  };
+
+  // 2. 輪郭 L1..（形を先にすべて描き、札はあとでまとめて置く）
+  const loopsShown = (v6Struct?.loops || []).slice(0, maxLoops);
+  const nozzlesShown = (v6Struct?.nozzles || []).slice(0, maxNozzles);
+  loopsShown.forEach((lp, idx) => {
     const col = LOOP_PALETTE[idx % LOOP_PALETTE.length];
     ctx.beginPath();
     traceSegmentsOnCanvas(ctx, lp.loop, toCanvas, finalScale, true);
@@ -857,16 +917,11 @@ export async function renderAnnotatedPngBlob({
     ctx.fillStyle = col + "18";
     ctx.fill();
     ctx.strokeStyle = col;
-    ctx.lineWidth = 3.0;
+    ctx.lineWidth = lp.isMinor ? 1.8 : 3.0;
     ctx.stroke();
-    if (inView(lp.center.x, lp.center.y)) {
-      const [lx, ly] = toCanvas(lp.center.x, lp.center.y);
-      drawBadge(lx, ly, lp.id, col, "#ffffff", 17);
-    }
   });
-
-  // 3. Nozzle / Circle groups N1.. (including arc-composed manhole!)
-  (v6Struct?.nozzles || []).slice(0, V8_MAX_NOZZLES).forEach((nz) => {
+  // 3. 円 N1..
+  nozzlesShown.forEach((nz) => {
     if (!inView(nz.center.x, nz.center.y)) return;
     const [cx, cy] = toCanvas(nz.center.x, nz.center.y);
     const cr = Math.max(4, nz.radiusRaw * finalScale);
@@ -875,8 +930,28 @@ export async function renderAnnotatedPngBlob({
     ctx.strokeStyle = nz.isArcComposed ? "#0284c7" : "#ea580c";
     ctx.lineWidth = 2.6;
     ctx.stroke();
+  });
+  // 4. 番号札（大きい輪郭 → 円 → 小さい輪郭 の順に置く。先に置いたものが良い位置を取る）
+  loopsShown.forEach((lp, idx) => {
+    if (lp.isMinor || !inView(lp.center.x, lp.center.y)) return;
+    const [lx, ly] = toCanvas(lp.center.x, lp.center.y);
+    placeBadge(lx, ly, lp.id, LOOP_PALETTE[idx % LOOP_PALETTE.length], 17, (bw, bh) => ring(bw, bh, [0, 0]));
+  });
+  nozzlesShown.forEach((nz) => {
+    if (!inView(nz.center.x, nz.center.y)) return;
+    const [cx, cy] = toCanvas(nz.center.x, nz.center.y);
+    const cr = Math.max(4, nz.radiusRaw * finalScale);
     const label = nz.boltHoleCount > 0 ? `${nz.id}(${nz.boltHoleCount}穴)` : nz.id;
-    drawBadge(cx, cy - cr - 12, label, nz.isArcComposed ? "#0284c7" : "#ea580c", "#ffffff", 13);
+    placeBadge(cx, cy, label, nz.isArcComposed ? "#0284c7" : "#ea580c", 13, (bw, bh) => ring(bw, bh, [0, -cr - 12]));
+  });
+  loopsShown.forEach((lp, idx) => {
+    if (!lp.isMinor) return;
+    const mx = (lp.bbox.minX + lp.bbox.maxX) / 2, my = (lp.bbox.minY + lp.bbox.maxY) / 2;
+    if (!inView(mx, my)) return;
+    const [lx, ly] = toCanvas(mx, my);
+    const hh = (lp.bbox.maxY - lp.bbox.minY) * finalScale / 2;
+    // 札が輪郭より大きいときは、輪郭を隠さないように上へずらして置く
+    placeBadge(lx, ly, lp.id, LOOP_PALETTE[idx % LOOP_PALETTE.length], 12, (bw, bh) => ring(bw, bh, hh * 2 > bh * 1.6 && (lp.bbox.maxX - lp.bbox.minX) * finalScale > bw * 1.3 ? [0, 0] : [0, -hh - bh / 2 - 3]));
   });
 
   ctx.fillStyle = lightBg ? "rgba(255,255,255,0.92)" : "rgba(15,17,22,0.92)";
@@ -892,7 +967,7 @@ export async function renderAnnotatedPngBlob({
     (() => {
       const nL = v6Struct?.loops?.length || 0, nN = v6Struct?.nozzles?.length || 0, nT = v6Struct?.tables?.length || 0;
       const rng = (pre, shown, total) => (total <= 0 ? "なし" : (shown === 1 ? `${pre}1` : `${pre}1〜${pre}${shown}`) + (total > shown ? `(全${total}件中)` : ""));
-      return `AI に渡す番号付きの図 | 輪郭: ${rng("L", Math.min(V8_MAX_LOOPS, nL), nL)} / 円: ${rng("N", Math.min(V8_MAX_NOZZLES, nN), nN)} / 表: ${rng("T", nT, nT)}`;
+      return `AI に渡す番号付きの図 | 輪郭: ${rng("L", Math.min(maxLoops, nL), nL)} / 円: ${rng("N", Math.min(maxNozzles, nN), nN)} / 表: ${rng("T", nT, nT)}`;
     })(),
     22,
     29
