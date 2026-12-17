@@ -496,10 +496,15 @@ export function exportFlangeMasterCsvString(master) {
 export function normalizeFlangeMasterRecord(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "レコードがオブジェクトではありません" };
   const s = (v) => String(v ?? "").trim();
+  // 数は「ふつうの 10 進数」だけを受け付ける（Infinity・1e999・0x.. ・配列・真偽値を数として読まない）
   const n = (v) => {
-    if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) return NaN;
-    return Number(v);
+    if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+    if (typeof v !== "string") return NaN;
+    const t = v.trim();
+    if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(t)) return NaN;
+    return Number(t);
   };
+  const MAX_MM = 100000; // フランジの寸法としてあり得ない大きさを弾く（100 m）
   const standard = s(raw.standard).toUpperCase();
   const rating = normalizeRating(raw.rating);
   const nominalSize = normalizeNominalSize(raw.nominalSize);
@@ -511,16 +516,21 @@ export function normalizeFlangeMasterRecord(raw) {
   const bad = [];
   if (!(od > 0)) bad.push("od");
   if (!(pcd > 0)) bad.push("pcd");
-  if (!(boltCount >= 4) || !Number.isInteger(boltCount)) bad.push("boltCount");
+  if (!(boltCount >= 4) || !Number.isInteger(boltCount) || boltCount > 200) bad.push("boltCount");
   if (!(boltHoleDia > 0)) bad.push("boltHoleDia");
   if (!(thickness > 0)) bad.push("thickness");
   if (bad.length > 0) return { ok: false, error: `必須寸法が空欄または不正です (${bad.join(", ")})` };
+  if ([od, pcd, boltHoleDia, thickness].some((x) => x > MAX_MM)) return { ok: false, error: `寸法が大きすぎます（${MAX_MM} mm を超える値があります）` };
   if (!(pcd < od)) return { ok: false, error: `pcd (${pcd}) が od (${od}) 以上です` };
+  if (!(pcd + boltHoleDia < od)) return { ok: false, error: `ボルト穴が外径からはみ出します (pcd ${pcd} + boltHoleDia ${boltHoleDia} が od ${od} 以上)` };
   const opt = (v) => { const x = n(v); return Number.isFinite(x) && x > 0 ? x : 0; };
   const pipeOD = opt(raw.pipeOD);
   if (pipeOD > 0 && !(pipeOD < pcd)) return { ok: false, error: `pipeOD (${pipeOD}) が pcd (${pcd}) 以上です` };
   // 厚さが平面座(RF)の高さを含むか（JIS は含む）。空欄は「含まない」＝従来どおり座を厚さの上に足す
-  const tirRaw = typeof raw.thicknessIncludesRf === "boolean" ? raw.thicknessIncludesRf : ["TRUE", "1", "YES"].includes(s(raw.thicknessIncludesRf).toUpperCase());
+  const tirText = typeof raw.thicknessIncludesRf === "boolean" ? (raw.thicknessIncludesRf ? "TRUE" : "FALSE") : s(raw.thicknessIncludesRf).toUpperCase();
+  // TRUE / FALSE として読める書き方だけを受け付ける（「はい」「○」などを黙って FALSE にしない）
+  const tirKnown = ["TRUE", "1", "YES", "FALSE", "0", "NO"].includes(tirText);
+  const tirRaw = ["TRUE", "1", "YES"].includes(tirText);
   const thicknessIncludesRf = facing !== "FF" && tirRaw;
   if (thicknessIncludesRf && !(opt(raw.rfHeight) < thickness)) return { ok: false, error: `rfHeight (${opt(raw.rfHeight)}) が thickness (${thickness}) 以上です（thicknessIncludesRf=TRUE）` };
   const sourceRef = s(raw.sourceRef);
@@ -538,7 +548,9 @@ export function normalizeFlangeMasterRecord(raw) {
   if (facing !== "FF" && facing !== "RF") missing.push(`座面 "${facing}" はこのツールでは作れません（FF / RF のみ）`);
   if (facing !== "FF") {
     if (!(opt(raw.rfDia) > 0) || !(opt(raw.rfHeight) > 0)) missing.push("座の径・高さ (rfDia / rfHeight) が空欄");
-    if (typeof raw.thicknessIncludesRf !== "boolean" && s(raw.thicknessIncludesRf) === "") missing.push("厚さが座の高さを含むか (thicknessIncludesRf) が空欄");
+    if (tirText === "") missing.push("厚さが座の高さを含むか (thicknessIncludesRf) が空欄");
+    else if (!tirKnown) missing.push(`thicknessIncludesRf "${s(raw.thicknessIncludesRf).slice(0, 20)}" が TRUE / FALSE として読めません`);
+    if (opt(raw.rfDia) > 0 && (!(opt(raw.rfDia) <= od) || (pipeOD > 0 && !(opt(raw.rfDia) > pipeOD)))) missing.push(`座の径 (rfDia ${opt(raw.rfDia)}) が、管の外径 ${pipeOD} より大きく外径 ${od} 以下の範囲にありません`);
   }
   const declaredVerified = s(raw.verifiedStatus).toUpperCase() === "VERIFIED";
   const verifiedStatus = declaredVerified && missing.length === 0 ? "VERIFIED" : "UNVERIFIED";

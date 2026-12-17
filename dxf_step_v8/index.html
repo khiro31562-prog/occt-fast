@@ -112,6 +112,8 @@
     .basis-line { font-size: calc(var(--fs) - 2px); color: #93c5fd; background: #141923; padding: 4px 6px; border-radius: 3px; border-left: 2px solid #3b82f6; margin-bottom: 6px; }
     .swatch { width: 10px; height: 10px; border-radius: 2px; border: 1px solid #666; flex-shrink: 0; display: inline-block; }
     .ellipsis { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    /* 部品の名前: 幅が足りないときは、名前を切らずにボタン類を次の行へ送る（「No.1 A」の A が読めなくならないように） */
+    .part-name { flex: 1 1 9em; min-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     .item-row {
       background: #151922; border: 1px solid #2e3646; border-radius: 5px;
@@ -284,11 +286,12 @@
     .item-row.hover-link { outline: 2px solid #38bdf8; outline-offset: -1px; }
     #undo-bar { display: none; background: #1e293b; border: 1px solid #475569; border-radius: 4px; padding: 5px 8px; margin-bottom: 6px; font-size: var(--fs); }
     #undo-bar.show { display: block; }
+    /* 出ていないときも画面の行を 1 つ使う（高さ 0）。display:none にすると、下の段が 1 つずつ上へずれて余白が崩れる */
     #server-down-bar {
-      display: none; background: #7f1d1d; color: #fee2e2; border-bottom: 2px solid #ef4444;
-      padding: 6px 12px; font-size: calc(var(--fs) + 1px); font-weight: bold;
+      display: block; height: 0; overflow: hidden; visibility: hidden; padding: 0; border: 0;
+      background: #7f1d1d; color: #fee2e2; font-size: calc(var(--fs) + 1px); font-weight: bold;
     }
-    #server-down-bar.show { display: block; }
+    #server-down-bar.show { height: auto; visibility: visible; padding: 6px 12px; border-bottom: 2px solid #ef4444; }
     #file-proto-warning {
       display: none; position: fixed; inset: 0; z-index: 100; background: #14171d; color: #fecaca;
       padding: 40px; font-size: 18px; line-height: 1.9;
@@ -354,7 +357,7 @@
     <button id="btnSaveWork" class="mini-btn" disabled title="いまの内容（縮尺・部品・仮定／確定の状態）をファイルに保存します。図面（DXF）そのものは入りません。続きをするときは、同じ DXF を開いてから「作業を開く」で読み込みます。">作業を保存</button>
     <button id="btnOpenWork" class="mini-btn" title="「作業を保存」で作ったファイルを読み込みます。先に、同じ DXF を開いておいてください。">作業を開く</button>
 
-    <div id="next-action-banner">Step 1: DXFを2D画面にドロップ → AI用プロンプトとID付PNGを作成します</div>
+    <div id="next-action-banner">まず DXF を開きます（右の 2D 画面にドロップ、または「DXF を開く」）</div>
 
     <div class="header-right">
       <button id="btnClipWatchToggle" class="mini-btn" title="AI の回答を「コピー」しただけで自動で受け取る機能の ON / 一時停止">自動受信: 確認中...</button>
@@ -686,15 +689,15 @@
         <div class="sub-box">
           <h4>STEP の原点（0,0,0）の位置</h4>
           <select id="selAutoOrigin">
-            <option value="GLOBAL_MIN_ZERO" selected>全パーツ統合の左下・底面を (0,0,0) に揃える（推奨）</option>
+            <option value="GLOBAL_MIN_ZERO" selected>全部品をまとめた左下・底面を (0,0,0) に合わせる（推奨）</option>
             <option value="FIRST_CENTER_ZERO">最初のパーツの中心・底面を (0,0,0) に揃える</option>
             <option value="NONE">座標変換なし（そのまま出力）</option>
           </select>
         </div>
         <div class="sub-box">
-          <h4>縦と横の縮尺の確認（NON-SCALE 図面用）</h4>
+          <h4>縦と横の縮尺の確認（縮尺どおりに描かれていない図面用）</h4>
           <div class="row">
-            <input type="number" id="inpXyActual" class="inline-input" step="any" placeholder="実寸 (3360/1400)" style="width:110px" />
+            <input type="number" id="inpXyActual" class="inline-input" step="any" placeholder="図面の寸法 mm" style="width:110px" />
             <button id="btnCalibX" class="mini-btn">X方向2点</button>
             <button id="btnCalibY" class="mini-btn">Y方向2点</button>
           </div>
@@ -809,6 +812,7 @@
       enabled: true,
       lastSeenHash: "",
       lastAutoText: "",   // 自動受信（または読込済み）で欄に入っている文章。これと違う＝利用者が編集中
+      pendingText: "",    // ページを開いた時点でクリップボードにあった回答（自動では読み込まない）
       seeding: false,
       timer: null
     };
@@ -841,6 +845,7 @@
       bodyCount: 0,
       overallBoundsMm: null,
       builtAssumedCount: 0,
+      appliedShift: null,     // 3D を作るときに原点へ寄せた量（表示用）
       revision: 0,            // レシピ・設定が変わるたびに +1（markCadDirty）
       buildRevision: -1,      // 実行中ビルドが開始した時点の revision
       rebuildRequested: false // ビルド中に再生成が要求された
@@ -855,6 +860,10 @@
     let currentLayout = "2d";
     let extractedFilterSig = "";                    // 最後に番号 (L#/N#/T#) を付けたときの表示条件
     let reextractTimer = null;
+    let lastHudPt = null;           // 2D 画面で最後にマウスがあった位置（図面座標）
+    let verifiedSavedRevision = -1; // 確定 STEP を保存した時点の内容の版（その後に変えたら「保存済み」の表示をやめる）
+    let ingestConfirmOpen = false;  // 「置き換えますか」の確認窓を出しているあいだは、次の読み込みを始めない
+    let filterHints = { notHidden: [], suspects: [] }; // 図枠らしいが自動では外さなかったもの（知らせるだけ）
     let hideReasons = new Map();                    // 自動で外したレイヤー・線種とその理由（"L:名前" / "T:線種"）
     let lastDeleted = null;                         // 直前に削除した部品（元に戻す用）
     const RENDER_CAP = 100000;                      // 画面に描く図形の上限（超えた分は検出・指示文・図にも入れない）
@@ -946,7 +955,8 @@
       const { opts, resolve } = dlgQueue.shift();
       dlgResolve = resolve;
       document.getElementById("dlgTitle").textContent = opts.title || "お知らせ";
-      document.getElementById("dlgBody").innerHTML = opts.html || "";
+      const dlgBodyEl = document.getElementById("dlgBody");
+      dlgBodyEl.innerHTML = opts.html || "";
       dlgOk.textContent = opts.okLabel || "OK";
       dlgOk.className = opts.okClass || "primary";
       dlgCancel.textContent = opts.cancelLabel || "やめる";
@@ -958,6 +968,7 @@
       }
       // 取り消せない操作を Enter の押し間違いで進めないよう、確認のときは「やめる」側に初期フォーカスを置く
       (opts.cancelLabel ? dlgCancel : dlgOk).focus();
+      dlgBodyEl.scrollTop = 0; // 前のお知らせで下まで送っていても、次は先頭から見せる
     }
     function closeAppDialog(result) {
       const r = dlgResolve; dlgResolve = null;
@@ -1214,7 +1225,7 @@
       const r = userState.v8Recipe;
       const out = [];
       if (r.originStale) out.push(`原点ループ ${r.originLoopId}: 再抽出で別の図形になりました`);
-      if (r.originLoopId && v6Struct && !findV6Item(r.originLoopId)) out.push(`原点ループ ${r.originLoopId} がDXF検出結果に存在しません`);
+      if (r.originLoopId && v6Struct && !findV6Item(r.originLoopId)) out.push(`原点の輪郭 ${r.originLoopId} が、いまの図面の番号にありません`);
       const badNum = (v) => v !== null && v !== undefined && v !== "" && (!Number.isFinite(Number(v)) || Math.abs(Number(v)) > V8_MAX_ABS_MM);
       const limitTxt = `数値でないか、大きすぎます（上限 ${V8_MAX_ABS_MM.toLocaleString()} mm）`;
       for (const b of r.bodies) {
@@ -1229,7 +1240,7 @@
           // 理由は unsupported に入っている
         } else if (b.kind === "EXTRUDE_LOOP") {
           const lp = findV6Item(b.sourceId);
-          if (!lp || lp.kind !== "LOOP") errs.push(`輪郭 ${b.sourceId || "(未指定)"} がDXF検出結果に存在しません`);
+          if (!lp || lp.kind !== "LOOP") errs.push(`輪郭 ${b.sourceId || "(未指定)"} が、いまの図面の番号にありません`);
           if (!(Number(b.heightMm) > 0)) errs.push("高さが未入力です");
         } else if (b.kind === "BOX") {
           if (!(Number(b.widthMm) > 0) || !(Number(b.depthMm) > 0)) errs.push("幅・奥行が未指定です");
@@ -1460,7 +1471,10 @@
         masterNgParts.length === 0 ? "② フランジがすべて規格の表にある" : `② 規格の表に無いものがあります（${masterNgParts.join("・")}）`);
       document.getElementById("gateJumpMaster").style.display = masterNgParts.length === 0 ? "none" : "";
       setGateRow("gate-row-assumed", assumedActiveCount === 0 ? "ok" : "ng",
-        assumedActiveCount === 0 ? "③ 「仮定」のままの部品が無い" : `③ 「仮定」のままの部品が ${assumedActiveCount} 件あります`);
+        assumedActiveCount === 0 ? "③ 「仮定」のままのものが無い"
+          : (scaleAssumedNow
+            ? (assumedActiveCount === 1 ? "③ 縮尺が「仮定」のままです" : `③ 「仮定」のままのものが ${assumedActiveCount} 件あります（縮尺 1 件・部品 ${assumedActiveCount - 1} 件）`)
+            : `③ 「仮定」のままの部品が ${assumedActiveCount} 件あります`));
       document.getElementById("gateJumpAssumed").style.display = assumedActiveCount === 0 ? "none" : "";
       const noteCnt = (r.assumptions?.length || 0) + (r.unknowns?.length || 0);
       const readErrCnt = hasDxf ? readIssueSummary().errors.length + (renderCapSkipped > 0 ? 1 : 0) : 0;
@@ -1495,11 +1509,11 @@
       } else if (unregFlanges.length > 0) {
         nextActionBanner.classList.add("ready");
         nextActionBanner.textContent = "3D 完成（確認用 STEP は保存可 / 規格の表に無いフランジあり）";
-        pinnedGateNote.innerHTML = `<span class="badge-err">確定STEP禁止</span> 規格マスター未登録フランジが ${unregFlanges.length} 件あります（その分は 3D に入っていません。「設定・記録」の規格マスターへ CSV で追加するか、その行を OFF にしてください）。`;
+        pinnedGateNote.innerHTML = `<span class="badge-err">確定 STEP は出せません</span> 規格の表に無いフランジが ${unregFlanges.length} 件あります（その分は 3D に入っていません。「設定・記録」の規格マスターへ CSV で追加するか、その行を OFF にしてください）。`;
       } else if (blindUnresolved.length > 0) {
         nextActionBanner.classList.add("ready");
         nextActionBanner.textContent = "3D 完成（確認用 STEP は保存可 / 閉止板の厚さが未登録）";
-        pinnedGateNote.innerHTML = `<span class="badge-err">確定STEP禁止</span> 閉止フランジの厚さが規格マスターに無いフランジが ${blindUnresolved.length} 件あります（閉止板はフランジ厚さで仮に作成）。規格票の値を各フランジの「閉止板厚さ」に入力するか、規格マスターCSVの blindThickness 列に登録してください。`;
+        pinnedGateNote.innerHTML = `<span class="badge-err">確定 STEP は出せません</span> 閉止フランジの厚さが規格マスターに無いフランジが ${blindUnresolved.length} 件あります（閉止板はフランジ厚さで仮に作成）。規格票の値を各フランジの「閉止板厚さ」に入力するか、規格マスターCSVの blindThickness 列に登録してください。`;
       } else if (assumedActiveCount > 0) {
         nextActionBanner.classList.add("ready");
         nextActionBanner.textContent = "3D 完成。「確認用 STEP」は保存できます（確定 STEP は ③ の仮定を確かめてから）";
@@ -1510,9 +1524,14 @@
         pinnedGateNote.innerHTML = `<span class="badge-info">確認待ち</span> 3D と寸法を見て、④ にチェックを入れてください。`;
       } else {
         nextActionBanner.classList.add("ready");
-        nextActionBanner.textContent = "条件がすべてそろいました。緑の「確定 STEP を保存」を押してください";
-        pinnedGateNote.innerHTML = `<span class="badge-ok">確定STEP出力可能</span> (${(cadBuildState.stepBlob.size / 1024).toFixed(1)} KB)`;
+        const savedV = verifiedSavedRevision === cadBuildState.revision;
+        nextActionBanner.textContent = savedV
+          ? "確定 STEP を保存しました"
+          : "条件がすべてそろいました。緑の「確定 STEP を保存」を押してください";
+        pinnedGateNote.innerHTML = `<span class="badge-ok">${savedV ? "確定 STEP を保存済み" : "確定 STEP を保存できます"}</span> (${(cadBuildState.stepBlob.size / 1024).toFixed(1)} KB)${savedV ? " 内容を変えると、3D の作り直しと確認がもう一度必要です。" : ""}`;
       }
+
+      nextActionBanner.title = nextActionBanner.textContent; // 幅が足りず「…」で切れたときも、マウスを載せれば全文が読める
 
       // 進み具合（1〜5）とカードの自動開閉
       const stDone = [
@@ -1550,7 +1569,9 @@
     // 条件の一覧の「該当を見る」: 該当する行まで移動して目立たせる
     function jumpToGateIssue(kind) {
       setCardCollapsed("card-step3", false);
-      const row = document.querySelector(`#card-step3 .item-row[data-gate-issue~="${kind}"]`);
+      let row = document.querySelector(`#card-step3 .item-row[data-gate-issue~="${kind}"]`);
+      // 「仮定」が縮尺だけのときは、縮尺の根拠の欄を示す
+      if (!row && kind === "assumed") { const sbx = document.getElementById("scale-basis-box"); if (sbx && sbx.style.display !== "none") row = sbx; }
       if (!row) return;
       row.scrollIntoView({ block: "center", behavior: "smooth" });
       row.classList.remove("flash"); void row.offsetWidth; row.classList.add("flash");
@@ -1739,7 +1760,10 @@
       // 【安全】確認・手直し済みの内容を、別の図面の読み込みで黙って消さない
       const cur = userState.v8Recipe;
       const curCount = (cur?.bodies?.length || 0) + (cur?.flanges?.length || 0);
-      if (curCount > 0 && !confirm(`いまの内容（部品 ${curCount} 件・手直しを含む）は消えます。\n残したい場合は「やめる（キャンセル）」を押して、先に「作業を保存」をしてください。\n\n「${file.name}」を読み込みますか？`)) {
+      if (curCount > 0 && !(await openAppDialog({
+        title: "別の図面を開きます", kind: "warn", okLabel: "いまの内容を消して開く", okClass: "warn-btn", cancelLabel: "やめる",
+        html: `いまの内容（部品 ${curCount} 件・手直しを含む）は<strong>消えます</strong>。<br>残したい場合は「やめる」を押して、先に「作業を保存」をしてください。<br><br>「${escapeHtml(file.name)}」を読み込みますか？`
+      }))) {
         setStatus("読み込みをやめました。いまの内容は変わっていません。");
         return;
       }
@@ -1762,7 +1786,7 @@
         const msg = e.data;
         if (msg.type === "progress") { progressBarFill.style.width = `${msg.percent}%`; progressText.textContent = msg.message; }
         else if (msg.type === "done") { progressOverlay.classList.remove("active"); onDxfParsed(msg.result); }
-        else if (msg.type === "error") { progressOverlay.classList.remove("active"); showError(`DXF解析エラー: ${msg.message}`, "この DXF は読み込めませんでした"); }
+        else if (msg.type === "error") { progressOverlay.classList.remove("active"); showError(`DXF を読み取れませんでした: ${msg.message}`, "この DXF は読み込めませんでした"); }
       };
       dxfWorker.onerror = (err) => { progressOverlay.classList.remove("active"); showError(`DXF の読み取り部品（dxf_worker.js）でエラーが起きました: ${err.message}`); };
       dxfWorker.postMessage(
@@ -1797,6 +1821,7 @@
       visibleLinetypes = new Set((data.linetypes || []).map((lt) => lt.linetype));
 
       const sug = suggestSmartFilterDefaults(data);
+      filterHints = { notHidden: Array.isArray(sug.notHidden) ? sug.notHidden : [], suspects: Array.isArray(sug.suspects) ? sug.suspects : [] };
       hideReasons = new Map();
       for (const l of sug.hideLayers) {
         visibleLayers.delete(l);
@@ -1842,9 +1867,12 @@
       renderRecipeUI();
       markCadDirty();
       setStatus(`DXF を読み込みました: ${data.sourceFile.name} → ① 指示文 と ② 番号付きの図 を AI（Copilot / Claude）へ渡してください`);
+      // 読み取れていない部分がある DXF は、開いた時点ではっきり知らせる（気づかずに先へ進まないように）
+      if (readIssueSummary().errors.length > 0) showReadIssues();
     }
 
     function extractDxfStructure() {
+      if (reextractTimer) { clearTimeout(reextractTimer); reextractTimer = null; }
       if (!parsedData) return;
       const eps = parseFloat(document.getElementById("inpAutoEps").value);
       // 寸法線・引出線（DIMENSION由来の図形）は輪郭検出に使わない（寸法文字は表・近傍ラベル用に残す）
@@ -1885,7 +1913,8 @@
       badge.className = "badge-ok";
 
       const arcTxt = s.arcCircleCount > 0 ? `（円弧構成円 ${s.arcCircleCount}件含む）` : "";
-      let html = `見つけたもの: 輪郭 <strong>L1〜L${s.loopCount}</strong> / 円 <strong>N1〜N${s.nozzleCount}</strong>${escapeHtml(arcTxt)} / 表 <strong>T1〜T${s.tableCount}</strong>`;
+      const rangeTxt = (pre, n) => (n <= 0 ? "なし" : (n === 1 ? `${pre}1` : `${pre}1〜${pre}${n}`));
+      let html = `見つけたもの: 輪郭 <strong>${rangeTxt("L", s.loopCount)}</strong> / 円 <strong>${rangeTxt("N", s.nozzleCount)}</strong>${escapeHtml(arcTxt)} / 表 <strong>${rangeTxt("T", s.tableCount)}</strong>`;
       if (s.loopCount === 0) {
         html += `<br><span class="badge-warn">輪郭なし</span> 閉じた輪郭が見つかりません。線の端にすき間がある図面では「設定・記録 → 表示する線」の「線のすき間の許容値」を少し大きくして「この条件で再抽出」を押してください。外形の線が下の「外しているもの」に入っている場合は［戻す］で戻せます。`;
       }
@@ -1903,7 +1932,10 @@
       const hiddenL = parsedData.layers.filter((l) => !visibleLayers.has(l.name));
       const hiddenT = (parsedData.linetypes || []).filter((lt) => !visibleLinetypes.has(lt.linetype));
       const autoHiddenCount = hiddenL.filter((l) => hideReasons.has(`L:${l.name}`)).length;
-      if (autoHiddenCount === 0) {
+      const autoFound = Array.from(hideReasons.keys()).some((k) => k.startsWith("L:"));
+      if (autoHiddenCount === 0 && autoFound) {
+        html += `<br>図枠・表題欄の自動除外: <strong>いまは なし</strong>（自動で外したレイヤーは、すべて戻してあります）。戻したレイヤーの線と文字は AI に渡ります。`;
+      } else if (autoHiddenCount === 0) {
         html += `<br>図枠・表題欄の自動除外: <strong>なし</strong>（それらしいレイヤー名が見つかりませんでした）。図枠・表題欄・客先名が 2D 画面に出ている場合は、「設定・記録 → 表示する線」でそのレイヤーのチェックを外してください。`;
       }
       if (hiddenL.length + hiddenT.length > 0) {
@@ -1913,8 +1945,36 @@
         ];
         html += `<div id="hidden-list" style="margin-top:4px;">外しているもの（自動除外を含む。AI には渡しません）: ${chips.join("、 ")}</div>`;
       }
+      // --- 読み違いやすい点の知らせ（知らせるだけ。ツールは勝手に外したり直したりしない） ---
+      const loopsShown = (v6Struct.loops || []).slice(0, V8_MAX_LOOPS);
+      const idList = (arr) => arr.slice(0, 6).map((l) => `<strong>${escapeHtml(l.id)}</strong>`).join("・") + (arr.length > 6 ? ` ほか ${arr.length - 6} 件` : "");
+      const hideBtn = (name) => `<button type="button" class="link-btn" data-hide-layer="${escapeHtml(name)}">レイヤー '${escapeHtml(name)}' を外す</button>`;
+      const frames = loopsShown.filter((l) => l.maybeFrame);
+      if (frames.length > 0) {
+        html += `<br><span class="badge-warn">図枠かもしれません</span> ${idList(frames)} は、図面全体を囲む四角です。図枠であれば、AI が本体の外形と取り違えるおそれがあります。図枠なら「設定・記録 → 表示する線」でそのレイヤーのチェックを外してください（本体の外形なら、このままで構いません）。`;
+      }
+      for (const nh of filterHints.notHidden) {
+        if (!nh || !visibleLayers.has(nh.layer)) continue;
+        html += `<br><span class="badge-warn">自動では外していません</span> ${escapeHtml(nh.message || "")} 図枠・表題欄であれば ${hideBtn(nh.layer)}`;
+      }
+      for (const sp of filterHints.suspects) {
+        const vis = (sp?.layers || []).filter((n) => visibleLayers.has(n));
+        if (vis.length === 0) continue;
+        html += `<br><span class="badge-warn">図枠らしい部品</span> ブロック「${escapeHtml(sp.name)}」（${Number(sp.count) || 0} 個）は、名前が図枠・表題欄らしいものです。自動では外していません。客先名などが入っている場合は ${vis.slice(0, 4).map(hideBtn).join(" ")}`;
+      }
+      const inner = loopsShown.filter((l) => l.droppedInnerEdges > 0);
+      if (inner.length > 0) {
+        html += `<br><span class="badge-warn">内側の線</span> ${inner.slice(0, 6).map((l) => `<strong>${escapeHtml(l.id)}</strong>（内側の線 ${l.droppedInnerEdges} 本）`).join("・")} は、外周だけを 1 つの輪郭にしています。内側の仕切りや段差の線は輪郭に使っていません。AI の回答の形と図を見比べてください。`;
+      }
+      const boxes = loopsShown.filter((l) => l.tableCandidate);
+      if (boxes.length > 0) {
+        html += `<br>${idList(boxes)} は文字の入った四角です。罫線が無いため、表としては読んでいません（輪郭として番号を付けています）。`;
+      }
+      if (v6Struct.toleranceWarning) {
+        html += `<br><span class="badge-warn">許容値が大きすぎます</span> ${escapeHtml(v6Struct.toleranceWarning)}（「設定・記録 → 表示する線」の「線のすき間の許容値」）`;
+      }
       if (!chkShowText.checked) {
-        html += `<br><span class="badge-warn">文字が非表示</span> 2D 画面上の「文字」のチェックを外しているため、図面の文字（寸法・表・注記）は AI に渡りません。AI に渡す前にチェックを入れてください。`;
+        html += `<br><span class="badge-warn">文字が非表示</span> 2D 画面上の「文字」のチェックを外しているため、図面の文字（寸法・表・注記）は AI に渡りません。表も、表としては読まれません（枠だけの輪郭になります）。AI に渡す前にチェックを入れてください。`;
       }
       if (s.loopCount > V8_MAX_LOOPS || s.nozzleCount > V8_MAX_NOZZLES) {
         html += `<br><span class="badge-warn">件数上限</span> 画面・図・AI 用データに出すのは L1〜L${Math.min(s.loopCount, V8_MAX_LOOPS)} / N1〜N${Math.min(s.nozzleCount, V8_MAX_NOZZLES)} までです（不要なレイヤーを非表示にすると減らせます）。`;
@@ -1924,13 +1984,26 @@
       noteEl.querySelectorAll("[data-show-issues]").forEach((el) => el.addEventListener("click", showReadIssues));
       noteEl.querySelectorAll("[data-restore-layer]").forEach((el) => el.addEventListener("click", () => restoreHidden("layer", el.dataset.restoreLayer)));
       noteEl.querySelectorAll("[data-restore-lt]").forEach((el) => el.addEventListener("click", () => restoreHidden("lt", el.dataset.restoreLt)));
+      noteEl.querySelectorAll("[data-hide-layer]").forEach((el) => el.addEventListener("click", () => {
+        const name = el.dataset.hideLayer;
+        if (!visibleLayers.has(name)) return;
+        visibleLayers.delete(name);
+        hideReasons.set(`L:${name}`, "図枠・表題欄として手動で除外");
+        renderFiltersPanel();
+        applyFiltersToSvg();
+        reextractNow(false);
+        zoomToBBox(getCurrentVisibleBBox(), 28);
+      }));
     }
 
     /** 外していたレイヤー・線種を戻す。図枠・表題欄が入っていそうなものは、AI に渡ることを確かめてから戻す */
-    function restoreHidden(kind, name) {
+    async function restoreHidden(kind, name) {
       if (kind === "layer") {
         const why = hideReasons.get(`L:${name}`) || "";
-        if (why && !confirm(`レイヤー「${name}」は「${why}」として外してあります。\n戻すと、このレイヤーの線と文字（図枠・表題欄・客先名などが入っている場合があります）が、AI に渡す指示文と図に入ります。\n\n戻しますか？`)) return;
+        if (why && !(await openAppDialog({
+          title: "外してあるレイヤーを戻します", kind: "warn", okLabel: "戻す（AI に渡る）", okClass: "warn-btn", cancelLabel: "やめる",
+          html: `レイヤー「${escapeHtml(name)}」は「${escapeHtml(why)}」として外してあります。<br>戻すと、このレイヤーの線と文字（図枠・表題欄・客先名などが入っている場合があります）が、<strong>AI に渡す指示文と図に入ります</strong>。<br><br>戻しますか？`
+        }))) return;
         visibleLayers.add(name);
       } else {
         visibleLinetypes.add(name);
@@ -1950,6 +2023,10 @@
       if (reextractTimer) { clearTimeout(reextractTimer); reextractTimer = null; }
       if (!parsedData) return;
       extractDxfStructure();
+      // 番号（L#/N#）が変わるので、削除した部品の「元に戻す」と、選択中の図形は持ち越さない
+      lastDeleted = null;
+      activeAutoId = null; hoverAutoId = null;
+      closeBalloonPopover();
       // 番号（L#/N#）と中身が変わるので、渡し済みの印は外す
       handoff = { prompt: false, png: false }; refreshHandoffMarks();
       // 再抽出で L#/N# の番号が振り直されることがある。レシピが指す図形が変わっていないか照合する。
@@ -2012,7 +2089,7 @@
           ? `<br><span class="badge-warn">件数上限のため一部のみ送信</span> ${escapeHtml(pkg.truncatedKinds.join(" / "))}（不要なレイヤーをOFFにして再抽出すると減らせます）`
           : "";
         const noTextNote = chkShowText.checked ? "" : `<br><span class="badge-warn">文字が非表示</span> 図面の文字（寸法・注記）は入っていません。`;
-        statusEl.innerHTML = `<span class="badge-ok">コピー完了</span> ${pkg.charCount.toLocaleString()}文字 (L:${pkg.summaryCounts.loops}, N:${pkg.summaryCounts.nozzles}, T:${pkg.summaryCounts.tables} / 文字 ${pkg.summaryCounts.texts} 件)${truncNote}${noTextNote}`;
+        statusEl.innerHTML = `<span class="badge-ok">コピー完了</span> ${pkg.charCount.toLocaleString()}文字 (L:${pkg.summaryCounts.loops}, N:${pkg.summaryCounts.nozzles}, T:${pkg.summaryCounts.tables} / 表の外の文字 ${pkg.summaryCounts.texts} 件)${truncNote}${noTextNote}`;
         if (pkg.truncatedKinds.length > 0) addCadLog(`[WARN] AI用プロンプト: 件数上限のため一部のみ送信 (${pkg.truncatedKinds.join(" / ")})`);
         setStatus("指示文をコピーしました。AI（Copilot / Claude）の入力欄に貼り付け、続けて ② 番号付きの図 を添付してください。");
         handoff.prompt = true; refreshHandoffMarks(); evaluateV8Gates();
@@ -2041,6 +2118,13 @@
       if (ri.errors.length > 0) readNotes.push(`DXF の読み取りエラー ${ri.errors.length} 件（図形・文字の一部が欠けている可能性があります）`);
       if (renderCapSkipped > 0) readNotes.push(`図形数の上限のため ${renderCapSkipped} 件の図形を含めていません`);
       if (!chkShowText.checked) readNotes.push("利用者の設定により、図面の文字を含めていません");
+      const loopsForAi = (v6Struct.loops || []).slice(0, V8_MAX_LOOPS);
+      const frameIds = loopsForAi.filter((l) => l.maybeFrame).map((l) => l.id);
+      if (frameIds.length > 0) readNotes.push(`${frameIds.join(", ")} は図面全体を囲む四角で、図枠の可能性があります（本体の外形と決めつけないこと）`);
+      const innerIds = loopsForAi.filter((l) => l.droppedInnerEdges > 0).map((l) => l.id);
+      if (innerIds.length > 0) readNotes.push(`${innerIds.join(", ")} は外周だけを 1 つの輪郭にしたもので、内側の仕切り線は含みません`);
+      if (visibleTexts.some((t) => t.derivedFromMeasurement)) readNotes.push("寸法文字の一部は、CAD の表示文字ではなく実測値から作っています（src が measured のもの）");
+      if (v6Struct.toleranceWarning) readNotes.push("端点をつなぐ許容誤差が図面に対して大きく、輪郭を読み違えているおそれがあります");
       return buildV8PromptPackage({ v6Struct, visibleTexts, flangeMaster: userState.flangeMaster, extractionId: currentExtractionId(), readNotes });
     }
 
@@ -2099,7 +2183,7 @@
     /** 図の範囲を「拡大中の範囲だけ」にしているときの注意（指示文は図面全体のまま） */
     function pngScopeNote() {
       return document.getElementById("selPngScope").value === "VIEWPORT"
-        ? " ※図は拡大中の範囲だけですが、指示文には図面全体（表示中のレイヤーすべて）の文字と図形が入っています。" : "";
+        ? " ※図は「いま見えている範囲だけ」ですが、指示文には図面全体（表示中のレイヤーすべて）の文字と図形が入っています。" : "";
     }
     async function buildCurrentPngBlob() {
       ensureFreshExtraction();
@@ -2133,7 +2217,7 @@
     });
 
     // --- Step 2: Receive & Ingest AI Recipe ---
-    function ingestAiRecipe(rawText, fromAutoClipboard = false) {
+    async function ingestAiRecipe(rawText, fromAutoClipboard = false) {
       if (!parsedData || !v6Struct) {
         if (!fromAutoClipboard) showNotice("先に DXF ファイルを開いてください。");
         return;
@@ -2190,8 +2274,22 @@
           stEl.innerHTML = `<span class="badge-ok">読み込み済み</span> この回答は、すでに読み込んであります（内容は変わっていません）。`;
           return;
         }
-        if (!confirm(`いまの内容（${curCount}件・手直しを含む）を、貼り付けた回答（本体など:${rec.bodies.length} / フランジ:${rec.flanges.length}）で置き換えます。よろしいですか？`)) {
-          stEl.innerHTML = `<span class="badge-warn">読込を取り消しました</span> 現在のレシピは変更していません。`;
+        if (ingestConfirmOpen) return;
+        ingestConfirmOpen = true;
+        let yes = false;
+        try {
+          yes = await openAppDialog({
+            title: "いまの内容を置き換えます", kind: "warn", okLabel: "置き換える", okClass: "warn-btn", cancelLabel: "やめる",
+            html: `いまの内容（${curCount} 件・手直しを含む）を、貼り付けた回答（本体など: ${rec.bodies.length} / フランジ: ${rec.flanges.length}）で置き換えます。よろしいですか？`
+          });
+        } finally { ingestConfirmOpen = false; }
+        if (!yes) {
+          stEl.innerHTML = `<span class="badge-warn">読み込みをやめました</span> いまの内容は変わっていません。`;
+          return;
+        }
+        // 確認のあいだに、図面や番号の付け方が変わっていたら取り込まない
+        if (userState.v8Recipe !== cur || currentExtractionId() !== curXid) {
+          stEl.innerHTML = `<span class="badge-warn">読み込みをやめました</span> 確認のあいだに図面の状態が変わりました。もう一度「貼り付けた回答を読み込む」を押してください。`;
           return;
         }
       }
@@ -2199,8 +2297,8 @@
       lastDeleted = null;
       clipBridge.lastAutoText = txtAiReply.value; // 欄の文章は読み込み済み（次の自動受信で置き換えてよい）
       stampRecipeRefSigs();
-      const srcTag = fromAutoClipboard ? "クリップボード自動受信" : "手動読込";
-      const modeTag = rec.parseMode === "JSON" ? "JSONレシピ" : "日本語テキスト抽出";
+      const srcTag = fromAutoClipboard ? "自動で受け取りました" : "読み込みました";
+      const modeTag = rec.parseMode === "JSON" ? "部品の一覧あり" : "文章から読み取り（要確認）";
 
       clipBadge.textContent = fromAutoClipboard ? "✨ 自動受信済" : "読込済";
       clipBadge.className = "badge-ok";
@@ -2255,6 +2353,8 @@
     // --- Step 3: Recipe Review UI ---
     function renderRecipeUI() {
       const r = userState.v8Recipe;
+      refreshHud();
+      if (hoverAutoId) { hoverAutoId = null; renderAutoOverlays(); }
       selUnit.value = r.unit || "mm";
       inpScale.value = r.scale ? String(r.scale) : "";
 
@@ -2283,8 +2383,10 @@
           if (!d || d.recipe !== userState.v8Recipe) return;
           const arr = userState.v8Recipe[d.list];
           arr.splice(Math.min(d.index, arr.length), 0, d.item);
+          // 戻した部品が指す番号（L#/N#）が、いまも同じ図形かを確かめる
+          checkRecipeRefSigs();
           renderRecipeUI(); markCadDirty();
-          setStatus(`「${nm}」を元に戻しました。`);
+          setStatus(`「${nm}」を元に戻しました。` + (d.item.refStale ? " ただし、指している番号の図形が変わっているため、赤で止めています。" : ""));
         });
       } else {
         undoBar.className = ""; undoBar.innerHTML = "";
@@ -2297,7 +2399,7 @@
         : "";
       const uBox = document.getElementById("recipe-unknowns-box");
       uBox.innerHTML = (r.unknowns?.length > 0)
-        ? `<div class="badge-warn" style="display:block;white-space:normal;margin-bottom:6px;padding:6px;"><strong>AI が図面から読み取れなかったこと:</strong><br>・${r.unknowns.map(escapeHtml).join("<br>・")}</div>`
+        ? `<div class="badge-warn" style="display:block;white-space:normal;margin-bottom:6px;padding:6px;"><strong>AI が読み取れなかったことと、このツールからの注意:</strong><br>・${r.unknowns.map(escapeHtml).join("<br>・")}</div>`
         : "";
 
       // Status badge
@@ -2305,7 +2407,8 @@
       const total = r.bodies.length + r.flanges.length;
       if (total > 0) {
         const assCnt = r.bodies.filter((b) => b.enabled && b.isAssumed).length + r.flanges.filter((f) => f.enabled && f.isAssumed).length + (r.scale > 0 && r.scaleAssumed ? 1 : 0);
-        rb.textContent = assCnt > 0 ? `受信済 (仮定${assCnt}件)` : "受信済 (確定)";
+        const got = r.parseMode ? "受信済" : "手入力";
+        rb.textContent = assCnt > 0 ? `${got} (仮定${assCnt}件)` : `${got} (確定)`;
         rb.className = assCnt > 0 ? "badge-assumed" : "badge-ok";
       } else {
         rb.textContent = "未受信"; rb.className = "badge-warn";
@@ -2328,7 +2431,7 @@
           const bad = !hasRef || b.refStale || Boolean(b.unsupported);
           const cls = bad ? "error" : (b.isAssumed ? "assumed" : "confirmed");
           const errBadge = b.refStale
-            ? `<span class="badge-err">${escapeHtml(refId)} が再抽出で変化 (停止)</span>`
+            ? `<span class="badge-err">${escapeHtml(refId)} の指す図形が変わりました (停止)</span>`
             : (b.unsupported ? `<span class="badge-err" title="${escapeHtml(b.unsupported)}">このツールでは作れません (停止)</span>`
               : (!hasRef ? `<span class="badge-err">${b.kind === "CYLINDER" ? "位置未解決" : "輪郭なし"} (停止)</span>` : ""));
           const nzForDia = b.kind === "CYLINDER" && b.nozzleId ? findV6Item(b.nozzleId) : null;
@@ -2348,7 +2451,7 @@
               <div class="row" style="margin-bottom:4px;">
                 <input type="checkbox" data-b-chk="${idx}" ${b.enabled ? "checked" : ""} title="チェックを外すと、この部品を 3D に入れません" />
                 <span class="swatch" style="background:${escapeHtml(b.color)}"></span>
-                <strong class="ellipsis">${escapeHtml(b.name)}</strong>
+                <strong class="part-name" title="${escapeHtml(b.name)}">${escapeHtml(b.name)}</strong>
                 <span class="badge-info">${escapeHtml(kindLbl)}</span>${extraBadges}
                 ${errBadge}
                 <button class="mini-btn ${b.isAssumed ? "warn-btn" : "success"}" data-b-ass="${idx}" title="${b.isAssumed ? "図面に無い値を仮に決めた部品です。値を確かめたら、押して「確定」にします" : "確かめた部品です。押すと「仮定」に戻せます"}">${b.isAssumed ? "仮定モデル" : "確定"}</button>
@@ -2407,8 +2510,8 @@
           const btThkHint = masterOk && sp.thicknessIncludesRf ? `座の高さ f=${sp.rfHeight} を含む厚さ` : "座の高さを含まない厚さ";
           const spBadge = (masterOk
             ? `<span class="badge-ok" title="${escapeHtml(`規格の表に有ります（出典: ${sp.sourceRef || "なし"}）`)}">規格一致 (外径${escapeHtml(String(sp.od))}/${escapeHtml(String(sp.boltCount))}穴)</span>`
-            : `<span class="badge-err">規格未登録 (停止)</span>`) +
-            (f.refStale ? ` <span class="badge-err">${escapeHtml(f.nozzleId)} が再抽出で変化 (停止)</span>`
+            : `<span class="badge-err">規格未登録（3D に入れません）</span>`) +
+            (f.refStale ? ` <span class="badge-err">${escapeHtml(f.nozzleId)} の指す図形が変わりました (停止)</span>`
               : (!fPos.ok ? ` <span class="badge-err">位置未解決 (停止)</span>`
                 : (fPos.via === "XY_FALLBACK" ? ` <span class="badge-warn">${escapeHtml(f.nozzleId)} 不明→xMm/yMm使用</span>` : ""))) + btBadge;
           const gateIssue = [f.enabled && f.isAssumed ? "assumed" : "", f.enabled && (!masterOk || !bt.ok) ? "master" : ""].filter(Boolean).join(" ");
@@ -2434,7 +2537,7 @@
             <div class="item-row ${cls}" data-row="f${idx}" data-gate-issue="${gateIssue}">
               <div class="row" style="margin-bottom:4px;">
                 <input type="checkbox" data-f-chk="${idx}" ${f.enabled ? "checked" : ""} title="チェックを外すと、このフランジを 3D に入れません" />
-                <strong class="ellipsis">No.${escapeHtml(f.tagNo)} ${escapeHtml(f.name)}</strong>
+                <strong class="part-name" title="${escapeHtml(`No.${f.tagNo} ${f.name}`)}">No.${escapeHtml(f.tagNo)} ${escapeHtml(f.name)}</strong>
                 ${f.nozzleId ? `<span class="badge-info">${escapeHtml(f.nozzleId)}</span>` : ""}
                 ${spBadge}${importBadge}${dupBadge}
                 <button class="mini-btn ${f.isAssumed ? "warn-btn" : "success"}" data-f-ass="${idx}" title="${f.isAssumed ? "図面に無い値を仮に決めた部品です。値を確かめたら、押して「確定」にします" : "確かめた部品です。押すと「仮定」に戻せます"}">${f.isAssumed ? "仮定モデル" : "確定"}</button>
@@ -2579,7 +2682,7 @@
       // 【安全】有効(ON)なのに3D化できない部品が1件でもあれば止める（黙って抜かない・原点に置かない）
       const problems = collectRecipeProblems();
       if (problems.length > 0) {
-        const msg = `3D化できない有効パーツが ${problems.length} 件あります。修正するか、該当パーツをOFFにしてください。`;
+        const msg = `3D にできない部品が ${problems.length} 件あります。直すか、その部品を OFF にしてください。`;
         cadBuildState.lastError = `${msg} ／ ${problems.join(" ／ ")}`;
         addCadLog(`[STOP] ${msg}`);
         problems.forEach((p) => addCadLog(`  - ${p}`));
@@ -2691,8 +2794,17 @@
       evaluateV8Gates();
       addCadLog(`=== V8 3D生成開始 (${builtFeatures.length}パーツ / うち仮定モデル ${assumedCount}件) ===`);
 
+      const failStart = (err) => {
+        const m = `3D を作る準備ができませんでした（${err?.message || err}）`;
+        try { cadWorker?.terminate(); } catch (_) {}
+        cadWorker = null;
+        cadBuildState.busy = false; cadBuildState.rebuildRequested = false; cadBuildState.lastError = m;
+        addCadLog(`[ERROR] ${m}`);
+        evaluateV8Gates();
+        showError(`${m}\n部品の内容に、3D 用に渡せない値が入っている可能性があります。AI の回答を取り直すか、ページを開き直してください。`);
+      };
       if (!cadWorker) {
-        cadWorker = new Worker("./cad_worker.js", { type: "module" });
+        try { cadWorker = new Worker("./cad_worker.js", { type: "module" }); } catch (err) { failStart(err); return; }
         cadWorker.onmessage = (e) => {
           const msg = e.data;
           if (msg.type === "log") addCadLog(msg.message);
@@ -2708,7 +2820,7 @@
               if (cadBuildState.rebuildRequested) {
                 runBuild3D(true);
               } else {
-                setStatus("生成中にレシピが変更されました。もう一度「3Dモデルを生成」を押してください。");
+                setStatus("3D を作っている途中で内容が変わりました。もう一度、左下の青い「3D を作る／作り直す」を押してください。");
               }
               return;
             }
@@ -2722,7 +2834,7 @@
             resizeThree();
             render3DBodies(msg.meshBodies);
             evaluateV8Gates();
-            setStatus(`3Dモデル完成 (${msg.meshBodies.length}ボディ) → 左下から STEP を保存できます`);
+            setStatus(`3D ができました（部品 ${msg.meshBodies.length} 個） → 左下から STEP を保存できます`);
           } else if (msg.type === "error") {
             cadBuildState.busy = false; cadBuildState.lastError = msg.message;
             addCadLog(`[ERROR] ${msg.message}`);
@@ -2749,7 +2861,8 @@
           showError(`3D を作れませんでした:\n${msg}`);
         };
       }
-      cadWorker.postMessage({ cmd: "build_3d", features: builtFeatures, autoOriginMode: selAutoOrigin.value });
+      try { cadWorker.postMessage({ cmd: "build_3d", features: builtFeatures, autoOriginMode: selAutoOrigin.value }); }
+      catch (err) { failStart(err); }
     }
 
     btnBuild3D.addEventListener("click", () => runBuild3D(false));
@@ -2767,6 +2880,7 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       addCadLog(`${base}_${suffix}.step を保存しました。`);
       stepSavedRevision = cadBuildState.revision;
+      if (suffix === "VERIFIED") verifiedSavedRevision = cadBuildState.revision;
       setStatus(`${base}_${suffix}.step を保存しました（ブラウザのダウンロード先にあります）。`);
       evaluateV8Gates();
     }
@@ -2991,14 +3105,21 @@
     window.addEventListener("mousemove", (e) => {
       if (!parsedData) return;
       if (isPanning) { view.tx = panStart.tx + (e.clientX - panStart.x); view.ty = panStart.ty + (e.clientY - panStart.y); applyViewTransform(); return; }
-      const p = screenToDxf(e.clientX, e.clientY);
+      lastHudPt = screenToDxf(e.clientX, e.clientY);
+      refreshHud();
+    });
+    /** 2D 画面左下の座標表示。縮尺が決まったら、マウスを動かさなくても表示を直す */
+    function refreshHud() {
+      if (!parsedData) return;
       const r = userState.v8Recipe;
+      if (!lastHudPt) { hudCoords.textContent = `図面: (-, -) | 実寸: ${r.scale > 0 ? "(-, -)" : "縮尺未確定"}`; return; }
+      const p = lastHudPt;
       const orig = getRecipeOriginRaw();
       const sc = r.scale > 0
         ? `(${((p.x - orig.x) * r.scale).toFixed(1)}, ${((p.y - orig.y) * r.scale).toFixed(1)}) ${r.unit}`
         : "縮尺未確定";
       hudCoords.textContent = `図面: (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) | 実寸: ${sc}`;
-    });
+    }
     window.addEventListener("mouseup", () => { if (isPanning) { isPanning = false; svgContainer.classList.remove("dragging"); } });
 
     dxfSvg.addEventListener("click", (e) => {
@@ -3119,7 +3240,7 @@
         }
         // 【安全】確認済の寸法を書き換える取込は、差を見せて確認してから行う（黙って置き換えない）
         if (changed.length > 0) {
-          const rowsHtml = changed.slice(0, 40).map((c) => `<tr><td>${escapeHtml(c.id)}</td><td>${c.diffs.map(escapeHtml).join("<br>")}</td></tr>`).join("");
+          const rowsHtml = changed.map((c) => `<tr><td>${escapeHtml(c.id)}</td><td>${c.diffs.map(escapeHtml).join("<br>")}</td></tr>`).join("");
           const yes = await openAppDialog({
             title: `規格の表の寸法が ${changed.length} 件 変わります`,
             kind: "warn",
@@ -3127,8 +3248,7 @@
             okClass: "warn-btn",
             cancelLabel: "取り込まない",
             html: `<div style="margin-bottom:8px;">取り込むファイル「${escapeHtml(f.name)}」には、いまの表（確認済）と<strong>寸法が違う</strong>レコードがあります。取り込むと、そのフランジは新しい寸法で作られます。規格票と合っているか確かめてください。</div>
-              <table class="mini"><thead><tr><th>レコード</th><th>いまの値 → 取り込む値</th></tr></thead><tbody>${rowsHtml}</tbody></table>
-              ${changed.length > 40 ? `<div class="note">…ほか ${changed.length - 40} 件</div>` : ""}`
+              <table class="mini"><thead><tr><th>レコード</th><th>いまの値 → 取り込む値</th></tr></thead><tbody>${rowsHtml}</tbody></table>`
           });
           if (!yes) { setStatus("規格マスターの取り込みをやめました。表は変わっていません。"); return; }
         }
@@ -3195,18 +3315,29 @@
           }
           // 別のDXFで保存したプロジェクトでないか確認する
           const savedSha = obj.sourceFile?.sha256, curSha = parsedData?.sourceFile?.sha256;
-          if (savedSha && curSha && savedSha !== curSha &&
-              !confirm(`このプロジェクトは別のDXF（${obj.sourceFile?.name || "不明"}）で保存されたものです。現在のDXFとは図形ID（L#/N#）が対応しない可能性があります。読み込みますか？`)) {
+          if (savedSha && curSha && savedSha !== curSha && !(await openAppDialog({
+            title: "別の図面で保存した作業です", kind: "warn", okLabel: "それでも読み込む", okClass: "warn-btn", cancelLabel: "やめる",
+            html: `この作業ファイルは、別の DXF（${escapeHtml(obj.sourceFile?.name || "不明")}）で保存されたものです。いま開いている DXF とは、番号（L# / N#）が合わない可能性があります（合わない部品は赤で止まります）。<br><br>読み込みますか？`
+          }))) {
+            setStatus("作業ファイルの読み込みをやめました。いまの内容は変わっていません。");
             return;
           }
           const curR = userState.v8Recipe;
           const curN = (curR?.bodies?.length || 0) + (curR?.flanges?.length || 0);
-          if (curN > 0 && !confirm(`いまの内容（部品 ${curN} 件・手直しを含む）を、作業ファイル「${f.name}」の内容で置き換えます。よろしいですか？`)) {
+          if (curN > 0 && !(await openAppDialog({
+            title: "いまの内容を置き換えます", kind: "warn", okLabel: "置き換える", okClass: "warn-btn", cancelLabel: "やめる",
+            html: `いまの内容（部品 ${curN} 件・手直しを含む）を、作業ファイル「${escapeHtml(f.name)}」の内容で置き換えます。よろしいですか？`
+          }))) {
             setStatus("作業ファイルの読み込みをやめました。いまの内容は変わっていません。");
             return;
           }
+          // 確認のあいだに、別の図面に変わっていたら読み込まない
+          if (parsedData?.sourceFile?.sha256 !== curSha || userState.v8Recipe !== curR) {
+            setStatus("確認のあいだに図面の状態が変わったため、作業ファイルの読み込みをやめました。");
+            return;
+          }
           // AI回答と同じ正規化・型検証を通す（不正な値やHTML片をそのまま画面・3D生成へ流さない）
-          const norm = parseV8RecipeText(JSON.stringify({ ...pr, schema: "v8_recipe" }));
+          const norm = parseV8RecipeText(JSON.stringify({ ...pr, schema: "v8_recipe" }), { fromSavedWork: true });
           if (!norm.ok) throw new Error(norm.error);
           const rec = norm.recipe;
           const numSig = (sg) => (sg && typeof sg === "object" && ["cx", "cy", "w", "h"].every((k) => Number.isFinite(Number(sg[k])))
@@ -3220,16 +3351,26 @@
           if (typeof pr.scaleAssumed === "boolean" && rec.scale > 0) rec.scaleAssumed = pr.scaleAssumed;
           rec.scaleConfirmedByUser = pr.scaleConfirmedByUser === true && !rec.scaleAssumed;
           lastDeleted = null;
-          // 同じ DXF で保存した作業なら、「表示する線」の設定も保存時の状態に戻す（番号 L#/N# を同じに保つため）
+          // 同じ DXF で保存した作業なら、保存時に非表示だったものを非表示にする（番号 L#/N# を同じに保つため）。
+          // 【安全】逆向き（いま非表示のものを表示に戻すこと）はしない。非表示にしたレイヤーの文字が、指示文に戻らないようにするため。
+          let filterNote = "";
           const vf = obj.viewFilters;
           if (vf && typeof vf === "object" && savedSha && curSha && savedSha === curSha) {
             const strList = (a) => new Set(Array.isArray(a) ? a.map(String) : []);
             const hl = strList(vf.hiddenLayers), hc = strList(vf.hiddenColors), ht = strList(vf.hiddenLinetypes);
-            visibleLayers = new Set(parsedData.layers.map((l) => l.name).filter((n) => !hl.has(n)));
-            visibleColors = new Set((parsedData.colors || []).map((c) => String(c.colorIndex)).filter((c) => !hc.has(c)));
-            visibleLinetypes = new Set((parsedData.linetypes || []).map((lt) => lt.linetype).filter((n) => !ht.has(n)));
-            if (typeof vf.showText === "boolean") chkShowText.checked = vf.showText;
-            if (typeof vf.showPoint === "boolean") chkShowPoint.checked = vf.showPoint;
+            const allLayerNames = parsedData.layers.map((l) => l.name);
+            const keptHidden = allLayerNames.filter((n) => !visibleLayers.has(n) && !hl.has(n));
+            const newlyHidden = allLayerNames.filter((n) => visibleLayers.has(n) && hl.has(n));
+            visibleLayers = new Set([...visibleLayers].filter((n) => !hl.has(n)));
+            visibleColors = new Set([...visibleColors].filter((c) => !hc.has(String(c))));
+            visibleLinetypes = new Set([...visibleLinetypes].filter((n) => !ht.has(n)));
+            const textKeptOff = vf.showText === true && !chkShowText.checked;
+            if (vf.showText === false) chkShowText.checked = false;
+            if (vf.showPoint === false) chkShowPoint.checked = false;
+            const names = (a) => a.slice(0, 5).map((n) => `「${n}」`).join("") + (a.length > 5 ? ` ほか ${a.length - 5} 件` : "");
+            if (newlyHidden.length > 0) filterNote += ` 保存時と同じく、レイヤー ${names(newlyHidden)} を非表示にしました。`;
+            if (keptHidden.length > 0) filterNote += ` 保存時は表示していたレイヤー ${names(keptHidden)} は、いまの非表示のままにしています（表示するには「設定・記録 → 表示する線」で戻してください）。`;
+            if (textKeptOff) filterNote += " 文字の表示は、いまの「非表示」のままにしています。";
             const epsN = parseFloat(vf.eps);
             if (Number.isFinite(epsN) && epsN >= 0 && epsN <= 1000) document.getElementById("inpAutoEps").value = String(epsN);
             renderFiltersPanel();
@@ -3243,9 +3384,9 @@
           workDirty = false; // 読み込んだ直後は、保存済みの内容と同じ
           if (staleCnt > 0) {
             const msg = `作業 '${f.name}' を読み込みましたが、参照ID（L#/N#）のうち ${staleCnt} 件が現在のDXF抽出結果と一致しません（別のDXF、またはフィルタ条件が異なります）。該当パーツは赤表示で停止します。`;
-            addCadLog(`[STOP] ${msg}`); showWarn(msg);
+            addCadLog(`[STOP] ${msg}`); showWarn(msg + filterNote);
           } else {
-            setStatus(`作業 '${f.name}' を読み込みました。内容を確かめて「3D を作る」を押してください。`);
+            setStatus(`作業 '${f.name}' を読み込みました。内容を確かめて「3D を作る」を押してください。` + filterNote);
           }
         } else {
           showNotice("このファイルには部品の内容（v8Recipe）がありません。「作業を保存」で作ったファイルを選んでください。");

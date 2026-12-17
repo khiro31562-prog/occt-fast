@@ -144,6 +144,25 @@ mark = ng;
   r = N({ blindThickness: "2" }); if (r.ok) fail("閉止厚さ ≦ 座の高さ（厚さが座を含む規格）は拒否されるべき");
   pass("閉止フランジの厚さ: CSV 取込の検証（空欄は未登録・不正値は拒否）", mark);
 }
+{ // V8.11 取り込みの検証を厳しくした点（数として読めるものだけ・TRUE / FALSE として読めるものだけ・形として成り立つものだけ）
+  const mark = ng;
+  const rf = M.find((x) => x.verifiedStatus === "VERIFIED" && x.facing === "RF");
+  const N = (over) => fsx.normalizeFlangeMasterRecord({ ...rf, ...over });
+  let bad = 0; for (const x of M) { const r = N.call(null, {}) && fsx.normalizeFlangeMasterRecord(x); if (!r.ok || r.record.verifiedStatus !== x.verifiedStatus) bad++; }
+  if (bad !== 0) fail(`同梱の ${bad} 件が、新しい検証で不正または未確認になった`);
+  for (const [label, over] of [["od Infinity", { od: "Infinity" }], ["od 1e999", { od: "1e999" }], ["od 0x10", { od: "0x100" }], ["od 配列", { od: [300] }], ["od true", { od: true }], ["boltCount 1000", { boltCount: 1000 }], ["od 20万", { od: 200000, pcd: 150000 }], ["穴が外径からはみ出す", { boltHoleDia: rf.od - rf.pcd }]]) {
+    if (N(over).ok) fail(`${label} を受け付けた`);
+  }
+  for (const [label, over] of [["thicknessIncludesRf はい", { thicknessIncludesRf: "はい" }], ["thicknessIncludesRf ○", { thicknessIncludesRf: "○" }], ["座の径が外径より大きい", { rfDia: rf.od + 10 }], ["座の径が管より小さい", { rfDia: rf.pipeOD - 1 }]]) {
+    const r = N(over);
+    if (!r.ok || r.record.verifiedStatus === "VERIFIED") fail(`${label} が「確認済」のまま通った`);
+  }
+  for (const [label, over] of [["TRUE", { thicknessIncludesRf: "TRUE" }], ["false", { thicknessIncludesRf: "false" }], ["数字の文字列", { od: String(rf.od), pcd: ` ${rf.pcd} ` }]]) {
+    const r = N(over);
+    if (!r.ok || r.record.verifiedStatus !== "VERIFIED") fail(`正しい書き方 ${label} を通さなかった`);
+  }
+  pass("V8.11 取り込みの検証: おかしな数・読めない TRUE/FALSE・成り立たない寸法を「確認済」にしない", mark);
+}
 if (cb.summarizeFlangeMasterKeys) { const ks = cb.summarizeFlangeMasterKeys(M); console.log(ks.join("\n")); console.log("キー一覧 文字数", ks.join("\n").length); }
 else console.log("copilot_bridge import 不可（ブラウザ専用 API のため）:", String(cb.err).slice(0, 120));
 console.log(ng === 0 ? "ALL OK" : `NG ${ng} 件`);

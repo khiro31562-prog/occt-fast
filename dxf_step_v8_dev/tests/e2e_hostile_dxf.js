@@ -331,6 +331,7 @@ const base3 = () => new Dxf().layer('0').layer('OUTLINE').layer('NOTE');
       d.add([0, 'DIMENSION', 8, 'DIM', 2, '*D1', 10, 0, 20, -20, 11, 112, 21, -20, 70, 0, 1, '', 13, 0, 23, 0, 14, 224, 24, 0, 42, 224.0]); // ブロック名はあるが定義が無い
       d.add([0, 'DIMENSION', 8, 'DIM', 10, 250, 20, 0, 11, 250, 21, 46, 70, 0, 1, '<> TYP', 13, 224, 23, 0, 14, 224, 24, 93.33, 42, 93.33, 50, 90]);
       d.add([0, 'DIMENSION', 8, 'DIM', 10, 300, 20, 0, 11, 300, 21, 46, 70, 0, 1, 'REF ONLY', 13, 224, 23, 0, 14, 224, 24, 93.33, 42, 93.33, 50, 90]); // 上書き文字のみ（実測値は使わない）
+      d.add([0, 'DIMENSION', 8, 'DIM', 10, 400, 20, 0, 11, 400, 21, 46, 70, 2, 1, '', 13, 224, 23, 0, 14, 224, 24, 93.33, 42, 1.5708]); // 角度寸法（実測値は角度。長さの倍率は掛けない）
       return d.toString();
     };
     function far2(d) { d.add(Dxf.text('DIM', -500, -500, 3, 'far-1'), Dxf.text('DIM', 900, 900, 3, 'far-2')); }
@@ -340,8 +341,9 @@ const base3 = () => new Dxf().layer('0').layer('OUTLINE').layer('NOTE');
     const t15 = await get('dim15'), t1 = await get('dim1');
     const iss = await issues(page, 'dim15');
     ok('B15 実測値から作る寸法文字に $DIMLFAC を掛ける（224×15=3360 / 93.33×15=1399.95）', t15.some((t) => t[0] === '3360') && t15.some((t) => t[0] === '1399.95 TYP') && t1.some((t) => t[0] === '224') && t1.some((t) => t[0] === '93.33 TYP'), JSON.stringify(t15) + JSON.stringify(t1));
-    ok('B15 実測値から作った文字にだけ derivedFromMeasurement: true を付ける', t15.filter((t) => t[1]).length === 2 && t15.some((t) => t[0] === 'REF ONLY' && !t[1]), JSON.stringify(t15));
-    ok('B15 実測値から作った件数を warn で知らせる', has(iss, 'DIMENSION_TEXT_FROM_MEASUREMENT', 'warn') && /2 件/.test(msgOf(iss, 'DIMENSION_TEXT_FROM_MEASUREMENT')) && /実測値から作りました/.test(msgOf(iss, 'DIMENSION_TEXT_FROM_MEASUREMENT')) && /CAD の表示と違うことがあります/.test(msgOf(iss, 'DIMENSION_TEXT_FROM_MEASUREMENT')), msgOf(iss, 'DIMENSION_TEXT_FROM_MEASUREMENT') || iss.map((i) => i.code).join(','));
+    ok('B15 角度寸法の実測値には $DIMLFAC を掛けない', t15.some((t) => t[0] === '1.5708' && t[1]), JSON.stringify(t15));
+    ok('B15 実測値から作った文字にだけ derivedFromMeasurement: true を付ける', t15.filter((t) => t[1]).length === 3 && t15.some((t) => t[0] === 'REF ONLY' && !t[1]), JSON.stringify(t15));
+    ok('B15 実測値から作った件数を warn で知らせる', has(iss, 'DIMENSION_TEXT_FROM_MEASUREMENT', 'warn') && /3 件/.test(msgOf(iss, 'DIMENSION_TEXT_FROM_MEASUREMENT')) && /実測値から作りました/.test(msgOf(iss, 'DIMENSION_TEXT_FROM_MEASUREMENT')) && /CAD の表示と違うことがあります/.test(msgOf(iss, 'DIMENSION_TEXT_FROM_MEASUREMENT')), msgOf(iss, 'DIMENSION_TEXT_FROM_MEASUREMENT') || iss.map((i) => i.code).join(','));
   });
 
   // ================= B7: 外形レイヤーを「図面の外周枠」として外さない =================
@@ -427,12 +429,18 @@ const base3 = () => new Dxf().layer('0').layer('OUTLINE').layer('NOTE');
     // 文字が 16 個入った罫線なしの矩形（側面図）
     d.add(Dxf.rect('OUTLINE', 0, -2000, 3360, 925));
     for (let i = 0; i < 16; i++) d.add(Dxf.text('NOTE', 100 + (i % 8) * 400, -1300 - Math.floor(i / 8) * 400, 40, `L${i}`));
+    // 液面線（全幅の横線 3 本）とラベル 8 個のある正面図
+    d.add(Dxf.rect('OUTLINE', 0, -4000, 3360, 925));
+    for (const y of [-3300, -3500, -3700]) d.add(Dxf.line('OUTLINE', 0, y, 3360, y));
+    ['HHL', 'HL', 'LL', 'LLL', 'N1', 'N2', 'MH', 'DRAIN'].forEach((s, i) => d.add(Dxf.text('NOTE', 200 + (i % 4) * 700, -3250 - Math.floor(i / 4) * 300, 40, s)));
     await parse(page, 'b8', d.toString());
     const s = await page.evaluate(() => { const s = window.__struct('b8'); return { loops: s.loops.map((l) => [l.id, l.bbox.minX, l.bbox.minY, l.widthRaw, l.heightRaw, l.tableCandidate === true]), tables: s.tables.map((t) => [t.id, t.bbox.minX, t.bbox.minY, t.parsedTable.rowCount]) }; });
     const front = s.loops.find((l) => l[1] === 0 && l[2] === 0), side = s.loops.find((l) => l[1] === 0 && l[2] === -2000), plan = s.loops.find((l) => l[2] === 3000);
     ok('B8 ラベルが 8 個入った正面図の矩形は本体候補（L#）のまま、tableCandidate: true', !!front && front[3] === 3360 && front[4] === 925 && front[5] === true && !s.tables.some((t) => t[1] === 0 && t[2] === 0), JSON.stringify(s));
     ok('B8 文字が 16 個入った罫線なしの矩形も本体候補のまま、tableCandidate: true', !!side && side[5] === true && !s.tables.some((t) => t[2] === -2000), JSON.stringify(s));
-    ok('B8 罫線（全幅の線 2 本以上）のある矩形・見出し語のある矩形は表（T#）にする', s.tables.some((t) => t[1] === 5000 && t[2] === 0 && t[3] === 2) && s.tables.some((t) => t[1] === 5000 && t[2] === 2000) && s.tables.length === 2, JSON.stringify(s.tables));
+    const level = s.loops.find((l) => l[1] === 0 && l[2] === -4000);
+    ok('B8 横線（液面線）だけが入った正面図は表にしない（本体候補のまま、tableCandidate: true）', !!level && level[5] === true && !s.tables.some((t) => t[2] === -4000), JSON.stringify(s));
+    ok('B8 罫線（縦・横の全幅の線）のある矩形・見出し語のある矩形は表（T#）にする', s.tables.some((t) => t[1] === 5000 && t[2] === 0 && t[3] === 2) && s.tables.some((t) => t[1] === 5000 && t[2] === 2000) && s.tables.length === 2, JSON.stringify(s.tables));
     ok('B8 文字の少ない本体には tableCandidate を付けない', !!plan && plan[5] === false, JSON.stringify(plan));
   });
 

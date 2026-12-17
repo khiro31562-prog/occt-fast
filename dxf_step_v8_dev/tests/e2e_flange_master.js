@@ -52,13 +52,13 @@ const near = (a, b, tol = 0.02) => Math.abs(a - b) <= tol;
   await manual(recipe({ bodies: [BODY], flanges: [FLG(1, 'N1', 'JIS', '10K', '110A', 'FF'), FLG(2, 'N2', 'ASME', '150#', '22B', 'RF'), FLG(3, 'N3', 'JIS', '30K', '100A', 'RF')] }));
   await page.waitForTimeout(1000);
   const l0 = await txt('recipe-flanges-list');
-  ok('未登録（JIS 10K 110A / ASME 150# 22B / JIS 30K 100A）は規格未登録で停止', (l0.match(/規格未登録 \(停止\)/g) || []).length === 3, (l0.match(/規格未登録 \(停止\)/g) || []).length + '件');
+  ok('未登録（JIS 10K 110A / ASME 150# 22B / JIS 30K 100A）は「規格未登録」と表示', (l0.match(/規格未登録（3D に入れません）/g) || []).length === 3, (l0.match(/規格未登録（3D に入れません）/g) || []).length + '件');
 
   // JIS 10K 100A RF / JPI 150# 4B RF / ASME 300# "1 1/2B"（表記ゆれ）RF
   await manual(recipe({ bodies: [BODY], flanges: [FLG(1, 'N1', 'JIS', '10K', '100A', 'RF'), FLG(2, 'N2', 'JPI', '150#', '4B', 'RF'), FLG(3, 'N3', 'ASME', '300LB', '1 1/2B', 'RF')] }));
   await page.waitForTimeout(500);
-  if (!/3Dモデル完成/.test(await txt('status-bar'))) { await page.click('#btnBuild3D').catch(() => {}); }
-  await waitStatus(/3Dモデル完成/);
+  if (!/3D ができました/.test(await txt('status-bar'))) { await page.click('#btnBuild3D').catch(() => {}); }
+  await waitStatus(/3D ができました/);
   const l1 = await txt('recipe-flanges-list');
   ok('3件とも規格一致', (l1.match(/規格一致/g) || []).length === 3, l1.replace(/\s+/g, ' ').slice(0, 200));
   ok('バッジの寸法（外径210/8穴・外径230/8穴・外径155.4/4穴）', /外径210\/8穴/.test(l1) && /外径230\/8穴/.test(l1) && /外径155\.4\/4穴/.test(l1));

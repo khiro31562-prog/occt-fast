@@ -169,6 +169,10 @@ ok("C5 ツール自身の指示文は回答として扱わない", js["isSelfPro
 set_clip("はい。\n" + prompt + "\n" + recipe)
 st, js, raw, _ = req("GET", "/api/clipboard")
 ok("C5 指示文ごとコピーした文章（目印入り）は渡さない", js["isRecipeCandidate"] is False and js["text"] == "")
+# 二巡目: 目印の行が消えた指示文（貼り付け先やコピーのしかたで消えることがある）
+set_clip("【厳守ルール】\n1. ...\n【出力JSONスキーマ】\n```json\n{\"schema\": \"v8_recipe\", \"bodies\": [], \"flanges\": []}\n```\n【DXF抽出サマリJSON】\n```json\n{\"meta\": {\"availableFlangeMasterKeys\": [\"JIS 5K FF\"]}}\n```")
+st, js, raw, _ = req("GET", "/api/clipboard")
+ok("C5 目印の行が消えた指示文も、回答として画面に渡さない", js["isRecipeCandidate"] is False and js["text"] == "", js)
 
 # ---- C6: クリップボードが変わっていなければ開き直さない
 set_clip(recipe)

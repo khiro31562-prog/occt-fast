@@ -164,13 +164,13 @@ fs.writeFileSync(SECRET_DXF, secretTankDxf().toString());
     let b = await T.bodies();
     ok('B3 知らない種類・XZ 面・知らない結合方法は「このツールでは作れません」で止める', b.length === 4 && b.slice(1).every((r) => /このツールでは作れません/.test(r)) && !/作れません/.test(b[0]), b.map((r) => r.slice(0, 60)).join(' | '));
     await page.click('#btnBuild3D'); await page.waitForTimeout(800);
-    ok('B3 そのままでは 3D を作らない', /3D化できない有効パーツが 3 件/.test(await T.status()) && await T.assumedDisabled(), await T.status());
+    ok('B3 そのままでは 3D を作らない', /3D にできない部品が 3 件/.test(await T.status()) && await T.assumedDisabled(), await T.status());
 
     for (const [label, h] of [['0', 0], ['負の数', -5], ['1e12', 1e12], ['文字', 'abc'], ['null', null]]) {
       await T.paste(recipeOf({ extractionId: xid, bodies: [Object.assign({}, BODY, { heightMm: h })], flanges: [] }));
       await page.click('#btnBuild3D').catch(() => {}); await page.waitForTimeout(700);
       b = await T.bodies();
-      ok(`B4 高さが ${label} の部品では 3D を作らない`, await T.assumedDisabled() && await T.verifiedDisabled() && /3D化できない|停止/.test((await T.status()) + b[0]), `${(await T.status()).slice(0, 50)} / ${b[0] ? b[0].slice(0, 70) : ''}`);
+      ok(`B4 高さが ${label} の部品では 3D を作らない`, await T.assumedDisabled() && await T.verifiedDisabled() && /3D にできない|停止/.test((await T.status()) + b[0]), `${(await T.status()).slice(0, 50)} / ${b[0] ? b[0].slice(0, 70) : ''}`);
     }
 
     u0 = S.ui.length;
@@ -214,7 +214,7 @@ fs.writeFileSync(SECRET_DXF, secretTankDxf().toString());
 
     await T.paste(recipeOf({ extractionId: xid, bodies: [BODY], flanges: [FLG(1, 'N1', { projectionLengthMm: 5 })] }));
     await page.click('#btnBuild3D').catch(() => {}); await page.waitForTimeout(800);
-    ok('B13 突出長がフランジの厚さより短いときは止める', await T.assumedDisabled() && /3D化できない有効パーツ/.test(await T.status()), (await T.flanges())[0].slice(0, 120));
+    ok('B13 突出長がフランジの厚さより短いときは止める', await T.assumedDisabled() && /3D にできない部品/.test(await T.status()), (await T.flanges())[0].slice(0, 120));
 
     // --- B14: 同じ回答の二度読み
     const same = recipeOf({ extractionId: xid, bodies: [BODY], flanges: [FLG(1, 'N1')] });
@@ -293,11 +293,11 @@ fs.writeFileSync(SECRET_DXF, secretTankDxf().toString());
     ok('F5 未保存の作業があるままタブを閉じようとすると確認が出る', await page.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; }));
     // --- A7 / A8 途中で別の DXF
     const rowsBefore = (await T.bodies()).join('|');
-    S.nativeAnswer = false;
-    let n0 = S.native.length;
+    await page.evaluate(() => { window.__dlgAnswer = false; });
+    let n0 = S.ui.length;
     await page.setInputFiles('#fileInput', path.join(FX, 'test2.dxf')); await page.waitForTimeout(1500);
-    ok('A7 作業の途中で別の DXF を開こうとすると確認が出て、「キャンセル」なら何も変わらない', S.native.length === n0 + 1 && (await T.bodies()).join('|') === rowsBefore, S.native.slice(n0).join(' ').slice(0, 100));
-    S.nativeAnswer = true;
+    ok('A7 作業の途中で別の DXF を開こうとすると画面内の確認が出て、「やめる」なら何も変わらない', S.ui.slice(n0).filter((d) => /^confirm: 別の図面を開きます/.test(d)).length === 1 && S.native.length === 0 && (await T.bodies()).join('|') === rowsBefore, S.ui.slice(n0).join(' ').slice(0, 100));
+    await page.evaluate(() => { window.__dlgAnswer = true; });
     await T.build();
     await page.setInputFiles('#fileInput', path.join(FX, 'test2.dxf'));
     await page.waitForFunction(() => document.querySelectorAll('#recipe-bodies-list .item-row').length === 0, null, { timeout: 30000 });
@@ -475,6 +475,133 @@ fs.writeFileSync(SECRET_DXF, secretTankDxf().toString());
     const flashed = await page.evaluate(() => { const el = document.querySelector('#recipe-flanges-list .item-row[data-gate-issue~="master"]'); if (!el) return null; const b = el.getBoundingClientRect(); const sc = document.getElementById('left-scroll').getBoundingClientRect(); return b.top >= sc.top - 2 && b.bottom <= sc.bottom + 2; });
     ok('H チェック表の「該当へ」を押すと、問題の行が見える位置に出る', flashed === true, String(flashed));
     ok('H ここまでページのエラーが 0 件', S.errors.length === 0, S.errors.join(' | '));
+    await T.ctx.close();
+  });
+
+  // =====================================================================================
+  // I. 二巡目の見直しで見つかった穴の再発防止
+  // =====================================================================================
+  await section('I', async () => {
+    const pj = path.join(OUT, 'work_round2.json');
+    let T = await open(); let { page, S } = T;
+    // --- I1 「作れない」部品は、保存して開き直しても「作れない」まま
+    await T.loadDxf(SECRET_DXF);
+    await T.paste(recipeOf({ scale: 1, bodies: [BODY,
+      { name: '立面', kind: 'EXTRUDE_LOOP', sourceId: 'L1', workPlane: 'XZ', zStartMm: 0, heightMm: 10, isAssumed: false },
+      { name: '穴', kind: 'CYLINDER', nozzleId: 'N1', booleanOp: 'CUT', diameterMm: 100, zStartMm: 0, heightMm: 50, isAssumed: false }], flanges: [] }));
+    let rows = await T.bodies();
+    ok('（前提）XZ の部品は「作れません」、くり抜きの部品は「仮定」で入る', /作れません/.test(rows[1]) && /くり抜き/.test(rows[2]), rows.join(' # ').slice(0, 200));
+    await page.click('[data-b-ass="2"]');
+    const rowsSaved = (await T.bodies()).join('|');
+    let [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btnSaveWork')]);
+    await dl.saveAs(pj);
+    const saved1 = JSON.parse(fs.readFileSync(pj, 'utf8'));
+    await T.ctx.close();
+    T = await open(); ({ page, S } = T);
+    await T.loadDxf(SECRET_DXF);
+    await page.setInputFiles('#projectFileInput', pj); await page.waitForTimeout(1500);
+    await openCards(page);
+    rows = await T.bodies();
+    ok('I1 保存して開き直しても「このツールでは作れません」の停止が残る', /作れません/.test(rows[1]), (rows[1] || '').slice(0, 120));
+    ok('I1 利用者が「確定」にした部品は、開き直しても同じ（行の表示が保存時と同じ）', rows.join('|') === rowsSaved, rows.join('|').slice(0, 160));
+    await page.click('#btnBuild3D'); await page.waitForTimeout(1500);
+    ok('I1 開き直したあとも、その部品があるあいだは 3D を作らない（確定 STEP も出せない）', /3D にできない部品/.test(await T.status()) && await T.assumedDisabled() && await T.verifiedDisabled(), await T.status());
+    [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btnSaveWork')]);
+    const pj2 = path.join(OUT, 'work_round2b.json'); await dl.saveAs(pj2);
+    const saved2 = JSON.parse(fs.readFileSync(pj2, 'utf8'));
+    // 「利用者が確定にした」の印は、付いていない（undefined）と false を同じとみなして比べる
+    // （項目の並び順の違いも無視する）
+    const canon = (r) => JSON.stringify(r, (k, v) => {
+      if ((k === 'confirmedByUser' || k === 'scaleConfirmedByUser') && !v) return undefined;
+      return v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((kk) => [kk, v[kk]])) : v;
+    });
+    ok('I1 保存 → 開く → 保存 で内容が増えない（注意書き・理由が二重にならない）', canon(saved2.v8Recipe) === canon(saved1.v8Recipe), `${canon(saved1.v8Recipe).length} → ${canon(saved2.v8Recipe).length}`);
+    // 保存ファイルの「作れない理由」だけを消しても、止まる
+    const tam = JSON.parse(JSON.stringify(saved1)); tam.v8Recipe.bodies[1].unsupported = '';
+    const pj3 = path.join(OUT, 'work_round2c.json'); fs.writeFileSync(pj3, JSON.stringify(tam));
+    await page.setInputFiles('#projectFileInput', pj3); await page.waitForTimeout(1500);
+    ok('I1 保存ファイルから「作れない理由」が消えていても、指定（XZ）が残っていれば止める', /作れません/.test((await T.bodies())[1] || ''), ((await T.bodies())[1] || '').slice(0, 100));
+    ok('I 作業を開くときの確認は、画面内の窓で出る（ブラウザの OK / キャンセルは出ない）', S.native.length === 0 && S.ui.some((d) => /^confirm: いまの内容を置き換えます/.test(d)), S.native.join(' | ').slice(0, 100));
+    await T.ctx.close();
+
+    // --- I2 作業を開いても、いま外しているレイヤーは表示に戻らない
+    T = await open(); ({ page, S } = T);
+    await T.loadDxf(SECRET_DXF);
+    await T.setLayer('KYAKU', false);
+    await page.waitForTimeout(1200);
+    const u0 = S.ui.length;
+    await page.setInputFiles('#projectFileInput', pj); await page.waitForTimeout(1500);
+    await openCards(page);
+    const kyaku = await page.evaluate(() => [...document.querySelectorAll('.chk-layer')].find((x) => x.dataset.layer === 'KYAKU').checked);
+    const told = (await T.status()) + ' ' + S.ui.slice(u0).join(' ');
+    const pr = (await T.copyPrompt()).prompt;
+    ok('I2 全レイヤー表示で保存した作業を開いても、いま外している客先レイヤーは外れたまま', kyaku === false && !/SECRET/.test(pr), `checked=${kyaku}`);
+    ok('I2 外したままにしたことを知らせる', /非表示のままにしています/.test(told) && /KYAKU/.test(told), told.slice(0, 200));
+    // --- I4 自分の指示文（目印の行が消えたもの）を貼っても読み込まない
+    const noMarker = pr.split('\n').filter((l) => !/__V8_DXF_PROMPT_MARKER__/.test(l)).join('\n');
+    const before4 = (await T.bodies()).join('|');
+    await page.evaluate(() => { window.__dlgAnswer = false; });
+    await T.paste(noMarker);
+    ok('I4 目印の行が消えた指示文を貼っても、回答として読み込まない', !/__V8_DXF_PROMPT_MARKER__/.test(noMarker) && (await T.bodies()).join('|') === before4 && /指示文/.test(await T.txt('ai-parse-status')), (await T.txt('ai-parse-status')).slice(0, 100));
+    // --- I 回答の置き換えの確認は画面内の窓（「やめる」で変わらない）
+    const u1 = S.ui.length;
+    await T.paste(recipeOf({ scale: 1, bodies: [Object.assign({}, BODY, { heightMm: 777 })], flanges: [] }));
+    ok('I 回答で置き換える前の確認は画面内の窓で出て、「やめる」なら変わらない', S.ui.slice(u1).some((d) => /^confirm: いまの内容を置き換えます/.test(d)) && (await T.bodies()).join('|') === before4 && S.native.length === 0, S.ui.slice(u1).join(' ').slice(0, 120));
+    await page.evaluate(() => { window.__dlgAnswer = true; });
+    await T.ctx.close();
+
+    // --- I3 番号が付け直されたら、「元に戻す」は出さない / 図枠らしい四角を知らせる
+    const d = new Dxf();
+    d.layer('0').layer('OUTLINE').layer('BIG');
+    d.add(Dxf.rect('BIG', -500, -500, 5000, 3000));
+    d.add(Dxf.circle('BIG', 4000, 2000, 60)); // 円があるレイヤーは、図枠として自動では外さない
+    d.add(Dxf.rect('OUTLINE', 0, 0, 3000, 1500));
+    d.add(Dxf.flange('OUTLINE', 800, 800, 210, 114.3, 175, 8, 19));
+    const renum = path.join(OUT, 'renumber.dxf'); fs.writeFileSync(renum, d.toString());
+    T = await open(); ({ page, S } = T);
+    await T.loadDxf(renum);
+    const note = await T.txt('dxf-struct-note');
+    ok('I5 図面全体を囲む四角は「図枠かもしれません」と知らせる（勝手には外さない）', /図枠かもしれません/.test(note) && /L1/.test(note) && /L:2/.test(await T.txt('dxf-struct-badge')), note.slice(0, 160));
+    ok('I5 円があるレイヤーは図枠として自動では外さず、その理由と［外す］ボタンを出す', /自動では外していません/.test(note) && await page.locator('[data-hide-layer="BIG"]').count() === 1, note.slice(0, 200));
+    const pr5 = await T.copyPrompt();
+    ok('I5 AI への指示文にも、図枠の可能性を書く', /図枠の可能性/.test(pr5.prompt));
+    await T.paste(recipeOf({ scale: 1, extractionId: pr5.xid, bodies: [Object.assign({}, BODY, { name: '大枠' }), Object.assign({}, BODY, { name: '本体', sourceId: 'L2' })], flanges: [] }));
+    await page.click('[data-b-del="0"]');
+    ok('（前提）× で消すと「元に戻す」が出る', await page.locator('#btnUndoDelete').isVisible());
+    await T.setLayer('BIG', false);
+    await page.waitForTimeout(1500);
+    rows = await T.bodies();
+    ok('I3 レイヤーを外して番号が付け直されたら、「元に戻す」は消える（別の図形を指す部品が戻らない）', !(await page.locator('#btnUndoDelete').isVisible()) && rows.length === 1, rows.join('|').slice(0, 120));
+    ok('I3 残った部品（L2 が無くなった）は赤で止まる', /指す図形が変わりました|番号にありません/.test(rows[0] || ''), (rows[0] || '').slice(0, 140));
+    // --- I6 「仮定」が縮尺だけのとき
+    await T.setLayer('BIG', true);
+    await page.waitForTimeout(1500);
+    await T.paste(recipeOf({ scale: 1, scaleBasis: '', bodies: [Object.assign({}, BODY, { sourceId: 'L2' })], flanges: [] }));
+    await T.build();
+    const g3 = await page.locator('#gate-row-assumed .gate-text').innerText();
+    ok('I6 「仮定」が縮尺だけのときは、そう書く（「部品が 1 件」と書かない）', /縮尺が「仮定」のまま/.test(g3), g3);
+    await page.click('#gateJumpAssumed'); await page.waitForTimeout(300);
+    ok('I6 「該当を見る」で縮尺の根拠の欄を示す', await page.evaluate(() => document.getElementById('scale-basis-box').classList.contains('flash')));
+    // --- I7 別の DXF を開いた直後に、前の図面の「付け直し待ち」が走らない
+    await T.setLayer('BIG', false);
+    await page.evaluate(() => { window.__dlgAnswer = true; });
+    await page.setInputFiles('#fileInput', SECRET_DXF);
+    await page.waitForFunction(() => /kyakusaki_tank/.test(document.getElementById('status-bar').textContent), null, { timeout: 30000 });
+    const st7a = await T.status();
+    await page.waitForTimeout(1500);
+    const st7b = await T.status();
+    ok('I7 別の DXF を開いたあと、前の図面の付け直しが遅れて走らない', st7a === st7b && !/付け直しました/.test(st7b), st7b.slice(0, 80));
+    // --- I8 途中で切れた DXF は、開いた時点で知らせる
+    const cut = path.join(OUT, 'cut_off.dxf'); fs.writeFileSync(cut, secretTankDxf().toString({ eof: false }));
+    const u8 = S.ui.length;
+    await page.setInputFiles('#fileInput', cut);
+    await page.waitForFunction(() => /cut_off/.test(document.getElementById('status-bar').textContent), null, { timeout: 30000 });
+    await page.waitForTimeout(500);
+    ok('I8 途中で切れた DXF を開くと、その場で「読み取れていない部分がある」と知らせる', S.ui.slice(u8).some((x) => /DXF の読み取りで気づいた点/.test(x) && /エラー/.test(x)), S.ui.slice(u8).join(' ').slice(0, 160));
+    // --- I9 余白の崩れ（赤い帯が出ていないとき）
+    const lay = await page.evaluate(() => { const m = document.querySelector('main').getBoundingClientRect(); const f = document.getElementById('status-bar').getBoundingClientRect(); return { mh: m.height, vh: innerHeight, fb: f.bottom, bar: document.getElementById('server-down-bar').getBoundingClientRect().height }; });
+    ok('I9 赤い帯が出ていないとき、作業の領域が画面の高さいっぱいに広がる', lay.bar === 0 && lay.mh > lay.vh - 120, JSON.stringify(lay));
+    ok('I ここまでページのエラーが 0 件', S.errors.length === 0, S.errors.join(' | '));
     await T.ctx.close();
   });
 

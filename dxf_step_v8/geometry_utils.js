@@ -1641,6 +1641,8 @@ export function clusterNozzleCircles(rawCircles, eps = 0.05) {
     for (const u of uniqueCircles) {
       const minR = Math.min(cr, u.geometry.radius);
       const tol = Math.max(epsFor(minR), minR * 0.03);
+      // 半径か X 座標が許容差より離れていれば別の円（円が多い図面で距離計算の大半を省く。判定結果は変わらない）
+      if (Math.abs(cr - u.geometry.radius) > tol || Math.abs(cc.x - u.geometry.center.x) > tol) continue;
       if (dist2D(cc, u.geometry.center) <= tol && Math.abs(cr - u.geometry.radius) <= tol) {
         isDup = true;
         break;
@@ -1710,10 +1712,13 @@ export function clusterNozzleCircles(rawCircles, eps = 0.05) {
       const ch = sorted[j];
       const cc = ch.geometry.center;
       const cr = ch.geometry.radius;
+      // 同心: 小さい方の円（cr <= pr）の半径を基準にする
+      const concTol = Math.max(epsFor(cr), cr * 0.08);
+      // 同心にもボルト穴候補にもなり得ない円は、距離を計算せずに飛ばす（判定結果は変わらない）
+      if (cr > pr * 0.25 && Math.abs(cc.x - pc.x) > concTol) continue;
       const d = dist2D(pc, cc);
 
-      // 同心: 小さい方の円（cr <= pr）の半径を基準にする
-      if (d <= Math.max(epsFor(cr), cr * 0.08)) {
+      if (d <= concTol) {
         used[j] = 1;
         concentric.push(ch);
       } else if (
@@ -1781,7 +1786,8 @@ export function clusterNozzleCircles(rawCircles, eps = 0.05) {
       const angs = [...seenAngles].sort((x, y) => x - y);
       const gaps = angs.map((av, idx) => (idx + 1 < angs.length ? angs[idx + 1] - av : angs[0] + 360 - av));
       //    さらに、その間隔で 1 周したときの穴数 N の半分以上が実際に描かれていること（まばらな円の偶然の一致を除く）
-      const holeCountFull = Math.max(1, Math.round(360 / Math.min(...gaps)));
+      const minGap = gaps.reduce((m, gp) => Math.min(m, gp), 360);
+      const holeCountFull = Math.max(1, Math.round(360 / minGap));
       const pitch = 360 / holeCountFull;
       const evenPitch = angs.length >= 3 && angs.length * 2 >= holeCountFull &&
         gaps.every((gp) => Math.abs(gp - Math.max(1, Math.round(gp / pitch)) * pitch) <= pitch * 0.1);
@@ -1794,7 +1800,7 @@ export function clusterNozzleCircles(rawCircles, eps = 0.05) {
         localUsed.add(k);
         used[candBolts[k].j] = 1;
       }
-      bolts.push(...ringBolts);
+      for (const rb of ringBolts) bolts.push(rb);
     }
 
     const memberEnts = [...concentric, ...bolts.map((b) => b.ent)];
@@ -2001,7 +2007,7 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
     }
     return axisLines;
   };
-  // 矩形 b の内側を端から端まで横切る罫線（水平＋垂直）の本数。同じ高さで途切れ途切れに描かれた線は合算して 1 本と数える。
+  // 矩形 b の内側を端から端まで横切る罫線の本数（h: 水平, v: 垂直）。同じ高さで途切れ途切れに描かれた線は合算して 1 本と数える。
   const countInteriorRulings = (b) => {
     const lines = getAxisLines();
     const count = (list, lo, hi, from, to) => {
@@ -2019,8 +2025,8 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
       for (const len of cover.values()) if (len >= span * 0.9) n++;
       return n;
     };
-    if (!(b.width > 0) || !(b.height > 0)) return 0;
-    return count(lines.h, b.minY, b.maxY, b.minX, b.maxX) + count(lines.v, b.minX, b.maxX, b.minY, b.maxY);
+    if (!(b.width > 0) || !(b.height > 0)) return { h: 0, v: 0 };
+    return { h: count(lines.h, b.minY, b.maxY, b.minX, b.maxX), v: count(lines.v, b.minX, b.maxX, b.minY, b.maxY) };
   };
 
   // 表枠 T1, T2... と 本体ループ L1, L2... の堅牢分離
@@ -2055,11 +2061,13 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
       lp.entityIds.every((id) => acadTableIds.has(id));
     // 4 辺の矩形を「文字が多い」だけで表にすると、ラベルの多い正面図・側面図（HHL / N1 / DRAIN …）が
     // 本体候補から消えて高さを参照できなくなる。表とみなすのは、見出し語があるか、内側に罫線（端から端までの線）が
-    // 2 本以上ある場合だけにする。どちらも無ければ本体候補のまま残し、tableCandidate で「表かもしれない」と示す。
+    // 縦・横の両方向にある（合わせて 2 本以上）場合だけにする。横線だけ（タンクの液面線など）では表にしない。
+    // どちらも無ければ本体候補のまま残し、tableCandidate で「表かもしれない」と示す。
     const manyTexts = insideNozzleCount === 0 && (insideTextValues.length >= 15 || (lp.segmentCount === 4 && insideTextValues.length >= 8));
     const looksLikeTextBox = rectRatio >= 0.92 && insideFlangeCount === 0 && manyTexts;
     const needsRulings = lp.segmentCount === 4;
-    const hasRulings = looksLikeTextBox && needsRulings ? countInteriorRulings(b) >= 2 : false;
+    const rulings = looksLikeTextBox && needsRulings ? countInteriorRulings(b) : { h: 0, v: 0 };
+    const hasRulings = rulings.h >= 1 && rulings.v >= 1;
     const isTableFrame = isAcadTable ||
       rectRatio >= 0.92 &&
       insideFlangeCount === 0 &&
@@ -2229,7 +2237,7 @@ export function autoRecognizeV7Model(v6Struct, visibleTexts, flangeMaster, findF
   };
 
   if (!v6Struct || !Array.isArray(v6Struct.loops) || v6Struct.loops.length === 0) {
-    out.warnings.push("閉ループが1件も検出されませんでした。右上の「詳細・管理」→「フィルタ」で図枠や線種を確認してください。");
+    out.warnings.push("閉ループが1件も検出されませんでした。「設定・記録 → 表示する線」で、外形の線が外れていないかを確認してください。");
     return out;
   }
 

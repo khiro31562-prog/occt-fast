@@ -1550,7 +1550,9 @@ function expandInsertEntities(rawEntities, blocks, issues, headerVars = {}) {
       if (!gotText && !budgetExceeded) {
         // ブロックが無い／文字が無い場合は、上書き文字(1) または 実測値(42) を寸法文字位置へ出す
         const ov = String(dim.overrideText || "").trim();
-        const meas = Number.isFinite(dim.actualMeasurement) ? fmtMeas(dim.actualMeasurement * dimLfac) : "";
+        // 角度寸法（種別 2・5）の実測値は角度なので、長さの倍率 $DIMLFAC は掛けない
+        const isAngularDim = [2, 5].includes(Math.round(dim.dimType ?? 0) & 7);
+        const meas = Number.isFinite(dim.actualMeasurement) ? fmtMeas(dim.actualMeasurement * (isAngularDim ? 1 : dimLfac)) : "";
         let label = "";
         if (ov && ov !== "<>") label = normalizeDxfText(ov.includes("<>") ? ov.replace(/<>/g, meas) : ov, true);
         else label = meas;
@@ -1921,7 +1923,7 @@ self.onmessage = async (e) => {
         code: "LAYER_NOT_IN_TABLE",
         severity: "warn",
         message: `レイヤー表に定義の無いレイヤーが ${implicitLayerNames.length} 個、図形で使われています（${implicitLayerNames.slice(0, 8).map((n) => `'${n}'`).join("、")}${implicitLayerNames.length > 8 ? ` ほか ${implicitLayerNames.length - 8} 個` : ""}）。` +
-          `CAD 側の表示・非表示の設定が分からないため、表示したままにしています。出したくない内容なら「フィルタ」でレイヤーを外してください。`,
+          `CAD 側の表示・非表示の設定が分からないため、表示したままにしています。出したくない内容なら「設定・記録 → 表示する線」でレイヤーのチェックを外してください。`,
         entityId: null
       });
     }

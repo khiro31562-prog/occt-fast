@@ -4,6 +4,17 @@
 import { extractPrimitivesFromEntity, traceSegmentsOnCanvas } from "./geometry_utils.js";
 
 export const V8_PROMPT_MARKER = "__V8_DXF_PROMPT_MARKER__";
+// 指示文の「出力の見本」に入れている縮尺の根拠。回答がこれと同じなら、見本をそのまま返している（読み込まない）
+export const V8_EXAMPLE_SCALE_BASIS = "仕様表・外周寸法 3,360 ÷ L1.wRaw(224.0) = 15.0 (奥行 1,400 ÷ 93.33 = 15.0 一致)";
+
+/** ツールが作った指示文（の全部または大半）が入った文章かどうか。
+ *  目印の行は、貼り付け先やコピーのしかたによって消えることがあるため、指示文にしか無い語の組でも判定する。
+ *  （見出しの語を 1 つ引用しただけの AI の回答は、これには当たらない） */
+export function looksLikeV8Prompt(text) {
+  const t = String(text || "");
+  if (t.includes(V8_PROMPT_MARKER)) return true;
+  return t.includes('"availableFlangeMasterKeys"') && (t.includes("【厳守ルール") || t.includes("【出力JSONスキーマ】"));
+}
 export const V8_MAX_LOOPS = 25;
 export const V8_MAX_NOZZLES = 45;
 export const V8_MAX_TEXTS = 180;
@@ -195,7 +206,7 @@ export function buildV8PromptPackage({
     ...(extractionId ? [`  "extractionId": "${extractionId}",`] : []),
     '  "unit": "mm",',
     '  "scale": 15.0,',
-    '  "scaleBasis": "仕様表・外周寸法 3,360 ÷ L1.wRaw(224.0) = 15.0 (奥行 1,400 ÷ 93.33 = 15.0 一致)",',
+    `  "scaleBasis": "${V8_EXAMPLE_SCALE_BASIS}",`,
     '  "originLoopId": "L1",',
     '  "bodies": [',
     "    {",
@@ -338,13 +349,6 @@ function parseJapaneseFallback(rawText) {
   };
 }
 
-/** null / undefined / 空文字 / 非数 を null として扱う数値化（Number(null)===0 の罠を避ける） */
-function numOrNull(v) {
-  if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-}
-
 const AXIS_DIRS = ["+Z", "-Z", "+X", "-X", "+Y", "-Y"];
 /** 1 部品の寸法・位置として受け付ける上限 [mm]（1 km）。これを超える値・無限大は「読めない値」として扱う */
 export const V8_MAX_ABS_MM = 1000000;
@@ -382,6 +386,11 @@ function enumField(v, allowed, defVal) {
   const up = String(v).trim().toUpperCase();
   return allowed.includes(up) ? { value: up, bad: null } : { value: defVal, bad: String(v) };
 }
+// 注意書きを合わせる。作業ファイルの読み直しでは、同じ文を二重に足さない
+const mergeNotes = (saved, added, dedupe) => {
+  const base = Array.isArray(saved) ? saved.map(String) : [];
+  return base.concat(dedupe ? added.filter((t) => !base.includes(t)) : added);
+};
 const isRecipeLike = (obj) => Boolean(obj) && typeof obj === "object" && !Array.isArray(obj) &&
   (obj.schema === "v8_recipe" || Array.isArray(obj.bodies) || Array.isArray(obj.flanges) || Array.isArray(obj.parts) || Array.isArray(obj.interfaceProposals));
 
@@ -394,19 +403,24 @@ const isRecipeLike = (obj) => Boolean(obj) && typeof obj === "object" && !Array.
  *     作れない種類・指定は unsupported に理由を入れ、画面側で 3D 生成を止める。
  *   - isAssumed が書かれていない部品は「仮定」として扱う。
  */
-export function parseV8RecipeText(rawText) {
+export function parseV8RecipeText(rawText, opts = {}) {
+  // fromSavedWork: 「作業を保存」で作ったファイルを読み直す場合。
+  //   利用者がこのツールの画面で「確定」に切り替えた部品（confirmedByUser）については、
+  //   値を変えない注意書き（くり抜き指定あり・直径は図面の円から）を理由に「仮定」へ戻さない。
+  //   値が欠けていて補う場合や、作れない指定は、保存ファイルでも AI の回答と同じに扱う。
+  const fromSavedWork = opts && opts.fromSavedWork === true;
   if (!rawText || !rawText.trim()) {
     return { ok: false, error: "AIの回答テキストが空です。" };
   }
   // ツールが作った指示文そのもの（目印つき）は読み込まない。
   // 見出しの語（【DXF抽出サマリJSON】）だけでは判定しない: AI が回答の中でその語を引用することがあるため。
-  if (rawText.includes(V8_PROMPT_MARKER)) {
+  if (!fromSavedWork && looksLikeV8Prompt(rawText)) {
     return { ok: false, error: "これはツールが作った指示文です（自分が貼った指示文まで一緒にコピーしています）。AI の回答の部分だけをコピーしてください。" };
   }
 
   // ```json ... ``` のブロックを順に集める
   const blocks = [];
-  const codeBlockRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  const codeBlockRe = /```[a-z0-9]*[ \t]*\r?\n?([\s\S]*?)```/gi;
   let m;
   let lastBlockEnd = 0;
   while ((m = codeBlockRe.exec(rawText)) !== null) {
@@ -417,7 +431,13 @@ export function parseV8RecipeText(rawText) {
   const tail = rawText.slice(lastBlockEnd);
   const openFence = tail.indexOf("```");
   if (openFence >= 0 && /"(?:schema|bodies|flanges)"/.test(tail.slice(openFence))) {
-    return { ok: false, error: "AIの回答が途中で切れています（最後の ```json ブロックが閉じていません）。回答の全文をコピーし直すか、AIに「続きを出力して」と頼んでください。" };
+    // ただし、その後ろに「最後まで読める部品一覧」があれば、切れてはいない（``` を 1 つ余分に書いただけ）
+    const rest = tail.slice(openFence + 3);
+    const rf = rest.indexOf("{"), rl = rest.lastIndexOf("}");
+    let restOk = false;
+    if (rf >= 0 && rl > rf) { try { restOk = isRecipeLike(JSON.parse(rest.slice(rf, rl + 1))); } catch (_) {} }
+    if (restOk) blocks.push(rest.slice(rf, rl + 1));
+    else return { ok: false, error: "AIの回答が途中で切れています（最後の ```json ブロックが閉じていません）。回答の全文をコピーし直すか、AIに「続きを出力して」と頼んでください。" };
   }
 
   const parsedBlocks = [];
@@ -438,14 +458,16 @@ export function parseV8RecipeText(rawText) {
     if (brokenRecipeBlock) selectionNotes.push("AIの回答に、JSONとして読めない部品一覧のブロックがありました。読めたものだけを使っています（内容が古い案でないか確認してください）。");
   } else if (brokenRecipeBlock) {
     return { ok: false, error: "AIの回答の ```json ブロックがJSONとして読めません（途中で切れている、または書式が崩れています）。回答の全文をコピーし直してください。" };
-  } else if (blocks.length === 0) {
-    // コードブロックが 1 つも無い場合だけ、本文中の { ... } を試す
-    const fb = rawText.indexOf("{");
-    const lb = rawText.lastIndexOf("}");
-    if (fb >= 0 && lb > fb) {
+  } else {
+    // 囲み（```）の中に部品一覧が無い場合は、本文中の { ... } を試す（囲みを付けずに書く AI もある）
+    // 全文 → 最後の囲みより後ろ → 囲みを除いた本文 の順に試す
+    const cands = blocks.length === 0 ? [rawText] : [rawText.slice(lastBlockEnd), rawText.replace(codeBlockRe, " "), rawText];
+    for (const cText of cands) {
+      const cf = cText.indexOf("{"), cl = cText.lastIndexOf("}");
+      if (!(cf >= 0 && cl > cf)) continue;
       try {
-        const obj = JSON.parse(rawText.slice(fb, lb + 1));
-        if (isRecipeLike(obj)) parsed = obj;
+        const obj = JSON.parse(cText.slice(cf, cl + 1));
+        if (isRecipeLike(obj)) { parsed = obj; break; }
       } catch (_) {}
     }
   }
@@ -453,11 +475,22 @@ export function parseV8RecipeText(rawText) {
   if (!parsed) {
     const jp = parseJapaneseFallback(rawText);
     if (jp) return { ok: true, recipe: jp };
-    return { ok: false, error: "部品の一覧（schema:\"v8_recipe\" のJSON）が見つかりませんでした。AI回答の ```json ... ``` を含めてコピーしてください。" };
+    return { ok: false, error: "部品の一覧が見つかりませんでした。AI の回答を、```json から最後の ``` まで含めてコピーしてください。" };
+  }
+
+  if (!fromSavedWork && String(parsed.scaleBasis || "").trim() === V8_EXAMPLE_SCALE_BASIS) {
+    return { ok: false, error: "これは指示文の中の「出力の見本」です（AI の回答ではありません）。AI の回答の部分だけをコピーしてください。" };
   }
 
   const autoAssumptions = [];
   const autoUnknowns = [...selectionNotes];
+  // 作業ファイルの読み直しでは、前回付けた注記（【ツール補完: …】）を重ねて付けない
+  const withFillNote = (reasonSrc, filledList) => {
+    const base = String(reasonSrc || "");
+    if (filledList.length === 0) return base;
+    if (fromSavedWork && base.includes("【ツール補完:")) return base;
+    return base + ` 【ツール補完: ${filledList.join("、")}】`;
+  };
 
   // 単位: 省略は mm（その旨を残す）。知らない単位は止める
   let unit = "mm";
@@ -468,7 +501,7 @@ export function parseV8RecipeText(rawText) {
   } else {
     const u = String(parsed.unit).trim().toLowerCase();
     const alias = { mm: "mm", cm: "cm", m: "m", inch: "inch", in: "inch", inches: "inch" };
-    if (!alias[u]) return { ok: false, error: `AI回答の図面単位 (unit) "${String(parsed.unit)}" は使えません（mm / cm / m / inch のいずれか）。` };
+    if (!Object.hasOwn(alias, u)) return { ok: false, error: `AI回答の図面単位 (unit) "${String(parsed.unit)}" は使えません（mm / cm / m / inch のいずれか）。` };
     unit = alias[u];
   }
 
@@ -518,8 +551,15 @@ export function parseV8RecipeText(rawText) {
     if (wp.bad !== null) unsupported.push(`作業平面 "${wp.bad}" は使えません`);
     else if (wp.value !== "XY") unsupported.push(`作業平面 ${wp.value}（正面図・側面図の輪郭を立てる指定）は、位置が正しく出ないためこのツールでは使えません`);
     const bo = enumField(b.booleanOp, ["ADD_SEPARATE", "ADD_FUSE", "CUT"], "ADD_SEPARATE");
+    // この部品を、利用者が画面で「確定」に切り替えて保存したものか（作業ファイルの読み直しのときだけ使う）
+    const keptConfirmed = fromSavedWork && b.confirmedByUser === true && b.isAssumed === false;
     if (bo.bad !== null) unsupported.push(`組み合わせ方 "${bo.bad}" は使えません`);
-    else if (bo.value !== "ADD_SEPARATE") filled.push(bo.value === "CUT" ? "くり抜き(CUT)の指定あり（指示文の範囲外・要確認）" : "一体化(ADD_FUSE)の指定あり（指示文の範囲外・要確認）");
+    else if (bo.value !== "ADD_SEPARATE" && !keptConfirmed) filled.push(bo.value === "CUT" ? "くり抜き(CUT)の指定あり（指示文の範囲外・要確認）" : "一体化(ADD_FUSE)の指定あり（指示文の範囲外・要確認）");
+    // 保存ファイルに残っている「作れない理由」は、読み直しても消さない（文面も保存時のままにする）
+    const savedUnsupported = fromSavedWork && typeof b.unsupported === "string" && b.unsupported.trim() !== "";
+    if (savedUnsupported) { unsupported.length = 0; unsupported.push(b.unsupported.trim().slice(0, 400)); }
+    // 保存時にすでに注意書きを付けてある部品には、読み直しで同じ趣旨の注意書きを重ねない
+    const notedBefore = fromSavedWork && String(b.reason || "").includes("【ツール補完:");
 
     const numOr = (src, label, defVal) => {
       const f = numField(src);
@@ -528,23 +568,26 @@ export function parseV8RecipeText(rawText) {
     };
     let zStartMm = numOr(b.zStartMm ?? b.zMm ?? b.startPos, "Z開始", null);
     if (zStartMm === null) { zStartMm = 0; filled.push("Z開始=0"); }
-    const xMm = numOr(b.xMm, "X位置", null);
-    const yMm = numOr(b.yMm, "Y位置", null);
-    if (kind === "BOX" && (xMm === null || yMm === null)) filled.push("X/Y位置=0");
+    let xMm = numOr(b.xMm, "X位置", null);
+    let yMm = numOr(b.yMm, "Y位置", null);
+    if (kind === "BOX" && (xMm === null || yMm === null)) { filled.push("X/Y位置=0"); xMm = xMm ?? 0; yMm = yMm ?? 0; }
     const widthMm = numOr(b.widthMm, "幅", null);
     const depthMm = numOr(b.depthMm, "奥行", null);
-    const diameterMm = numOr(b.diameterMm, "直径", null);
-    if (kind === "CYLINDER" && diameterMm === null && nozzleId) filled.push("直径=図面の円の径（AI回答に数値なし）");
+    let diameterMm = numOr(b.diameterMm, "直径", null);
+    // 0 や負の直径を、黙って図面の円の径に置き換えない
+    if (diameterMm !== null && !(diameterMm > 0)) { filled.push(`直径 ${diameterMm} は使えません`); diameterMm = null; }
+    if (kind === "CYLINDER" && diameterMm === null && nozzleId && !(keptConfirmed && isBlank(b.diameterMm))) filled.push("直径=図面の円の径（AI回答に数値なし）");
     const wallF = numField(b.wallThicknessMm);
     if (wallF.bad !== null) filled.push(`肉厚 "${wallF.bad}" は数値として読めません→中実`);
+    else if (wallF.value !== null && wallF.value < 0) filled.push(`肉厚 ${wallF.value} は使えません→中実`);
     const heightMm = numOr(b.heightMm ?? b.lengthMm ?? b.length, "高さ", null);
     const ax = axisField(b.axisDir);
     if (ax.bad !== null) filled.push(`向き "${ax.bad}" は読めません→+Z`);
     const asm = boolField(b.isAssumed);
     if (asm.value === null) filled.push("isAssumed の記載なし");
 
-    if (filled.length > 0) autoAssumptions.push(`${name}: AI回答に無い・読めない値をツールが補完（${filled.join("、")}）→ 仮定モデル`);
-    if (unsupported.length > 0) autoUnknowns.push(`${name}: ${unsupported.join(" / ")}（この部品があるあいだは 3D を作りません。OFF にするか、AIに作り直してもらってください）`);
+    if (filled.length > 0 && !notedBefore) autoAssumptions.push(`${name}: AI回答に無い・読めない値をツールが補完（${filled.join("、")}）→ 仮定モデル`);
+    if (unsupported.length > 0 && !savedUnsupported) autoUnknowns.push(`${name}: ${unsupported.join(" / ")}（この部品があるあいだは 3D を作りません。OFF にするか、AIに作り直してもらってください）`);
 
     return {
       id: `BODY_${idx + 1}`,
@@ -554,8 +597,9 @@ export function parseV8RecipeText(rawText) {
       unsupported: unsupported.join(" / "),
       sourceId,
       nozzleId,
-      workPlane: "XY",
-      booleanOp: bo.value,
+      // 作れない指定（XZ / YZ・知らない値）は、元の値のまま残す。保存して開き直しても「作れない」と判定できるようにするため
+      workPlane: wp.bad !== null ? wp.bad : wp.value,
+      booleanOp: bo.bad !== null ? bo.bad : bo.value,
       xMm,
       yMm,
       zStartMm,
@@ -567,7 +611,7 @@ export function parseV8RecipeText(rawText) {
       axisDir: ax.value,
       color: typeof b.color === "string" && /^#[0-9a-fA-F]{6}$/.test(b.color) ? b.color : (kind === "BOX" ? "#a8a29e" : (kind === "CYLINDER" ? "#93c5fd" : "#e8dcb5")),
       isAssumed: asm.value !== false || filled.length > 0,
-      reason: String(b.reason || "") + (filled.length > 0 ? ` 【ツール補完: ${filled.join("、")}】` : "")
+      reason: withFillNote(b.reason, filled)
     };
   });
 
@@ -599,7 +643,7 @@ export function parseV8RecipeText(rawText) {
     if (asm.value === null) filled.push("isAssumed の記載なし");
     const xF = numField(f.xMm), yF = numField(f.yMm);
     if (xF.bad !== null || yF.bad !== null) filled.push("X/Y位置が数値として読めません");
-    if (filled.length > 0) autoAssumptions.push(`No.${tagNo} ${name}: AI回答に無い・読めない値をツールが補完（${filled.join("、")}）→ 仮定モデル`);
+    if (filled.length > 0 && !(fromSavedWork && String(f.reason || "").includes("【ツール補完:"))) autoAssumptions.push(`No.${tagNo} ${name}: AI回答に無い・読めない値をツールが補完（${filled.join("、")}）→ 仮定モデル`);
 
     return {
       id: `FLG_${idx + 1}`,
@@ -618,7 +662,7 @@ export function parseV8RecipeText(rawText) {
       zBaseMm,
       projectionLengthMm,
       isAssumed: asm.value !== false || filled.length > 0,
-      reason: String(f.reason || "") + (filled.length > 0 ? ` 【ツール補完: ${filled.join("、")}】` : "")
+      reason: withFillNote(f.reason, filled)
     };
   });
 
@@ -634,8 +678,8 @@ export function parseV8RecipeText(rawText) {
       originLoopId,
       bodies,
       flanges,
-      assumptions: (Array.isArray(parsed.assumptions) ? parsed.assumptions.map(String) : []).concat(autoAssumptions),
-      unknowns: (Array.isArray(parsed.unknowns) ? parsed.unknowns.map(String) : []).concat(autoUnknowns)
+      assumptions: mergeNotes(parsed.assumptions, autoAssumptions, fromSavedWork),
+      unknowns: mergeNotes(parsed.unknowns, autoUnknowns, fromSavedWork)
     }
   };
 }

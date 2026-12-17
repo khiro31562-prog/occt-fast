@@ -66,7 +66,7 @@ const sameList = (a, b) => a.length === b.length && a.every((v, i) => near(v, b[
   ok('確定STEPは無効', await page.locator('#btnSaveVerifiedStep').isDisabled());
   ok('チェック表の ② が × で、該当の行へ移動できる', /ng/.test(await page.locator('#gate-row-master').getAttribute('class')) && await page.locator('#gateJumpMaster').isVisible());
   const note1 = await txt('pinned-gate-note');
-  ok('理由の表示（閉止フランジの厚さが規格マスターに無い 1 件）', /確定STEP禁止/.test(note1) && /閉止フランジの厚さが規格マスターに無いフランジが 1 件/.test(note1), note1.slice(0, 80));
+  ok('理由の表示（閉止フランジの厚さが規格マスターに無い 1 件）', /確定 STEP は出せません/.test(note1) && /閉止フランジの厚さが規格マスターに無いフランジが 1 件/.test(note1), note1.slice(0, 80));
   const log1 = await page.evaluate(() => document.getElementById('cad-log').textContent);
   ok('3D 生成ログに仮定の警告', /閉止フランジの厚さが規格マスター未登録のため、フランジ厚さ t=18 で仮に作成/.test(log1), log1.slice(-120).replace(/\s+/g, ' '));
   const s1 = await saveStep('#btnSaveAssumedStep', 'bf1.step');

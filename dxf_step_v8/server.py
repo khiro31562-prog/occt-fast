@@ -201,6 +201,10 @@ def looks_like_ai_recipe(text):
         return False
     if PROMPT_MARKER in text:
         return False
+    # The marker line can get lost when the prompt is copied back out of a chat window: also treat
+    # text that carries words only the prompt itself contains as "our own prompt", not as an answer.
+    if '"availableFlangeMasterKeys"' in text and ("【厳守ルール" in text or "【出力JSONスキーマ】" in text):
+        return False
     low = text.lower()
     if '"v8_recipe"' in low or '"bodies"' in low or '"flanges"' in low or '"scaleproposal"' in low:
         return True

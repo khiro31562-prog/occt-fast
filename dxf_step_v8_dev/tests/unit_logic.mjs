@@ -70,13 +70,50 @@ ok("#24 線分 20,000 本を 5 秒以内に処理", ms < 5000 && r.unclosed.leng
 {
   const r1 = parseV8RecipeText('```json\n{"schema":"v8_recipe","scale":15,"originLoopId":"L1","bodies":[{"kind":"EXTRUDE_LOOP","sourceId":"L1","zStartMm":100,"heightMm":925},{"kind":"CYLINDER","nozzleId":"N7","diameterMm":355,"heightMm":300},{"kind":"BOX","widthMm":1,"depthMm":2,"heightMm":3,"xMm":null}],"flanges":[{"tagNo":"1","nozzleId":"N2","standard":"JIS","rating":"5K","nominalSize":"100A"},{"tagNo":"2","nozzleId":"N3","standard":"JIS","rating":"5K","nominalSize":"100A","facing":"FF","zBaseMm":1025,"projectionLengthMm":150,"isAssumed":false,"xMm":null}]}\n```').recipe;
   eq("#1 workPlane 省略は XY、#6 省略値を補ったボディは仮定モデル", r1.bodies.map((b) => [b.kind, b.workPlane, b.booleanOp, b.zStartMm, b.xMm, b.isAssumed, b.reason]),
-    [["EXTRUDE_LOOP", "XY", "ADD_SEPARATE", 100, null, true, " 【ツール補完: isAssumed の記載なし】"], ["CYLINDER", "XY", "ADD_SEPARATE", 0, null, true, " 【ツール補完: Z開始=0、isAssumed の記載なし】"], ["BOX", "XY", "ADD_SEPARATE", 0, null, true, " 【ツール補完: Z開始=0、X/Y位置=0、isAssumed の記載なし】"]]);
+    [["EXTRUDE_LOOP", "XY", "ADD_SEPARATE", 100, null, true, " 【ツール補完: isAssumed の記載なし】"], ["CYLINDER", "XY", "ADD_SEPARATE", 0, null, true, " 【ツール補完: Z開始=0、isAssumed の記載なし】"], ["BOX", "XY", "ADD_SEPARATE", 0, 0, true, " 【ツール補完: Z開始=0、X/Y位置=0、isAssumed の記載なし】"]]);
   eq("#6 省略値を補ったフランジは仮定モデル", r1.flanges.map((f) => [f.facing, f.zBaseMm, f.projectionLengthMm, f.xMm, f.isAssumed, f.reason]),
     [["FF", 0, 150, null, true, " 【ツール補完: 座面=FF、取付Z=0、突出長=150mm、isAssumed の記載なし】"], ["FF", 1025, 150, null, false, ""]]);
   ok("#6 補った内容を assumptions に書く（単位の省略も書く）", r1.assumptions.length === 5 && /unit/.test(r1.assumptions[0]) && r1.assumptions.slice(1).every((a) => /ツールが補完/.test(a)), JSON.stringify(r1.assumptions));
   ok("V8.11 縮尺の根拠が無い・単位を補った回答は「縮尺は仮定」", r1.scaleAssumed === true);
   const r2 = parseV8RecipeText("縮尺: 15 高さ: 1.2 m L2は正面図").recipe;
   ok("#8 日本語文の高さ 1.2 m を 1200 mm に換算", r2.parseMode === "JAPANESE_TEXT" && r2.bodies[0]?.heightMm === 1200, `${r2.parseMode} ${r2.bodies[0]?.heightMm}`);
+}
+
+// --- V8.11 二巡目の見直しで見つかった穴の再発防止
+{
+  const J = (o) => "```json\n" + JSON.stringify(o) + "\n```";
+  const base = { schema: "v8_recipe", unit: "mm", scale: 1, scaleBasis: "x", bodies: [], flanges: [] };
+  const box = { name: "A", kind: "BOX", widthMm: 1, depthMm: 1, heightMm: 1, xMm: 0, yMm: 0, isAssumed: false };
+  // 作れない指定は、保存して読み直しても作れないまま
+  const u1 = parseV8RecipeText(J({ ...base, bodies: [{ name: "立面", kind: "EXTRUDE_LOOP", sourceId: "L1", workPlane: "XZ", heightMm: 10, isAssumed: false }, { ...box, booleanOp: "XOR" }, { name: "球", kind: "SPHERE", heightMm: 1 }] })).recipe;
+  const u2 = parseV8RecipeText(JSON.stringify(u1), { fromSavedWork: true }).recipe;
+  ok("作れない指定（XZ・知らない組み合わせ方・知らない種類）は、読み直しても「作れない」のまま", u1.bodies.every((b) => b.unsupported) && u2.bodies.every((b) => b.unsupported), JSON.stringify(u2.bodies.map((b) => b.unsupported)));
+  const u3 = parseV8RecipeText(JSON.stringify(u2), { fromSavedWork: true }).recipe;
+  ok("作業ファイルの読み直しは、何度やっても内容が変わらない", JSON.stringify(u3) === JSON.stringify(u2));
+  // 利用者が確定にした「くり抜き」は、読み直しで仮定に戻さない。確定にしていなければ仮定のまま
+  const c1 = parseV8RecipeText(J({ ...base, bodies: [{ name: "穴", kind: "CYLINDER", nozzleId: "N1", booleanOp: "CUT", heightMm: 5, isAssumed: false }] })).recipe;
+  const cs = JSON.parse(JSON.stringify(c1)); cs.bodies[0].isAssumed = false; cs.bodies[0].confirmedByUser = true;
+  const c2 = parseV8RecipeText(JSON.stringify(cs), { fromSavedWork: true }).recipe;
+  const c3 = parseV8RecipeText(JSON.stringify(c1), { fromSavedWork: true }).recipe;
+  ok("AI の回答の「くり抜き」は仮定。利用者が確定にして保存したものは確定のまま、していないものは仮定のまま", c1.bodies[0].isAssumed === true && c2.bodies[0].isAssumed === false && c3.bodies[0].isAssumed === true && c2.assumptions.length === c1.assumptions.length && c3.assumptions.length === c1.assumptions.length, JSON.stringify([c1.bodies[0].isAssumed, c2.bodies[0].isAssumed, c3.bodies[0].isAssumed, c1.assumptions.length, c2.assumptions.length, c3.assumptions.length]));
+  // 直径 0・負を、黙って図面の円に置き換えない
+  const d1 = parseV8RecipeText(J({ ...base, bodies: [{ name: "C", kind: "CYLINDER", nozzleId: "N1", heightMm: 10, diameterMm: 0, isAssumed: false }, { name: "D", kind: "CYLINDER", nozzleId: "N1", heightMm: 10, diameterMm: -5, wallThicknessMm: -1, isAssumed: false }] })).recipe;
+  ok("直径 0・負の円柱は「確定」にしない（仮定にして理由を書く）", d1.bodies.every((b) => b.isAssumed && /は使えません/.test(b.reason)), JSON.stringify(d1.bodies.map((b) => [b.isAssumed, b.reason])));
+  // 単位
+  eq("単位 constructor / __proto__ / toString は受け付けない（mm・IN は受け付ける）", ["constructor", "__proto__", "toString", "mm", "IN"].map((u) => parseV8RecipeText(J({ ...base, unit: u })).ok), [false, false, false, true, true]);
+  // 囲みの書き方
+  const one = { ...base, bodies: [box] };
+  const fenceCases = [["jsonc", "```jsonc\n" + JSON.stringify(one) + "\n```"], ["javascript", "```javascript\n" + JSON.stringify(one) + "\n```"], ["別の囲みの後ろに裸の JSON", "```text\nhello {x}\n```\n以下です\n" + JSON.stringify(one)], ["余分な ```", "はい ``` です\n" + JSON.stringify(one)], ["囲みなし", JSON.stringify(one)]];
+  eq("```jsonc・```javascript・囲みの外の JSON・余分な ``` でも読める", fenceCases.map(([, t]) => { const r = parseV8RecipeText(t); return r.ok ? r.recipe.bodies.length : r.error; }), [1, 1, 1, 1, 1]);
+  ok("途中で切れた回答は、今までどおり止める", parseV8RecipeText('```json\n{"schema":"v8_recipe","bodies":[{"name":"A"').ok === false);
+  // 自分の指示文
+  const pkg = buildV8PromptPackage({ v6Struct: { loops: [], nozzles: [], tables: [] }, visibleTexts: [], flangeMaster: [], extractionId: "Xabc123-0000beef" });
+  const noMarker = pkg.promptText.split("\n").filter((l) => !l.includes("__V8_DXF_PROMPT_MARKER__")).join("\n");
+  ok("目印の行が消えた指示文も、回答として読み込まない", pkg.promptText.includes("__V8_DXF_PROMPT_MARKER__") && !noMarker.includes("__V8_DXF_PROMPT_MARKER__") && parseV8RecipeText(noMarker).ok === false && /指示文/.test(parseV8RecipeText(noMarker).error));
+  const exBasis = (pkg.promptText.match(/"scaleBasis": "([^"]+)"/) || [])[1];
+  const exAns = parseV8RecipeText(J({ ...one, scaleBasis: exBasis }));
+  ok("指示文の見本と同じ縮尺の根拠を持つ回答は、見本の写しとして読み込まない", Boolean(exBasis) && exAns.ok === false && /見本/.test(exAns.error), `${exBasis} / ${exAns.error}`);
+  ok("見出しの語を引用しただけの回答は読み込める", parseV8RecipeText("【厳守ルール】に従いました。【DXF抽出サマリJSON】を読みました。\n" + J(one)).ok === true);
 }
 
 console.log(ng === 0 ? "ALL OK" : `NG ${ng} 件`);

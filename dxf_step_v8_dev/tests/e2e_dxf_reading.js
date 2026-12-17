@@ -86,7 +86,7 @@ const ok = (name, cond, extra = '') => { results.push(cond); console.log(cond ? 
   ok('#23 3Dエンジン読込失敗をエラー表示', /3D生成エンジン|読み込めません|接続/.test(await txt('pinned-gate-note')) && !(await page.locator('#btnBuild3D').isDisabled()), (await txt('pinned-gate-note')).slice(0, 80));
   blockCad = false;
   await page.click('#btnBuild3D');
-  await waitStatus(/3Dモデル完成/);
+  await waitStatus(/3D ができました/);
   const dims = await txt('dims-readout-box');
   ok('#23 再実行で復旧し、角R付き外周を3D化 (3,360×1,400×925)', /3,360 × 1,400 × 925/.test(dims), dims);
 

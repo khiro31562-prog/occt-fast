@@ -43,13 +43,13 @@ const FLG = (n, id, extra = {}) => Object.assign({ tagNo: String(n), name: 'F' +
   // --- #4: 存在しないループ → 停止
   await manual(recipe({ bodies: [Object.assign({}, BODY, { sourceId: 'L9' })], flanges: [FLG(1, 'N1')] }));
   await page.waitForTimeout(800);
-  ok('#4 存在しない輪郭L9で生成停止', /3D化できない有効パーツ/.test(await status()), (await status()).slice(0, 60));
+  ok('#4 存在しない輪郭L9で生成停止', /3D にできない部品/.test(await status()), (await status()).slice(0, 60));
   ok('#4 STEP保存ボタンは無効', await page.locator('#btnSaveAssumedStep').isDisabled());
 
   // --- #5: 存在しないノズルID・座標なし → 停止
   await manual(recipe({ bodies: [BODY], flanges: [FLG(1, 'N50')] }));
   await page.waitForTimeout(800);
-  ok('#5 存在しないN50で生成停止', /3D化できない有効パーツ/.test(await status()) && /位置未解決/.test(await txt('recipe-flanges-list')), (await txt('pinned-gate-note')).slice(0, 90));
+  ok('#5 存在しないN50で生成停止', /3D にできない部品/.test(await status()) && /位置未解決/.test(await txt('recipe-flanges-list')), (await txt('pinned-gate-note')).slice(0, 90));
 
   // --- #1/#6: スキーマどおり(workPlaneなし)＋突出長省略 → 生成でき、仮定扱い
   const dl0 = dialogs.length;
@@ -58,16 +58,16 @@ const FLG = (n, id, extra = {}) => Object.assign({ tagNo: String(n), name: 'F' +
   await page.waitForFunction(() => /生成中/.test(document.getElementById('next-action-banner').textContent), null, { timeout: 10000 });
   await page.locator('[data-b-h="0"]').fill('1200');
   await page.locator('[data-b-h="0"]').dispatchEvent('change');
-  await waitStatus(/生成中にレシピが変更されました|3Dモデル完成/);
+  await waitStatus(/途中で内容が変わりました|3D ができました/);
   const st3 = await status();
-  ok('#3 生成中の変更で古い結果を破棄', /生成中にレシピが変更されました/.test(st3), st3.slice(0, 50));
+  ok('#3 生成中の変更で古い結果を破棄', /途中で内容が変わりました/.test(st3), st3.slice(0, 50));
   ok('#3 破棄後はSTEP保存無効', await page.locator('#btnSaveAssumedStep').isDisabled());
   ok('#6 突出長省略フランジは仮定モデル', /仮定2件/.test(await txt('recipe-status-badge')), await txt('recipe-status-badge'));
 
   await page.locator('[data-b-h="0"]').fill('925');
   await page.locator('[data-b-h="0"]').dispatchEvent('change');
   await page.click('#btnBuild3D');
-  await waitStatus(/3Dモデル完成/);
+  await waitStatus(/3D ができました/);
   const dims = await txt('dims-readout-box');
   ok('#1 workPlane省略レシピで3D生成成功', /3,360 × 1,400/.test(dims), dims);
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btnSaveAssumedStep')]);
@@ -93,9 +93,9 @@ const FLG = (n, id, extra = {}) => Object.assign({ tagNo: String(n), name: 'F' +
   fs.writeFileSync(path.join(OUT, 'pj.json'), JSON.stringify(pj));
   await page.setInputFiles('#projectFileInput', path.join(OUT, 'pj.json'));
   await page.waitForTimeout(800);
-  ok('#7 参照図形が変わったレシピを検知', /一致しません/.test(await status()) && /再抽出で変化/.test(await txt('recipe-bodies-list')), (await status()).slice(0, 60));
+  ok('#7 参照図形が変わったレシピを検知', /一致しません/.test(await status()) && /指す図形が変わりました/.test(await txt('recipe-bodies-list')), (await status()).slice(0, 60));
   await page.click('#btnBuild3D'); await page.waitForTimeout(600);
-  ok('#7 その状態では生成停止', /3D化できない有効パーツ/.test(await status()));
+  ok('#7 その状態では生成停止', /3D にできない部品/.test(await status()));
 
   console.log('DIALOGS', dialogs.length, dialogs.map((d) => d.slice(0, 70)));
   ok('外部への通信が0件', ext.length === 0, ext.join(' '));
