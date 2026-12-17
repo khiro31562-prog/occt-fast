@@ -108,7 +108,9 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await page.goto(`http://127.0.0.1:${PORT}/index.html`);
     return T;
   }
-  const section = async (name, fn) => { try { await fn(); } catch (e) { ok(`${name}: 試験が最後まで動く`, false, e.message); } };
+  // 開発中に 1 つの区分だけを動かすとき: ONLY_SECTION=N node e2e_multiview.js <port>
+  const ONLY = process.env.ONLY_SECTION || '';
+  const section = async (name, fn) => { if (ONLY && name !== ONLY) return; try { await fn(); } catch (e) { ok(`${name}: 試験が最後まで動く`, false, e.message); } };
 
   // =====================================================================================
   // K1〜K3: 読み込んだ直後の状態
@@ -616,6 +618,112 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await page.locator('g.auto-badge[data-autoid="S3"]').dispatchEvent('click'); await page.waitForTimeout(400);
     ok('M4 すき間をふさいだ外形の札を押すと、ふさいだ数と場所の見方を書く', /図の外形 S3/.test(await T.txt('popTitle')) && /すき間をふさぎました/.test(await T.txt('popBody')) && /線の切れ目 1 か所/.test(await T.txt('popBody')), await T.txt('popBody'));
     ok('M ページのエラー 0 件・外部への通信 0 件', S.errors.length === 0 && S.ext.length === 0, S.errors.concat(S.ext).join(' | '));
+    await T.ctx.close();
+  });
+
+  // =====================================================================================
+  // N: ファイルを添付できて、プログラムを実行できる AI 向け（V8.15）
+  //    Ⓐ 図面データ（.txt）／Ⓑ 添付用の指示文／AI が座標で答えた形 P#
+  // =====================================================================================
+  await section('N', async () => {
+    const T = await open(); const { page, S } = T;
+    await T.loadDxf(CROSS_DXF);
+    const base = await T.copyPrompt();
+    const xid = base.xid;
+
+    // --- N1: Ⓐ 図面データ
+    const [dlData] = await Promise.all([page.waitForEvent('download'), page.click('#btnSaveAiData')]);
+    const dataPath = path.join(OUT, 'cross_data.txt'); await dlData.saveAs(dataPath);
+    const raw = fs.readFileSync(dataPath, 'utf8');
+    const data = JSON.parse(raw);
+    ok('N1 Ⓐ のファイル名は drawing_data_<照合用の番号>.txt（図面のファイル名を含めない。本物の .txt）', dlData.suggestedFilename() === `drawing_data_${xid}.txt`, dlData.suggestedFilename());
+    ok('N1 図面データは 1 つの JSON。形式の名前・照合用の番号・項目の説明が入る', data.format === 'dxf_step_v8_drawing_data' && data.version === 1 && data.meta.extractionId === xid && /lines=\[x1,y1,x2,y2/.test(data.meta.note));
+    ok('N1 表示中の線の全部（31 本）が、座標で入る', Array.isArray(data.lines) && data.lines.length === 31 && data.lines.every((l) => l.length === 5 && l.slice(0, 4).every(Number.isFinite)), data.lines.length);
+    ok('N1 斜めのダクトの線 (2000,700)-(1700,1000) が入っている', data.lines.some((l) => l[0] === 2000 && l[1] === 700 && l[2] === 1700 && l[3] === 1000));
+    const s1 = data.viewOutlines.find((o) => o.id === 'S1');
+    ok('N1 ツールが見つけた輪郭（L# / S# / R#）は、頂点 pts 付きで入る（S1 は 12 点）', data.bodyLoops.length === 3 && data.viewOutlines.length === 4 && data.regions.length === 7 && s1.pts.length === 12 && data.regions.every((r) => r.pts.length >= 4) && data.bodyLoops.every((l) => l.pts.length === 4), JSON.stringify(s1));
+    ok('N1 図面の文字は、位置付きで入る', data.drawingTexts.some((t) => t.text === '正面図' && Number.isFinite(t.x)) && data.drawingTexts.some((t) => t.text === '2000'));
+    ok('N1 レイヤー名・図面のファイル名は入れない', !/_cross_views|cross_views\.dxf/.test(raw) && !('layers' in data));
+    ok('N1 画面に、ファイル名・大きさ・件数を出す', /保存しました/.test(await T.txt('attach-status')) && /線 31/.test(await T.txt('attach-status')) && /L:3, S:4, R:7/.test(await T.txt('attach-status')), await T.txt('attach-status'));
+
+    // --- N1: Ⓑ 添付用の指示文
+    await page.click('#btnCopyAttachPrompt');
+    await page.waitForFunction(() => /コピー完了/.test(document.getElementById('attach-status').textContent), null, { timeout: 15000 });
+    const ap = S.lastPrompt;
+    ok('N1 Ⓑ の指示文: プログラムで読むこと・読めなければ作らないこと・進め方・自分で形を決める書き方（P#）が入る', /必ずプログラム（Python など）で読み込んで解析/.test(ap) && /レシピを作らずに、そのことだけを答えてください/.test(ap) && /【進め方（プログラムで、この順に）】/.test(ap) && /A-2\. 自分で形を決める（shapes の P#）/.test(ap) && /"shapes": \[/.test(ap) && ap.includes(`drawing_data_${xid}.txt`));
+    ok('N1 Ⓑ の指示文に、図面のデータは入れない（短い）。照合用の番号と、ツールの指示文の目印は入る', !/【DXF抽出サマリJSON】/.test(ap) && !/"bodyLoops"/.test(ap) && ap.length < 14000 && ap.includes(`"extractionId": "${xid}"`) && /__V8_DXF_PROMPT_MARKER__/.test(ap), ap.length);
+    ok('N1 これまでの ① の指示文は変わらない（添付用の説明は入らない）', !/A-2\. 自分で形を決める/.test(base.prompt) && !/"shapes"/.test(base.prompt) && /【DXF抽出サマリJSON】/.test(base.prompt));
+    await T.paste(ap);
+    ok('N1 添付用の指示文そのものを貼っても、回答としては読み込まない', /ツールが作った指示文です/.test(await T.txt('ai-parse-status')), await T.txt('ai-parse-status'));
+
+    // --- N2: AI が座標で答えた形 P#（辺が全部、図面の線の上）
+    const rec = (o) => recipeOf(Object.assign({ scaleBasis: '正面図の全長 2,000 ÷ S1.wRaw 2000 = 1.0', originLoopId: 'S1', extractionId: xid, flanges: [] }, o));
+    const P_BODY = { id: 'P1', points: [[100, 100], [1700, 100], [1700, 1100], [100, 1100], [100, 100]], note: '本体' };
+    const P_DUCT = { id: 'P2', points: [[1700, 300], [2000, 300], [2000, 700], [1700, 1000]], note: '斜めのダクト' };
+    const B_BODY = { name: '本体', kind: 'EXTRUDE_LOOP', sourceId: 'P1', workPlane: 'XZ', xMm: 100, yMm: 0, zStartMm: 100, extrudeMm: 800, isAssumed: false };
+    const B_DUCT = { name: 'ダクト', kind: 'EXTRUDE_LOOP', sourceId: 'P2', workPlane: 'XZ', xMm: 1700, yMm: 200, zStartMm: 300, extrudeMm: 400, isAssumed: false };
+    let n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(rec({ shapes: [P_BODY, P_DUCT], bodies: [B_BODY, B_DUCT] }));
+    await page.waitForFunction((n) => window.__done.length > n, n0, { timeout: 180000 });
+    await page.waitForTimeout(500);
+    let done = (await page.evaluate(() => window.__done)).pop();
+    let rows = await T.bodies();
+    ok('N2 P# を使う部品が、指定の位置・長さで 3D になる（本体 X100〜1700 / Z100〜1100、ダクト X1700〜2000 / Y200〜600 / Z300〜1000）', done.length === 2 && JSON.stringify([done[0].min, done[0].max]) === JSON.stringify([[100, 0, 100], [1700, 800, 1100]]) && JSON.stringify([done[1].min, done[1].max]) === JSON.stringify([[1700, 200, 300], [2000, 600, 1000]]), JSON.stringify(done));
+    ok('N2 斜めの面が、座標どおりに出る（ダクトの右端の高さは 700）', done[1].zAtMaxX === 700, done[1].zAtMaxX);
+    ok('N2 辺が全部、図面の線の上にある P# の部品は、AI の答えどおり確定（札「AI が座標で答えた形」が付く）', rows.every((r) => /AI が座標で答えた形/.test(r) && /確定/.test(r) && !/仮定モデル|図面に無い辺/.test(r)), rows.map((r) => r.slice(0, 70)).join(' | '));
+    const cnt = (sel) => page.locator(sel).count();
+    ok('N2 2D に、P1・P2 の形（緑）と札を描く。黄色い点線は無い', await cnt('path.auto-shape[data-autoid="P1"]') === 1 && await cnt('path.auto-shape[data-autoid="P2"]') === 1 && await cnt('g.auto-badge[data-autoid="P2"]') === 1 && await cnt('line[data-gap-close="P1"]') === 0 && await cnt('line[data-gap-close="P2"]') === 0);
+    await page.locator('g.auto-badge[data-autoid="P2"]').dispatchEvent('click'); await page.waitForTimeout(400);
+    ok('N2 P# の札を押すと、AI が座標で答えた形であること・図面の線と照らした結果を書く', /AI が座標で答えた形 P2/.test(await T.txt('popTitle')) && /斜めのダクト/.test(await T.txt('popBody')) && /全部の辺が図面の線の上/.test(await T.txt('popBody')), await T.txt('popBody'));
+
+    // --- N3: 図面の線に乗っていない辺のある P#
+    const P_HALF = { id: 'P3', points: [[100, 100], [900, 100], [900, 600], [100, 600]], note: '本体の下半分（上の辺は図面に無い）' };
+    n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(rec({ shapes: [P_BODY, P_HALF], bodies: [B_BODY, { name: '下半分', kind: 'EXTRUDE_LOOP', sourceId: 'P3', workPlane: 'XZ', xMm: 100, yMm: 900, zStartMm: 100, extrudeMm: 100, isAssumed: false }] }));
+    await page.waitForFunction((n) => window.__done.length > n, n0, { timeout: 180000 });
+    await page.waitForTimeout(500);
+    rows = await T.bodies();
+    ok('N3 【安全】図面の線に乗っていない辺のある P# の部品は、AI が確定と答えても仮定モデルにする（札「図面に無い辺 1 本」）', /確定/.test(rows[0]) && !/仮定モデル/.test(rows[0]) && /仮定モデル/.test(rows[1]) && /図面に無い辺 1 本/.test(rows[1]), rows.map((r) => r.slice(0, 80)).join(' | '));
+    ok('N3 理由を「仮定」の一覧に書く。2D では、その辺を黄色い点線で示す', /図面の線に乗っていない辺のあるもの/.test(await T.txt('recipe-notes-box').catch(() => '') + (await page.locator('#card-step3').innerText())) && await cnt('line[data-gap-close="P3"]') === 1 && await cnt('line[data-gap-close="P1"]') === 0);
+    ok('N3 確定 STEP は保存できない（仮定の部品があるため）', await page.locator('#btnSaveVerifiedStep').isDisabled());
+    await page.locator('g.auto-badge[data-autoid="P3"]').dispatchEvent('click'); await page.waitForTimeout(400);
+    ok('N3 札を押すと、図面に無い辺の数と、確かめ方を書く', /図面に無い辺 1 本/.test(await T.txt('popBody')) && /黄色い点線/.test(await T.txt('popBody')), await T.txt('popBody'));
+
+    // --- N4: 使えない形・書き方の誤り
+    const tryBad = async (shapes, bodies) => { await T.paste(rec({ shapes, bodies })); await page.waitForTimeout(600); await page.click('#btnBuild3D'); await page.waitForTimeout(900); return { st: await T.status(), parse: await T.txt('ai-parse-status'), rows: await T.bodies(), ui: S.ui.join(' ') }; };
+    let r = await tryBad([{ id: 'P1', points: [[100, 100], [1700, 1100], [1700, 100], [100, 1100]] }], [B_BODY]);
+    ok('N4 辺どうしが交わる形は使わない: 理由を出して、3D を作らない', /3D にできない部品/.test(r.st) && /AI が座標で答えた形 P1 は使えません: 辺どうしが交わっています/.test(r.ui + r.rows.join(' ')), (r.rows[0] || '').slice(0, 160));
+    r = await tryBad([{ id: 'P1', points: [[100, 100], [99999, 100], [100, 1100]] }], [B_BODY]);
+    ok('N4 図面の範囲の外に出る形は使わない', /3D にできない部品/.test(r.st) && /図面の範囲の外/.test(r.ui + r.rows.join(' ')), (r.rows[0] || '').slice(0, 160));
+    r = await tryBad([{ id: 'P1', points: [[100, 100], ['1700', 100], [100, 1100]] }], [B_BODY]);
+    ok('N4 頂点が数値でない形は使わない', /3D にできない部品/.test(r.st) && /数値でないものがあります/.test(r.ui + r.rows.join(' ')), (r.rows[0] || '').slice(0, 160));
+    r = await tryBad([P_BODY], [Object.assign({}, B_BODY, { sourceId: 'P9' })]);
+    ok('N4 shapes に無い P# を指す部品は、3D を作らない', /3D にできない部品/.test(r.st) && /形 P9 が、AI の回答の shapes にありません/.test(r.ui + r.rows.join(' ')), (r.rows[0] || '').slice(0, 160));
+    const before = (await T.bodies()).join('|');
+    await T.paste(rec({ shapes: [{ id: 'Q1', points: [[0, 0], [1, 0], [0, 1]] }], bodies: [B_BODY] }));
+    ok('N4 id の書き方が違う shapes は、回答ごと読み込まない（理由を出す。いまの内容は変えない）', /shapes の id "Q1" は使えません/.test(await T.txt('ai-parse-status')) && (await T.bodies()).join('|') === before, await T.txt('ai-parse-status'));
+    await T.paste(rec({ shapes: [P_BODY, P_BODY], bodies: [B_BODY] }));
+    ok('N4 同じ id が 2 つある shapes は、回答ごと読み込まない', /同じ id（P1）が 2 つあります/.test(await T.txt('ai-parse-status')), await T.txt('ai-parse-status'));
+
+    // --- N5: 作業を保存して開き直しても、P# の形はそのまま
+    n0 = (await page.evaluate(() => window.__done)).length;
+    await T.paste(rec({ shapes: [P_BODY, P_DUCT, P_HALF], bodies: [B_BODY, B_DUCT, { name: '下半分', kind: 'EXTRUDE_LOOP', sourceId: 'P3', workPlane: 'XZ', xMm: 100, yMm: 900, zStartMm: 100, extrudeMm: 100, isAssumed: true }] }));
+    await page.waitForFunction((n) => window.__done.length > n, n0, { timeout: 180000 });
+    await page.waitForTimeout(500);
+    const rowsSaved = (await T.bodies()).join('|');
+    const [dlW] = await Promise.all([page.waitForEvent('download'), page.click('#btnSaveWork')]);
+    const wPath = path.join(OUT, 'cross_work_shapes.json'); await dlW.saveAs(wPath);
+    const work = JSON.parse(fs.readFileSync(wPath, 'utf8'));
+    ok('N5 作業ファイルに、shapes（P# の頂点）と、その形の指紋（図面に無い辺の数を含む）を残す', work.v8Recipe.shapes.length === 3 && work.v8Recipe.shapes[1].points.length === 4 && work.v8Recipe.bodies[2].refSig.g === 1 && work.v8Recipe.bodies[0].refSig.g === 0, JSON.stringify(work.v8Recipe.bodies.map((b) => b.refSig)));
+    await page.setInputFiles('#projectFileInput', wPath); await page.waitForTimeout(1500);
+    ok('N5 開き直しても、部品の行は保存したときと同じ（止まらない）', (await T.bodies()).join('|') === rowsSaved && !/指す図形が変わりました/.test(rowsSaved), (await T.bodies()).join('|').slice(0, 200));
+    // 形の頂点が書き換えられた作業ファイル: 指紋が合わないので止まる
+    const tam = JSON.parse(JSON.stringify(work)); tam.v8Recipe.shapes[1].points[2] = [2000, 500];
+    const tPath = path.join(OUT, 'cross_work_shapes_tampered.json'); fs.writeFileSync(tPath, JSON.stringify(tam));
+    await page.setInputFiles('#projectFileInput', tPath); await page.waitForTimeout(1500);
+    rows = await T.bodies();
+    ok('N5 P# の頂点が変わった作業ファイルは、「指す図形が変わりました」で止まる', /指す図形が変わりました/.test(rows[1]) && !/指す図形が変わりました/.test(rows[0]), (rows[1] || '').slice(0, 120));
+    ok('N ページのエラー 0 件・外部への通信 0 件', S.errors.length === 0 && S.ext.length === 0, S.errors.concat(S.ext).join(' | '));
     await T.ctx.close();
   });
 

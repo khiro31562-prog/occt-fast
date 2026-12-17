@@ -415,6 +415,14 @@
               <option value="large">AI に渡す件数: 多め（輪郭 200・円 400・文字 600 まで）</option>
             </select>
           </div>
+          <div id="attach-box" style="border:1px solid #334155; border-radius:6px; padding:6px 8px; margin:6px 0;">
+            <div class="note" style="margin:0 0 4px;"><strong>ファイルを添付できて、プログラムを実行できる AI のとき</strong>（Copilot など）: ①② の代わりに、下の Ⓐ のファイルを添付して、Ⓑ の指示文を貼ります。図面の線の全部が渡るので、AI が形を正確に読めます。</div>
+            <div class="row" style="margin-bottom:2px;">
+              <button id="btnSaveAiData" class="primary mini-btn" style="flex:1" disabled title="表示中の線・円弧・円・文字の全部を、AI がプログラムで読める 1 つのテキストファイル（.txt）に保存します。外しているレイヤー・範囲・表題欄は入りません。">Ⓐ 図面データを保存 (.txt)</button>
+              <button id="btnCopyAttachPrompt" class="accent mini-btn" style="flex:1" disabled title="Ⓐ のファイルを添付して使う指示文をコピーします（図面のデータは入っていない、短い指示文です）">Ⓑ 添付用の指示文をコピー</button>
+            </div>
+            <div id="attach-status" class="note" style="margin:0;"></div>
+          </div>
           <div class="row" style="margin-bottom:4px;">
             <button id="btnPreviewHandoff" class="mini-btn" disabled title="AI に渡る指示文・文字・図を、渡す前に確かめます">AI に渡す内容を確かめる…</button>
           </div>
@@ -760,6 +768,8 @@
       detectTitleBlockRegion,
       isEntityInsideRegion,
       detectV6Structure,
+      createDrawingMatcher,
+      buildAiShapeItem,
       extractPrimitivesFromEntity,
       segmentsToSvgPathD
     } from "./geometry_utils.js";
@@ -1158,9 +1168,33 @@
     const beyondCapBadge = (id) => (id && findV6Item(id) && isBeyondAiCap(id)
       ? ` <span class="badge-warn" title="いまの「AI に渡す件数」では、この番号を AI に渡していません。AI がこの番号を答えた場合は、2D で図形を確かめてください（件数を減らす前に受け取った回答なら、そのまま使えます）。">AI に渡していない番号 ${escapeHtml(String(id).toUpperCase())}</span>` : "");
 
+    /**
+     * AI が座標で答えた形（レシピの shapes の P#）を、いまの図面の線と照らし合わせて、輪郭として使えるようにする。
+     * 図面の番号を付け直したとき・レシピが入れ替わったときに、作り直す。
+     */
+    let aiShapeCache = { struct: null, shapes: null };
+    function ensureAiShapes() {
+      if (!v6Struct) return;
+      const list = Array.isArray(userState.v8Recipe?.shapes) ? userState.v8Recipe.shapes : null;
+      if (aiShapeCache.struct === v6Struct && aiShapeCache.shapes === list) return;
+      aiShapeCache = { struct: v6Struct, shapes: list };
+      v6Struct.aiShapes = []; v6Struct.aiShapeErrors = {};
+      if (!list || list.length === 0 || !parsedData) return;
+      const visibleEnts = parsedData.entities.filter((e) => isEntityVisibleByFilters(e));
+      const eps = parseFloat(document.getElementById("inpAutoEps").value);
+      const matcher = createDrawingMatcher(visibleEnts, Number.isFinite(eps) ? eps : 0.05);
+      for (const s of list) {
+        if (!s || typeof s !== "object") continue;
+        if (s.error) { v6Struct.aiShapeErrors[s.id] = String(s.error); continue; }
+        const res = buildAiShapeItem(s.id, s.points, matcher);
+        if (res.ok) { res.item.note = String(s.note || ""); v6Struct.aiShapes.push(res.item); }
+        else v6Struct.aiShapeErrors[s.id] = res.error;
+      }
+    }
     function findV6Item(id) {
       if (!v6Struct || !id) return null;
       const up = String(id).trim().toUpperCase();
+      if (up[0] === "P") { ensureAiShapes(); return (v6Struct.aiShapes || []).find((x) => x.id === up) || null; }
       return (
         v6Struct.loops.find((x) => x.id === up) ||
         (v6Struct.outlines || []).find((x) => x.id === up) ||
@@ -1269,7 +1303,7 @@
       };
       if (item.kind === "LOOP" && Number.isFinite(item.areaRaw)) {
         sig.a = item.areaRaw; sig.n = Number(item.segmentCount) || 0;
-        sig.g = Number(item.closedGaps) > 0 ? Number(item.closedGaps) : (item.fromGap ? 1 : 0);
+        sig.g = Number(item.closedGaps) > 0 ? Number(item.closedGaps) : (item.fromGap ? 1 : (Number(item.offEdges) > 0 ? Number(item.offEdges) : 0));
       }
       return sig;
     }
@@ -1298,8 +1332,14 @@
     /** すき間をツールがふさいだ形（closedGaps の付いた S#、fromGap の R#）か */
     function isGapClosedShape(id) {
       const it = findV6Item(id);
-      return Boolean(it) && it.kind === "LOOP" && (it.closedGaps > 0 || Boolean(it.fromGap));
+      return Boolean(it) && it.kind === "LOOP" && (it.closedGaps > 0 || Boolean(it.fromGap) || it.offEdges > 0);
     }
+    /** AI が座標で答えた形（P#）で、図面の線に乗っていない辺があるもの */
+    function isOffDrawingAiShape(id) {
+      const it = findV6Item(id);
+      return Boolean(it) && it.aiShape === true && it.offEdges > 0;
+    }
+    const AI_SHAPE_ASSUMPTION = "AI が座標で答えた形のうち、図面の線に乗っていない辺のあるものを使っている部品があります（図面に無い線を含むため、仮定モデルとして扱います。2D の黄色い点線の所を確かめてください）";
     const GAP_ASSUMPTION = "線のすき間をツールがまっすぐ結んでふさいだ形を使っている部品があります（図面に無い線を足しているため、仮定モデルとして扱います）";
     /**
      * 【安全】すき間をふさいだ形から作る部品は、AI が確定と答えていても仮定モデルにする
@@ -1313,7 +1353,9 @@
         // 人がこの画面で確かめて「確定」にした部品は、そのままにする（形が変わったときは、指紋の照合で止まる）
         if (!b.isAssumed && b.confirmedByUser !== true) { b.isAssumed = true; n++; }
       }
-      if ((r.bodies || []).some((b) => b.kind === "EXTRUDE_LOOP" && isGapClosedShape(b.sourceId)) && Array.isArray(r.assumptions) && !r.assumptions.includes(GAP_ASSUMPTION)) r.assumptions.push(GAP_ASSUMPTION);
+      const loopBodies = (r.bodies || []).filter((b) => b.kind === "EXTRUDE_LOOP");
+      if (loopBodies.some((b) => isGapClosedShape(b.sourceId) && !isOffDrawingAiShape(b.sourceId)) && Array.isArray(r.assumptions) && !r.assumptions.includes(GAP_ASSUMPTION)) r.assumptions.push(GAP_ASSUMPTION);
+      if (loopBodies.some((b) => isOffDrawingAiShape(b.sourceId)) && Array.isArray(r.assumptions) && !r.assumptions.includes(AI_SHAPE_ASSUMPTION)) r.assumptions.push(AI_SHAPE_ASSUMPTION);
       return n;
     }
     /** 現在の抽出結果に対して、レシピ各部品の参照IDの指紋を記録する（レシピ受信時・手動追加時） */
@@ -1369,7 +1411,10 @@
           // 理由は unsupported に入っている
         } else if (b.kind === "EXTRUDE_LOOP") {
           const lp = findV6Item(b.sourceId);
-          if (!lp || lp.kind !== "LOOP") errs.push(`輪郭 ${b.sourceId || "(未指定)"} が、いまの図面の番号にありません`);
+          if (!lp || lp.kind !== "LOOP") {
+            const why = /^P\d+$/.test(String(b.sourceId || "")) ? (v6Struct?.aiShapeErrors?.[b.sourceId] || "") : "";
+            errs.push(why ? `AI が座標で答えた形 ${b.sourceId} は使えません: ${why}` : (/^P\d+$/.test(String(b.sourceId || "")) ? `形 ${b.sourceId} が、AI の回答の shapes にありません` : `輪郭 ${b.sourceId || "(未指定)"} が、いまの図面の番号にありません`));
+          }
           if (isElevated(b)) {
             // 正面図・側面図の輪郭: 置く位置と押し出す長さが要る（黙って 0 や高さの値で代用しない）
             if (!(Number(b.extrudeMm) > 0)) errs.push("押し出す長さが未入力です");
@@ -2022,7 +2067,7 @@
       seedClipboardHash().then(offerPendingClipboard); // 図面を開く前にコピーしてあった回答は、自動では取り込まない（知らせるだけ）
 
       dropOverlay.classList.add("hidden");
-      ["btnCopyV8Prompt", "btnDownloadPng", "btnCopyPng", "selUnit", "inpScale", "btnAddBodyManual", "btnPreviewHandoff"
+      ["btnCopyV8Prompt", "btnDownloadPng", "btnCopyPng", "selUnit", "inpScale", "btnAddBodyManual", "btnPreviewHandoff", "btnSaveAiData", "btnCopyAttachPrompt"
       ].forEach((id) => { document.getElementById(id).disabled = false; });
 
       // 前の図面の 3D・済み印・受信表示を持ち越さない
@@ -2419,10 +2464,14 @@
     function refreshHandoffMarks() {
       document.getElementById("btnCopyV8Prompt").textContent = handoff.prompt ? "① 指示文をコピー ✓（もう一度コピーできます）" : "① 指示文をコピー";
       document.getElementById("btnDownloadPng").textContent = handoff.png ? "② 図を保存 ✓" : "② 図を保存";
+      document.getElementById("btnSaveAiData").textContent = handoff.data ? "Ⓐ 図面データを保存 (.txt) ✓" : "Ⓐ 図面データを保存 (.txt)";
+      if (!handoff.data && !handoff.prompt) document.getElementById("attach-status").textContent = "";
     }
 
     /** いまの表示条件で、AI に渡す指示文を作る（表示条件を変えた直後なら、先に番号を付け直す） */
-    function buildCurrentPromptPackage() {
+    /** 添付用の図面データのファイル名（図面のファイル名・図番を含めない。照合用の番号だけを付ける） */
+    function aiDataFileName() { return `drawing_data_${currentExtractionId() || "x"}.txt`; }
+    function buildCurrentPromptPackage(attach = false) {
       ensureFreshExtraction();
       const visibleTexts = parsedData.entities.filter((e) => (e.rawType === "TEXT" || e.rawType === "MTEXT") && isEntityVisibleByFilters(e));
       const ri = readIssueSummary();
@@ -2451,8 +2500,57 @@
       const tbScale = hiddenRegions.find((rg) => rg.auto && rg.scaleText);
       if (tbScale) readNotes.push(`表題欄の尺度の記載は「${tbScale.scaleText}」です（参考。図面が実寸で描かれている場合は scale と一致しません。scale は必ず寸法値 ÷ wRaw で確かめること）`);
       return buildV8PromptPackage({ v6Struct, visibleTexts, flangeMaster: userState.flangeMaster, extractionId: currentExtractionId(), readNotes,
-        maxLoops: aiCaps().loops, maxNozzles: aiCaps().nozzles, maxTexts: aiCaps().texts, maxRegions: aiCaps().regions });
+        maxLoops: aiCaps().loops, maxNozzles: aiCaps().nozzles, maxRegions: aiCaps().regions,
+        // 添付用は、指示文の長さを気にしなくてよいので、文字は全部入れる
+        maxTexts: attach ? 5000 : aiCaps().texts,
+        ...(attach ? { attachMode: true, visibleEntities: parsedData.entities.filter((e) => isEntityVisibleByFilters(e)), dataFileName: aiDataFileName() } : {}) });
     }
+
+    // ---- ファイルを添付できて、プログラムを実行できる AI 向け（Ⓐ 図面データ / Ⓑ 添付用の指示文）
+    function attachStatusHtml(pkg, lead) {
+      const c = pkg.attachCounts || {};
+      const kb = Math.max(1, Math.round(new Blob([pkg.dataText]).size / 1024));
+      return `${lead} <strong>${escapeHtml(aiDataFileName())}</strong>（${kb.toLocaleString()} KB。線 ${Number(c.lines || 0).toLocaleString()}・円弧 ${Number(c.arcs || 0).toLocaleString()}・円 ${Number(c.circles || 0).toLocaleString()}・文字 ${pkg.summaryCounts.texts.toLocaleString()} 件 / L:${pkg.summaryCounts.loops}, S:${pkg.summaryCounts.outlines}, R:${pkg.summaryCounts.regions}, N:${pkg.summaryCounts.nozzles}）` +
+        (c.cut > 0 ? `<br><span class="badge-warn">一部のみ</span> 線が多すぎるため、${Number(c.cut).toLocaleString()} 本を入れていません。不要なレイヤーや範囲を外してください。` : "") +
+        (chkShowText.checked ? "" : `<br><span class="badge-warn">文字が非表示</span> 図面の文字（寸法・注記）は入っていません。`) +
+        `<br>このファイルには、<strong>表示中の線と文字の全部</strong>が入っています。渡したくない文字が無いかは「AI に渡す内容を確かめる…」で見られます。`;
+    }
+    document.getElementById("btnSaveAiData").addEventListener("click", () => {
+      if (!parsedData || !v6Struct) return;
+      const pkg = buildCurrentPromptPackage(true);
+      const blob = new Blob([pkg.dataText], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a"); a.href = url; a.download = aiDataFileName(); a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      document.getElementById("attach-status").innerHTML = attachStatusHtml(pkg, `<span class="badge-ok">保存しました</span>`);
+      addCadLog(`[AI 添付用] 図面データを保存: ${aiDataFileName()}`);
+      setStatus("図面データを保存しました。このファイルを AI に添付し、Ⓑ の指示文を貼り付けてください。");
+      handoff.data = true; refreshHandoffMarks();
+    });
+    document.getElementById("btnCopyAttachPrompt").addEventListener("click", async () => {
+      if (!parsedData || !v6Struct) return;
+      const pkg = buildCurrentPromptPackage(true);
+      const st = document.getElementById("attach-status");
+      let ok = false;
+      if (clipBridge.available) {
+        try {
+          const resp = await fetch("/api/clipboard", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: pkg.promptText, isPrompt: true }) });
+          ok = Boolean((await resp.json()).ok);
+        } catch (_) {}
+      }
+      if (!ok) { try { await navigator.clipboard.writeText(pkg.promptText); ok = true; } catch (_) {} }
+      if (ok) {
+        st.innerHTML = `<span class="badge-ok">コピー完了</span> 添付用の指示文 ${pkg.charCount.toLocaleString()} 文字。` + (handoff.data ? "" : ` <span class="badge-warn">Ⓐ がまだです</span> 先に Ⓐ で図面データを保存して、AI に添付してください。`);
+        setStatus("添付用の指示文をコピーしました。AI に Ⓐ の図面データ（.txt）を添付し、指示文を貼り付けて送ってください。");
+      } else {
+        const blob = new Blob([pkg.promptText], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a"); a.href = url; a.download = "v8_ai_prompt_attach.txt"; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        st.innerHTML = `<span class="badge-warn">ファイル保存</span> コピーできなかったため v8_ai_prompt_attach.txt に保存しました。メモ帳で開き、全部を選んで AI に貼り付けてください。`;
+      }
+      handoff.prompt = true; refreshHandoffMarks(); evaluateV8Gates();
+    });
 
     document.getElementById("btnPreviewHandoff").addEventListener("click", async () => {
       if (!parsedData || !v6Struct) return;
@@ -2783,7 +2881,9 @@
             (b.booleanOp === "CUT" ? ` <span class="badge-warn" title="この部品より前に並んでいる部品から、この形をくり抜きます">くり抜き</span>` : "") +
             (b.booleanOp === "ADD_FUSE" ? ` <span class="badge-warn" title="前の部品と一体にします">一体化</span>` : "") +
             (elev && b.mirror ? ` <span class="badge-info" title="図の左右を裏返して使います（左側面図・背面図など）">裏返し</span>` : "") +
-            (b.kind === "EXTRUDE_LOOP" && isGapClosedShape(b.sourceId) ? ` <span class="badge-warn" title="線の切れ目を、ツールがまっすぐ結んでふさいだ形です（図面に無い線を含みます）。2D で形を確かめてください">すき間をふさいだ形</span>` : "") +
+            (b.kind === "EXTRUDE_LOOP" && findV6Item(b.sourceId)?.aiShape ? ` <span class="badge-info" title="AI が、頂点の座標で答えた形です。ツールが図面の線と照らし合わせています。2D で形を確かめてください">AI が座標で答えた形</span>` : "") +
+            (b.kind === "EXTRUDE_LOOP" && isOffDrawingAiShape(b.sourceId) ? ` <span class="badge-warn" title="この形の辺のうち、図面の線に乗っていないものがあります（2D の黄色い点線）。図面に無い線なので、仮定モデルとして扱います">図面に無い辺 ${findV6Item(b.sourceId).offEdges} 本</span>` : "") +
+            (b.kind === "EXTRUDE_LOOP" && isGapClosedShape(b.sourceId) && !isOffDrawingAiShape(b.sourceId) ? ` <span class="badge-warn" title="線の切れ目を、ツールがまっすぐ結んでふさいだ形です（図面に無い線を含みます）。2D で形を確かめてください">すき間をふさいだ形</span>` : "") +
             (b.kind === "CYLINDER" && b.axisDir && b.axisDir !== "+Z" ? ` <span class="badge-info">向き ${escapeHtml(b.axisDir)}</span>` : "") +
             (b.kind === "CYLINDER" && Number(b.wallThicknessMm) > 0 ? ` <span class="badge-info">肉厚 ${escapeHtml(String(b.wallThicknessMm))}</span>` : "");
           const posNote = b.kind === "BOX" ? `位置（左下）: X ${Number(b.xMm) || 0} / Y ${Number(b.yMm) || 0} mm`
@@ -3371,12 +3471,15 @@
       const actEl = document.getElementById("popActions");
 
       if (item.kind === "LOOP") {
-        titleEl.textContent = `${item.outline ? "図の外形" : (item.region ? "領域" : "輪郭")} ${item.id}`;
+        titleEl.textContent = `${item.aiShape ? "AI が座標で答えた形" : (item.outline ? "図の外形" : (item.region ? "領域" : "輪郭"))} ${item.id}`;
         const dim = r.scale > 0 ? `実寸: ${(item.widthRaw * r.scale).toFixed(0)} × ${(item.heightRaw * r.scale).toFixed(0)} ${r.unit}` : `図面長: ${item.widthRaw.toFixed(1)} × ${item.heightRaw.toFixed(1)}`;
         const srNote = item.outline
           ? `<br>線が交わる図・T 字でつながる図の、いちばん外側をなぞった形です。${item.beforeClosingOf ? `<br><span class="badge-info">ふさぐ前の形</span> ${escapeHtml(item.beforeClosingOf)} の、すき間をふさぐ前の形（図面の線どおりの形）です。` : ""}${item.closedGaps > 0 ? `<br><span class="badge-warn">すき間をふさぎました</span> 線の切れ目 ${item.closedGaps} か所を、まっすぐ結んでいます（黄色い点線の所。図面に無い線です）。` : ""}`
           : (item.region ? `<br>線で囲まれた領域です${item.outlineId ? `（${escapeHtml(item.outlineId)} の中）` : ""}。${item.fromGap ? `<br><span class="badge-warn">すき間をふさいだ形</span> 外形の線の切れ目を、まっすぐ結んでできた領域です（図面に無い線を含みます）。` : ""}` : "");
-        bodyEl.innerHTML = `${escapeHtml(dim)}<br>辺数: ${item.segmentCount}${item.outline || item.region ? "" : ` / 内部円: ${item.insideCircleCount || 0}`}${srNote}`;
+        const aiNote = !item.aiShape ? "" : `<br>AI が、頂点の座標で答えた形です${item.note ? `（${escapeHtml(item.note)}）` : ""}。ツールが、辺の 1 本 1 本を図面の線と照らし合わせました。` +
+          (item.offEdges > 0 ? `<br><span class="badge-warn">図面に無い辺 ${item.offEdges} 本</span> 黄色い点線の辺は、図面の線に乗っていません（図面に無い線）。この形から作る部品は、仮定モデルになります。実物の形と合っているか確かめてください。`
+            : `<br><span class="badge-ok">全部の辺が図面の線の上</span> どの線をなぞったかは、形を見て確かめてください。`);
+        bodyEl.innerHTML = `${escapeHtml(dim)}<br>辺数: ${item.segmentCount}${item.outline || item.region || item.aiShape ? "" : ` / 内部円: ${item.insideCircleCount || 0}`}${srNote}${aiNote}`;
       } else if (item.kind === "NOZZLE_GROUP") {
         titleEl.textContent = `${item.id}${item.boltHoleCount > 0 ? ` (${item.boltHoleCount}穴)` : ""}${item.isArcComposed ? " [円弧構成]" : ""}`;
         const dim = r.scale > 0 ? `実寸径: Φ${(item.diameterRaw * r.scale).toFixed(1)} ${r.unit}` : `図面径: Φ${item.diameterRaw.toFixed(1)}`;
@@ -3532,6 +3635,17 @@
         const lp = rg.labelPoint || rg.center;
         const bw = (rg.id.length * 6.5 + 8) / view.zoom, bh = 14 / view.zoom, cx = lp.x, cy = -lp.y;
         srBadges.push(`<g class="auto-badge" data-autoid="${rg.id}"><rect x="${cx - bw / 2}" y="${cy - bh / 2}" width="${bw}" height="${bh}" rx="${2 / view.zoom}" fill="#6d28d9" stroke="#000" stroke-width="${0.8 / view.zoom}"/><text x="${cx}" y="${cy + 3.5 / view.zoom}" text-anchor="middle" fill="#fff" font-size="${fsN}" font-weight="bold" font-family="Consolas,sans-serif">${rg.id}</text></g>`);
+      });
+      // AI が座標で答えた形 P#（緑）。図面の線に乗っていない辺は、黄色い点線
+      ensureAiShapes();
+      const COL_P = "#10b981";
+      (v6Struct.aiShapes || []).forEach((ps) => {
+        const isAct = activeAutoId === ps.id || hoverAutoId === ps.id;
+        parts.push(`<path class="auto-shape" data-autoid="${ps.id}" d="${segmentsToSvgPathD(ps.loop, true, true)}" fill="${COL_P}" fill-opacity="${isAct ? 0.28 : 0.08}" stroke="${COL_P}" stroke-width="${isAct ? 3 : 1.8}"/>`);
+        for (const sg of ps.loop) if (sg.gapClose) gapMarks.push(`<line data-gap-close="${ps.id}" x1="${sg.start.x}" y1="${-sg.start.y}" x2="${sg.end.x}" y2="${-sg.end.y}" stroke="#fde047" stroke-dasharray="${2.5 / view.zoom} ${3 / view.zoom}" stroke-width="3.2" pointer-events="none"/>`);
+        const lp = ps.labelPoint || ps.center;
+        const bw = (ps.id.length * 7.5 + 10) / view.zoom, bh = 16 / view.zoom, cx = lp.x, cy = -lp.y;
+        srBadges.push(`<g class="auto-badge" data-autoid="${ps.id}"><rect x="${cx - bw / 2}" y="${cy - bh / 2}" width="${bw}" height="${bh}" rx="${3 / view.zoom}" fill="#047857" stroke="#000" stroke-width="${0.8 / view.zoom}"/><text x="${cx}" y="${cy + 4 / view.zoom}" text-anchor="middle" fill="#fff" font-size="${11 / view.zoom}" font-weight="bold" font-family="Consolas, monospace">${ps.id}</text></g>`);
       });
       parts.push(...gapMarks, ...srBadges);
       v6Struct.loops.forEach((lp, idx) => {

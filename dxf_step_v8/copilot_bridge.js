@@ -50,6 +50,9 @@ export const V8_MAX_REGIONS = V8_AI_AMOUNTS.standard.regions;
 export const V8_MAX_LOOPS = V8_AI_AMOUNTS.standard.loops;
 export const V8_MAX_NOZZLES = V8_AI_AMOUNTS.standard.nozzles;
 export const V8_MAX_TEXTS = V8_AI_AMOUNTS.standard.texts;
+export const V8_MAX_AI_SHAPES = 60;      // AI が座標で答える形（P#）の数の上限
+export const V8_MAX_AI_SHAPE_POINTS = 600; // P# 1 つの頂点の数の上限（geometry_utils.js の AI_SHAPE_MAX_POINTS と同じ値）
+export const V8_ATTACH_MAX_PRIMS = 60000; // 添付用の図面データに入れる線・円弧・円の数の上限
 export const V8_MAX_TEXT_CHARS = 200; // 図面の文字 1 件を指示文に入れるときの上限（超えた分は切り詰めて知らせる）
 
 export const LOOP_PALETTE = [
@@ -98,8 +101,14 @@ export function buildV8PromptPackage({
   maxLoops = V8_MAX_LOOPS,
   maxNozzles = V8_MAX_NOZZLES,
   maxTexts = V8_MAX_TEXTS,
-  maxRegions = V8_MAX_REGIONS
+  maxRegions = V8_MAX_REGIONS,
+  // attachMode: ファイルを添付できて、プログラムを実行できる AI 向け。
+  //   図面データ（表示中の線・円弧・円・文字の全部）を 1 つのテキストファイル（JSON）にし、指示文にはデータを入れない。
+  attachMode = false,
+  visibleEntities = null,
+  dataFileName = ""
 }) {
+  const A = attachMode === true;
   const r2 = (n) => (Number.isFinite(n) ? Number(n.toFixed(2)) : null);
   // 図面の文字を指示文に入れる前の掃除:
   //   - 制御文字を除く / バッククォートは ' に置き換える（指示文の ```json の囲みを壊さないため）
@@ -243,10 +252,103 @@ export function buildV8PromptPackage({
     availableFlangeMasterKeys: masterKeys
   };
 
+  // ---- 添付用の図面データ（attachMode のときだけ作る）
+  let dataText = "";
+  let attachCounts = null;
+  if (A) {
+    const r4 = (n) => (Number.isFinite(n) ? Number(n.toFixed(4)) : null);
+    const ltNames = [];
+    const ltIdx = (ent) => { const nm = String(ent.effectiveLinetype || ent.linetype || "CONTINUOUS").replace(/[\u0000-\u001f\u007f-\u009f`]/g, " ").slice(0, 40); let i = ltNames.indexOf(nm); if (i < 0) { i = ltNames.length; ltNames.push(nm); } return i; };
+    const lines = [], arcs = [], circles = [], dimLines = [];
+    let skippedKinds = 0, cut = 0;
+    const room = () => lines.length + arcs.length + circles.length + dimLines.length < V8_ATTACH_MAX_PRIMS;
+    for (const ent of Array.isArray(visibleEntities) ? visibleEntities : []) {
+      if (!ent || !ent.geometry || ent.rawType === "TEXT" || ent.rawType === "MTEXT" || ent.rawType === "POINT") continue;
+      const isDim = Boolean(ent.fromDimension || ent.annotationOnly);
+      if (ent.rawType === "CIRCLE") {
+        const g = ent.geometry;
+        if (!(g.center && Number.isFinite(g.center.x) && Number.isFinite(g.center.y) && g.radius > 0)) continue;
+        if (isDim) continue;
+        if (!room()) { cut++; continue; }
+        circles.push([r4(g.center.x), r4(g.center.y), r4(g.radius), ltIdx(ent)]);
+        continue;
+      }
+      if (!["LINE", "ARC", "LWPOLYLINE", "POLYLINE"].includes(ent.rawType)) { if (!isDim) skippedKinds++; continue; }
+      let prims = [];
+      try { prims = extractPrimitivesFromEntity(ent) || []; } catch (_) { prims = []; }
+      for (const pr of prims) {
+        if (!pr.start || !pr.end || ![pr.start.x, pr.start.y, pr.end.x, pr.end.y].every(Number.isFinite)) continue;
+        if (!room()) { cut++; continue; }
+        if (pr.type === "ARC" && pr.center && pr.radius > 0) {
+          if (isDim) continue;
+          // 始点 → 終点が反時計回りになるようにそろえる
+          const s = pr.cw ? pr.end : pr.start, e = pr.cw ? pr.start : pr.end;
+          const deg = (q) => { const d = (Math.atan2(q.y - pr.center.y, q.x - pr.center.x) * 180) / Math.PI; return r4(d < 0 ? d + 360 : d); };
+          arcs.push([r4(pr.center.x), r4(pr.center.y), r4(pr.radius), deg(s), deg(e), ltIdx(ent)]);
+        } else if (pr.type === "LINE") {
+          if (isDim) dimLines.push([r4(pr.start.x), r4(pr.start.y), r4(pr.end.x), r4(pr.end.y)]);
+          else lines.push([r4(pr.start.x), r4(pr.start.y), r4(pr.end.x), r4(pr.end.y), ltIdx(ent)]);
+        }
+      }
+    }
+    const ptsOf = (l) => (Array.isArray(l.loop) ? l.loop.filter((sg) => sg && sg.start).map((sg) => [r4(sg.start.x), r4(sg.start.y)]) : []);
+    const arcCount = (l) => (Array.isArray(l.loop) ? l.loop.filter((sg) => sg && sg.type === "ARC").length : 0);
+    const withPts = (sum, src) => { const it = src.find((x) => x.id === sum.id); if (!it) return sum; const na = arcCount(it); return { ...sum, pts: ptsOf(it), ...(na > 0 ? { arcSegs: na } : {}) }; };
+    const fileNotes = [];
+    if (cut > 0) fileNotes.push(`線・円弧・円が多すぎるため、${cut} 本をこのファイルに入れていません（上限 ${V8_ATTACH_MAX_PRIMS.toLocaleString()} 本）`);
+    if (skippedKinds > 0) fileNotes.push(`楕円・スプラインなど、このファイルに入れていない種類の図形が ${skippedKinds} 個あります`);
+    const data = {
+      format: "dxf_step_v8_drawing_data",
+      version: 1,
+      meta: {
+        ...payload.meta,
+        note: "図面の、画面に表示中の線・円弧・円・文字の全部。座標と長さは、図面上の値（縮尺を掛ける前）。" +
+          "lines=[x1,y1,x2,y2,線種番号]、arcs=[中心x,中心y,半径,始まりの角度,終わりの角度,線種番号]（角度は度。始まりから終わりへ反時計回り）、circles=[中心x,中心y,半径,線種番号]、" +
+          "dimLines=[x1,y1,x2,y2]（寸法線・寸法補助線・引出線。形の線ではない）、linetypes=線種番号の名前（HIDDEN などは隠れ線、CENTER などは中心線）。" +
+          "bodyLoops / viewOutlines / regions は、ツールが見つけた輪郭（L# / S# / R#）。pts は頂点（1 周分。arcSegs があるものは円弧を含み、pts は円弧の両端だけ）。" +
+          "nozzleGroups=円（N#）、tables=表（T#）、drawingTexts=図面の文字（x, y は文字の基準点）。",
+        ...(fileNotes.length > 0 ? { fileNotes: fileNotes.join(" / ") } : {})
+      },
+      linetypes: ltNames,
+      lines, arcs, circles, dimLines,
+      bodyLoops: loopsSummary.map((s) => withPts(s, v6Struct?.loops || [])),
+      viewOutlines: outlinesSummary.map((s) => withPts(s, v6Struct?.outlines || [])),
+      regions: regionsSummary.map((s) => withPts(s, v6Struct?.regions || [])),
+      nozzleGroups: nozzlesSummary,
+      tables: tablesSummary,
+      drawingTexts: textsSummary,
+      availableFlangeMasterKeys: masterKeys
+    };
+    dataText = JSON.stringify(data);
+    attachCounts = { lines: lines.length, arcs: arcs.length, circles: circles.length, dimLines: dimLines.length, cut, skippedKinds };
+  }
+  const fileLabel = dataFileName ? `「${String(dataFileName).replace(/[`"\\\r\n]/g, " ")}」` : "（図面データ）";
+
   const promptText = [
     `<!-- ${V8_PROMPT_MARKER} -->`,
     "あなたは、機器・設備の2D図面（タンク、箱・盤、架台、ダクト、配管まわりなど）から、3Dモデルの部品構成を組み立てるエンジニアリングAIです。",
-    "添付の「ID番号付き2D図面画像（PNG）」と下記の「DXF抽出サマリJSON」を照合し、図面に描かれた対象物の全体（本体・脚や架台・付属の箱や筒・フランジなど）を1回で3D構築するための「V8 3DレシピJSON」を出力してください。",
+    ...(A ? [
+      `添付のテキストファイル${fileLabel}は、図面（DXF）の表示中の線・円弧・円・文字の全部を、ローカルのツールが JSON にまとめたものです。このファイルを、必ずプログラム（Python など）で読み込んで解析し、図面に描かれた対象物の全体（本体・脚や架台・付属の箱や筒・ダクト・フランジなど）を1回で3D構築するための「V8 3DレシピJSON」を出力してください。番号付きの図（PNG）が添付されていれば、番号（L# / S# / R# / N#）の位置の確認に使ってください。`,
+      "",
+      "【最初に確かめること】",
+      "- ファイルを最後まで読み込めて、プログラムを実行できることを確かめてください。読み込めない、またはプログラムを実行できない場合は、レシピを作らずに、そのことだけを答えてください（目で読んだ一部分や、推測から作らないこと）。",
+      "",
+      "【添付ファイル（図面データ）の中身】",
+      "- 1 つの JSON です。Python なら json.load で読めます。項目の意味は meta.note に書いてあります。",
+      "- lines / arcs / circles … 図面の形の線の全部（座標は図面上の値。縮尺を掛ける前）。dimLines … 寸法線・寸法補助線・引出線（形の線ではない）。",
+      "- bodyLoops (L#) / viewOutlines (S#) / regions (R#) … ツールが見つけた輪郭と、その頂点 pts。nozzleGroups (N#) … 円。tables (T#) … 表。drawingTexts … 図面の文字と位置。",
+      "- meta.readNotes / meta.truncated / meta.fileNotes があれば、必ず読んでください（読み取りの注意、入っていないもの）。",
+      "",
+      "【進め方（プログラムで、この順に）】",
+      "1. ファイルを読み込み、各項目の件数と、図面全体の範囲を確かめる。",
+      "2. 線のまとまり（＝図）ごとに分け、drawingTexts の図名や寸法文字の位置から、どのまとまりが平面図・正面図・側面図・詳細図かを決める。",
+      "3. 寸法文字と、その寸法が指している線・輪郭の長さから、縮尺を計算する（2 か所以上で同じ値になること）。",
+      "4. 部品ごとに、その形が見えている図を選ぶ。ツールの番号（L# / S# / R#）がその部品の形に合っていれば、それを使う。合う番号が無い・複数の部品がつながって 1 つの番号になっている・余分な所を含む、というときは、自分で頂点を決めて shapes に P# として書く（下の A-2）。",
+      "5. 押し出す方向の位置と長さは、別の図の同じ部品の寸法（寸法文字、または 図面上の長さ × scale）から決める。",
+      "6. 答える前に、全部品の X / Y / Z の範囲をプログラムで計算し、図面の全体寸法（全長・全幅・全高）と合うことを確かめる。合わないときは直す。直せなかった所は unknowns に書く。",
+      ""
+    ] : []),
+    ...(A ? [] : ["添付の「ID番号付き2D図面画像（PNG）」と下記の「DXF抽出サマリJSON」を照合し、図面に描かれた対象物の全体（本体・脚や架台・付属の箱や筒・フランジなど）を1回で3D構築するための「V8 3DレシピJSON」を出力してください。"]),
     "",
     "【重要前提】",
     "- 各閉ループ (L1, L2...) の正確な頂点座標と、各円 (N1, N2...) の正確な中心座標は、ローカルツール側がDXF生データからすでに保持しています。レシピでは ID を指定するだけで、その形と位置が使われます。",
@@ -264,6 +366,15 @@ export function buildV8PromptPackage({
     "   - workPlane \"YZ\": 側面図の輪郭を右（+X）へ押し出す。図の左右→Y、図の上下→Z。輪郭を囲む四角の左下を (yMm, zStartMm) に置き、xMm から右へ extrudeMm だけ押し出す。",
     "   - XZ / YZ で、図の左右が上の向きと逆になる図（左側面図・背面図など）の輪郭には \"mirror\": true を付ける。",
     "   - 斜めの面・段・切り欠き・曲がりのある形は、その形が見えている図の輪郭（正面図なら XZ、側面図なら YZ、平面図なら XY）を押し出して作ること。直方体（BOX）に置き換えないこと。",
+    ...(A ? [
+      "A-2. 自分で形を決める（shapes の P#）… 合う番号（L# / S# / R#）が無いときは、輪郭の頂点を自分で決めて、レシピの shapes に書く。",
+      "   - 書き方: \"shapes\": [{\"id\": \"P1\", \"points\": [[x, y], [x, y], …], \"note\": \"何の形か\"}]。points は 1 周分の頂点を順番に（最後に始点を繰り返さない）。",
+      "   - 座標は、添付ファイルと同じ図面上の座標（縮尺を掛けない）。頂点には、図面の線の端点・交点の座標を、そのまま使うこと（寸法値から計算した座標や、丸めた座標を使わない）。辺は、図面の線の上をなぞること。",
+      "   - 円弧の所は、その円弧の上の点を、中心角 15° 以下の間隔で並べる。",
+      `   - id は P1 から順に付ける。${V8_MAX_AI_SHAPES} 個まで。1 つの形は ${V8_MAX_AI_SHAPE_POINTS} 頂点まで。辺どうしが交わる形は使えません。`,
+      "   - 使い方は L# / S# / R# と同じ: 部品の sourceId に \"P1\" と書き、workPlane・位置・長さを指定する。",
+      "   - ツールは、P# の辺の 1 本 1 本を、図面の線と照らし合わせます。図面の線に乗っていない辺がある P# を使う部品は、仮定モデルとして扱われます。図面に線が無い所を結ぶ必要があるとき（ほかの部品の陰で線が切れている所など）は、結んでよいが、その部品の isAssumed を true にし、reason に「どこを結んだか」を書くこと。"
+    ] : []),
     "B. BOX … 直方体。左手前下の角 (xMm, yMm, zStartMm) と、widthMm（X方向）・depthMm（Y方向）・heightMm（Z方向）を寸法値で指定する。どの図で見ても四角い部品と、使える輪郭 (L# / S# / R#) が無い部分だけに使う。",
     "C. CYLINDER … 円筒。nozzleId に平面図上の円 N# を指定する（位置は自動）か、xMm, yMm を指定する。zStartMm、diameterMm、heightMm（長さ）、axisDir（+Z / -Z / +X / -X / +Y / -Y。省略時は +Z＝上向き）、中空なら wallThicknessMm。",
     "- これ以外の形（鏡板・円錐・球・2 方向に傾いた面・ねじれた面・くり抜きなど、1 方向の押し出しで作れない形）はこのツールでは作れません。近い形で代用せず unknowns に記載すること。",
@@ -302,6 +413,11 @@ export function buildV8PromptPackage({
     '  "scale": 15.0,',
     `  "scaleBasis": "${V8_EXAMPLE_SCALE_BASIS}",`,
     '  "originLoopId": "L1",',
+    ...(A ? [
+      '  "shapes": [',
+      '    { "id": "P1", "points": [[120.5, 30], [180.5, 30], [180.5, 52.4], [171.2, 61.7], [120.5, 61.7]], "note": "正面図の排気ダクト（自分で頂点を決めた形）" }',
+      "  ],"
+    ] : []),
     '  "bodies": [',
     "    {",
     '      "name": "本体",',
@@ -380,15 +496,18 @@ export function buildV8PromptPackage({
     '  "unknowns": ["図面から読み取れなかった項目があれば記載"]',
     "}",
     "```",
-    "",
-    "【DXF抽出サマリJSON】",
-    "```json",
-    JSON.stringify(payload),
-    "```"
+    ...(A ? [] : [
+      "",
+      "【DXF抽出サマリJSON】",
+      "```json",
+      JSON.stringify(payload),
+      "```"
+    ])
   ].join("\n");
 
   return {
     promptText,
+    ...(A ? { dataText, attachCounts } : {}),
     truncation,
     truncatedKinds,
     charCount: promptText.length,
@@ -637,6 +756,34 @@ export function parseV8RecipeText(rawText, opts = {}) {
   const originLoopId = String(parsed.originLoopId || parsed.scaleProposal?.refLoopId || "").trim().toUpperCase();
   const extractionId = String(parsed.extractionId || "").trim();
 
+  // AI が座標で答えた形（P#）。形として使えるかどうか（図面の線との照合を含む）は、画面側が図面と照らして調べる。
+  // ここでは、番号の書き方・重複・頂点が数値であることだけを確かめる。
+  const shapes = [];
+  if (parsed.shapes !== undefined && parsed.shapes !== null) {
+    if (!Array.isArray(parsed.shapes)) return { ok: false, error: "AI回答の shapes が一覧（配列）になっていません。" };
+    if (parsed.shapes.length > V8_MAX_AI_SHAPES) return { ok: false, error: `AI回答の shapes が多すぎます（${parsed.shapes.length} 個。上限 ${V8_MAX_AI_SHAPES} 個）。` };
+    const seenShape = new Set();
+    for (const s of parsed.shapes) {
+      if (!s || typeof s !== "object" || Array.isArray(s)) return { ok: false, error: "AI回答の shapes に、形として読めないものがあります。" };
+      const sid = String(s.id ?? "").trim().toUpperCase();
+      if (!/^P[1-9]\d{0,2}$/.test(sid)) return { ok: false, error: `AI回答の shapes の id "${String(s.id ?? "").slice(0, 20)}" は使えません（P1, P2 … と書く）。` };
+      if (seenShape.has(sid)) return { ok: false, error: `AI回答の shapes に、同じ id（${sid}）が 2 つあります。` };
+      seenShape.add(sid);
+      const src = Array.isArray(s.points) ? s.points : null;
+      let pts = [], bad = "";
+      if (!src) bad = "頂点の一覧（points）がありません";
+      else if (src.length > V8_MAX_AI_SHAPE_POINTS * 2) bad = `頂点が多すぎます（${src.length} 個）`;
+      else {
+        for (const q of src) {
+          const x = Array.isArray(q) ? q[0] : q?.x, y = Array.isArray(q) ? q[1] : q?.y;
+          if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) { bad = "頂点の座標に、数値でないものがあります"; pts = []; break; }
+          pts.push([x, y]);
+        }
+      }
+      shapes.push({ id: sid, points: pts, note: String(s.note ?? s.name ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").slice(0, 200), ...(bad ? { error: bad } : {}) });
+    }
+  }
+
   // Support both V8 `bodies` and legacy V6 `parts`
   const rawBodiesAll = Array.isArray(parsed.bodies) ? parsed.bodies : (Array.isArray(parsed.parts) ? parsed.parts : []);
   const rawBodies = rawBodiesAll.filter((b) => b && typeof b === "object" && !Array.isArray(b));
@@ -811,6 +958,7 @@ export function parseV8RecipeText(rawText, opts = {}) {
       scaleAssumed,
       scaleBasis,
       originLoopId,
+      ...(shapes.length > 0 ? { shapes } : {}),
       bodies,
       flanges,
       assumptions: mergeNotes(parsed.assumptions, autoAssumptions, fromSavedWork),

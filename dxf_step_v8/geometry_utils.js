@@ -3498,3 +3498,181 @@ export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
   out.notes = notes;
   return out;
 }
+
+/**
+ * 【V8.15】AI が座標で答えた形（P#）を、図面の線と照らし合わせるための索引を作る。
+ *
+ * 前提と適用範囲:
+ *   - 照らし合わせる相手は、表示中の直線・円弧・円・ポリライン（寸法・表の線は除く）。
+ *   - 「図面の線に乗っている」とは、許容差 tol（eps の 2 倍と、図面の対角の 0.02% の大きい方）以内にあること。
+ *   - 円弧・円は、弦に分けずに、そのままの形で距離を測る。
+ */
+export function createDrawingMatcher(visibleEntities, eps = 0.05) {
+  const prims = [];
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const grow = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+  const fin = (q) => Boolean(q) && Number.isFinite(q.x) && Number.isFinite(q.y);
+  for (const ent of Array.isArray(visibleEntities) ? visibleEntities : []) {
+    if (!ent || ent.fromDimension || ent.annotationOnly || ent.fromAcadTable || !ent.geometry) continue;
+    if (ent.rawType === "CIRCLE") {
+      const g = ent.geometry;
+      if (fin(g.center) && g.radius > 0 && Number.isFinite(g.radius)) {
+        prims.push({ t: 1, cx: g.center.x, cy: g.center.y, r: g.radius, a0: 0, sw: Math.PI * 2, dir: 1, full: true });
+        grow(g.center.x - g.radius, g.center.y - g.radius); grow(g.center.x + g.radius, g.center.y + g.radius);
+      }
+      continue;
+    }
+    if (!["LINE", "ARC", "LWPOLYLINE", "POLYLINE"].includes(ent.rawType)) continue;
+    let ps = [];
+    try { ps = extractPrimitivesFromEntity(ent) || []; } catch (_) { ps = []; }
+    for (const p of ps) {
+      if (!fin(p.start) || !fin(p.end)) continue;
+      if (p.type === "ARC" && fin(p.center) && p.radius > 0) {
+        const sweep = arcSweepDeg(p);
+        if (!(sweep > 0)) continue;
+        prims.push({ t: 1, cx: p.center.x, cy: p.center.y, r: p.radius, a0: Math.atan2(p.start.y - p.center.y, p.start.x - p.center.x), sw: (sweep * Math.PI) / 180, dir: p.cw ? -1 : 1, full: sweep >= 359.999,
+          sx: p.start.x, sy: p.start.y, ex: p.end.x, ey: p.end.y });
+        grow(p.center.x - p.radius, p.center.y - p.radius); grow(p.center.x + p.radius, p.center.y + p.radius);
+      } else if (p.type === "LINE") {
+        prims.push({ t: 0, ax: p.start.x, ay: p.start.y, bx: p.end.x, by: p.end.y });
+        grow(p.start.x, p.start.y); grow(p.end.x, p.end.y);
+      }
+    }
+  }
+  const empty = prims.length === 0;
+  if (empty) { x0 = y0 = 0; x1 = y1 = 1; }
+  const diag = Math.hypot(x1 - x0, y1 - y0) || 1;
+  const tol = Math.max((Number.isFinite(eps) && eps > 0 ? eps : 0.05) * 2, diag * 2e-4);
+  const cell = Math.max(diag / 300, tol * 4);
+  const grid = new Map();
+  const reg = (x, y, i) => {
+    const gx = Math.floor((x - x0) / cell), gy = Math.floor((y - y0) / cell);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      const k = (gx + dx) * 100003 + (gy + dy);
+      let a = grid.get(k); if (!a) { a = []; grid.set(k, a); }
+      if (a[a.length - 1] !== i) a.push(i);
+    }
+  };
+  const TWO_PI = Math.PI * 2;
+  prims.forEach((p, i) => {
+    if (p.t === 0) {
+      const len = Math.hypot(p.bx - p.ax, p.by - p.ay), n = Math.max(1, Math.ceil(len / (cell * 0.5)));
+      for (let k = 0; k <= n; k++) reg(p.ax + (p.bx - p.ax) * (k / n), p.ay + (p.by - p.ay) * (k / n), i);
+    } else {
+      const n = Math.max(2, Math.ceil((p.r * p.sw) / (cell * 0.5)));
+      for (let k = 0; k <= n; k++) { const a = p.a0 + p.dir * p.sw * (k / n); reg(p.cx + p.r * Math.cos(a), p.cy + p.r * Math.sin(a), i); }
+    }
+  });
+  const distTo = (p, x, y) => {
+    if (p.t === 0) {
+      const dx = p.bx - p.ax, dy = p.by - p.ay, L2 = dx * dx + dy * dy;
+      let t = L2 > 0 ? ((x - p.ax) * dx + (y - p.ay) * dy) / L2 : 0; t = Math.max(0, Math.min(1, t));
+      return Math.hypot(x - (p.ax + dx * t), y - (p.ay + dy * t));
+    }
+    const d = Math.hypot(x - p.cx, y - p.cy);
+    if (p.full) return Math.abs(d - p.r);
+    let u = (Math.atan2(y - p.cy, x - p.cx) - p.a0) * p.dir; u = ((u % TWO_PI) + TWO_PI) % TWO_PI;
+    if (u <= p.sw) return Math.abs(d - p.r);
+    return Math.min(Math.hypot(x - p.sx, y - p.sy), Math.hypot(x - p.ex, y - p.ey));
+  };
+  /** (x, y) から許容差以内にある線の番号（内部の通し番号）の一覧 */
+  const near = (x, y) => {
+    const out = [];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return out;
+    const a = grid.get(Math.floor((x - x0) / cell) * 100003 + Math.floor((y - y0) / cell));
+    if (a) for (const i of a) if (distTo(prims[i], x, y) <= tol) out.push(i);
+    return out;
+  };
+  /** 2 点を結ぶ辺が、図面の線に乗っているか（辺の 97% 以上が、許容差以内） */
+  const edgeOnDrawing = (a, b) => {
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    const na = near(a.x, a.y), nb = near(b.x, b.y);
+    if (len <= tol) return na.length > 0 || nb.length > 0;
+    // 図面の円弧・円の上の 2 点を結ぶ短い弦（中心角 15° 以下）は、その円弧をなぞったものとみなす
+    for (const i of na) {
+      const p = prims[i];
+      if (p.t === 1 && nb.includes(i) && len <= 2 * p.r * Math.sin((15.5 * Math.PI) / 360)) {
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, md = Math.hypot(mx - p.cx, my - p.cy);
+        // 弦の中点を円の上へ押し出した点が、その円弧の範囲にあること（円弧の切れ目をまたいでいない）
+        if (md > 0 && distTo(p, p.cx + (mx - p.cx) * p.r / md, p.cy + (my - p.cy) * p.r / md) <= tol) return true;
+      }
+    }
+    const n = Math.max(8, Math.min(400, Math.ceil(len / (tol * 3))));
+    let hit = 0;
+    for (let k = 0; k <= n; k++) if (near(a.x + (b.x - a.x) * (k / n), a.y + (b.y - a.y) * (k / n)).length > 0) hit++;
+    return hit >= (n + 1) * 0.97;
+  };
+  return { tol, diag, empty, bbox: { minX: x0, minY: y0, maxX: x1, maxY: y1 }, primCount: prims.length, near, edgeOnDrawing };
+}
+
+/** AI が座標で答えた形（P#）の、点の数の上限 */
+export const AI_SHAPE_MAX_POINTS = 600;
+
+/**
+ * 【V8.15】AI が座標で答えた多角形（図面上の座標。縮尺を掛ける前）から、輪郭（L# などと同じ形式）を作る。
+ *
+ * 安全の考え方:
+ *   - 形そのものは AI の読み取りなので、辺の 1 本 1 本を図面の線と照らし合わせる。
+ *     図面の線に乗っていない辺（offDrawing）は、図面に無い線。その数を offEdges に入れ、呼び出し側で仮定モデルにする。
+ *   - 自分自身と交わる形・図面の範囲の外に出る形・点が少なすぎる／多すぎる形は、作らずに理由を返す（黙って直さない）。
+ */
+export function buildAiShapeItem(id, pointsIn, matcher) {
+  const fail = (error) => ({ ok: false, error });
+  if (!Array.isArray(pointsIn)) return fail("頂点の一覧（points）がありません");
+  const raw = [];
+  for (const q of pointsIn) {
+    const x = Array.isArray(q) ? q[0] : q?.x, y = Array.isArray(q) ? q[1] : q?.y;
+    if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return fail("頂点の座標に、数値でないものがあります");
+    raw.push({ x, y });
+  }
+  const tol = matcher.tol;
+  // 同じ点の繰り返し（始点を最後にもう一度書いたものを含む）は 1 つにまとめる
+  let pts = [];
+  for (const p of raw) if (pts.length === 0 || Math.hypot(p.x - pts[pts.length - 1].x, p.y - pts[pts.length - 1].y) > tol * 0.01) pts.push(p);
+  while (pts.length > 1 && Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) <= tol * 0.01) pts.pop();
+  if (pts.length < 3) return fail("頂点が 3 つ未満です");
+  if (pts.length > AI_SHAPE_MAX_POINTS) return fail(`頂点が多すぎます（${pts.length} 個。上限 ${AI_SHAPE_MAX_POINTS} 個）`);
+  const bb = matcher.bbox, pad = matcher.diag * 0.02 + tol;
+  if (pts.some((p) => p.x < bb.minX - pad || p.x > bb.maxX + pad || p.y < bb.minY - pad || p.y > bb.maxY + pad)) return fail("頂点が、図面の範囲の外にあります（図面上の座標で答えているか確かめてください）");
+  const n = pts.length;
+  const o = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const cross = (a, b, c, d) => {
+    const d1 = o(a, b, c), d2 = o(a, b, d), d3 = o(c, d, a), d4 = o(c, d, b);
+    const t = 1e-9 * (Math.hypot(b.x - a.x, b.y - a.y) * Math.hypot(d.x - c.x, d.y - c.y) + 1e-30);
+    return ((d1 > t && d2 < -t) || (d1 < -t && d2 > t)) && ((d3 > t && d4 < -t) || (d3 < -t && d4 > t));
+  };
+  for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+    if (i === 0 && j === n - 1) continue;
+    if (cross(pts[i], pts[(i + 1) % n], pts[j], pts[(j + 1) % n])) return fail("辺どうしが交わっています（頂点の順番を確かめてください）");
+  }
+  let a2 = 0;
+  for (let i = 0; i < n; i++) { const p = pts[i], q = pts[(i + 1) % n]; a2 += p.x * q.y - q.x * p.y; }
+  if (!(Math.abs(a2) / 2 > tol * tol)) return fail("面積がありません（頂点が 1 本の線の上に並んでいます）");
+  if (a2 < 0) pts.reverse();
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, per = 0, offLen = 0, offEdges = 0;
+  const loop = [];
+  for (let i = 0; i < n; i++) {
+    const s = pts[i], e = pts[(i + 1) % n];
+    minX = Math.min(minX, s.x); maxX = Math.max(maxX, s.x); minY = Math.min(minY, s.y); maxY = Math.max(maxY, s.y);
+    const len = Math.hypot(e.x - s.x, e.y - s.y), on = !matcher.empty && matcher.edgeOnDrawing(s, e);
+    per += len; if (!on) { offLen += len; offEdges++; }
+    loop.push({ type: "LINE", start: { x: s.x, y: s.y }, end: { x: e.x, y: e.y }, entityId: null, ...(on ? {} : { gapClose: true, offDrawing: true }) });
+  }
+  // 札を置く点: 形の内側の点（三角形に分けたときの、いちばん大きい三角形の重心。内側に無ければ、囲む四角の中心）
+  const inside = (pt) => { let c = false; for (let i = 0; i < n; i++) { const a = pts[i], b = pts[(i + 1) % n]; if ((a.y > pt.y) !== (b.y > pt.y) && pt.x < a.x + (b.x - a.x) * (pt.y - a.y) / (b.y - a.y)) c = !c; } return c; };
+  let labelPoint = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 }, best = -1;
+  for (let i = 0; i < n; i++) {
+    const a = pts[(i + n - 1) % n], b = pts[i], c = pts[(i + 1) % n];
+    const ar = o(a, b, c), g = { x: (a.x + b.x + c.x) / 3, y: (a.y + b.y + c.y) / 3 };
+    if (ar > best && inside(g)) { best = ar; labelPoint = g; }
+  }
+  return {
+    ok: true,
+    item: {
+      id: String(id), kind: "LOOP", loopType: "AI_POLYGON", aiShape: true, entityIds: [], segmentCount: n,
+      bbox: { minX, minY, maxX, maxY }, center: { x: (minX + maxX) / 2, y: (minY + maxY) / 2 },
+      widthRaw: maxX - minX, heightRaw: maxY - minY, areaRaw: Math.abs(a2) / 2, droppedInnerEdges: 0,
+      labelPoint, loop, offEdges, offRatio: per > 0 ? offLen / per : 0
+    }
+  };
+}
