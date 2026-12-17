@@ -41,10 +41,12 @@ export function isSmallLoopForAi(lp, maxLongRaw) {
 }
 
 export const V8_AI_AMOUNTS = Object.freeze({
-  small: Object.freeze({ loops: 25, nozzles: 45, texts: 180 }),
-  standard: Object.freeze({ loops: 80, nozzles: 150, texts: 300 }),
-  large: Object.freeze({ loops: 200, nozzles: 400, texts: 600 })
+  small: Object.freeze({ loops: 25, nozzles: 45, texts: 180, regions: 20 }),
+  standard: Object.freeze({ loops: 80, nozzles: 150, texts: 300, regions: 40 }),
+  large: Object.freeze({ loops: 200, nozzles: 400, texts: 600, regions: 60 })
 });
+// 図の外形 S# は多くても 12 個なので、いつも全部渡す。領域 R# は、大きい順に上の件数まで渡す。
+export const V8_MAX_REGIONS = V8_AI_AMOUNTS.standard.regions;
 export const V8_MAX_LOOPS = V8_AI_AMOUNTS.standard.loops;
 export const V8_MAX_NOZZLES = V8_AI_AMOUNTS.standard.nozzles;
 export const V8_MAX_TEXTS = V8_AI_AMOUNTS.standard.texts;
@@ -95,7 +97,8 @@ export function buildV8PromptPackage({
   readNotes = [],
   maxLoops = V8_MAX_LOOPS,
   maxNozzles = V8_MAX_NOZZLES,
-  maxTexts = V8_MAX_TEXTS
+  maxTexts = V8_MAX_TEXTS,
+  maxRegions = V8_MAX_REGIONS
 }) {
   const r2 = (n) => (Number.isFinite(n) ? Number(n.toFixed(2)) : null);
   // 図面の文字を指示文に入れる前の掃除:
@@ -134,6 +137,27 @@ export function buildV8PromptPackage({
     ...(l.insideCircleCount > 0 ? { innerCircles: l.insideCircleCount } : {}),
     ...(l.insideFlangeCount > 0 ? { innerFlanges: l.insideFlangeCount } : {})
   }));
+
+  // 図の外形 S#・領域 R#（線が交差・T 字でつながった図から、ツールが見つけた輪郭）
+  //   fill = 囲む四角に対して形が占める割合（1 より小さいほど、斜めの辺・段・切り欠きのある形）
+  const crossSummary = (l) => {
+    const fill = l.widthRaw > 0 && l.heightRaw > 0 ? l.areaRaw / (l.widthRaw * l.heightRaw) : 1;
+    return {
+      id: l.id,
+      wRaw: r2(l.widthRaw),
+      hRaw: r2(l.heightRaw),
+      minX: r2(l.bbox.minX),
+      minY: r2(l.bbox.minY),
+      segs: l.segmentCount,
+      ...(fill < 0.985 ? { fill: r2(fill) } : {}),
+      ...(l.outlineId ? { in: l.outlineId } : {}),
+      ...(l.closedGaps > 0 ? { closedGaps: l.closedGaps } : {}),
+      ...(l.fromGap ? { fromGap: true } : {})
+    };
+  };
+  const outlinesSummary = (v6Struct?.outlines || []).map(crossSummary);
+  const totalRegions = (v6Struct?.regions || []).length;
+  const regionsSummary = (v6Struct?.regions || []).slice(0, maxRegions).map(crossSummary);
 
   const nozzlesSummary = (v6Struct?.nozzles || []).slice(0, maxNozzles).map((n) => ({
     id: n.id,
@@ -185,11 +209,13 @@ export function buildV8PromptPackage({
   const totalNozzles = (v6Struct?.nozzles || []).length;
   const truncation = {
     loops: { sent: loopsSummary.length, total: totalLoops },
+    regions: { sent: regionsSummary.length, total: totalRegions },
     nozzles: { sent: nozzlesSummary.length, total: totalNozzles },
     texts: { sent: textsSummary.length, total: cleanedTexts.length }
   };
   const truncatedKinds = [];
   if (totalLoops > loopsSummary.length) truncatedKinds.push(`閉ループ ${loopsSummary.length}/${totalLoops}件`);
+  if (totalRegions > regionsSummary.length) truncatedKinds.push(`領域 ${regionsSummary.length}/${totalRegions}件`);
   if (totalNozzles > nozzlesSummary.length) truncatedKinds.push(`円 ${nozzlesSummary.length}/${totalNozzles}件`);
   if (cleanedTexts.length > textsSummary.length) truncatedKinds.push(`図面文字 ${textsSummary.length}/${cleanedTexts.length}件`);
   if (longTextCut > 0) truncatedKinds.push(`長い文字 ${longTextCut}件を${V8_MAX_TEXT_CHARS}文字で切り詰め`);
@@ -198,7 +224,7 @@ export function buildV8PromptPackage({
 
   const payload = {
     meta: {
-      note: "画面に表示中の線と文字だけを抽出したデータ。bodyLoops=閉じた輪郭(L#)、nozzleGroups=円(N#)、tables=表(T#)、drawingTexts=図面の文字。座標と wRaw/hRaw/diaRaw は図面上の長さ（縮尺を掛ける前）。各L#/N#の厳密な頂点・中心座標はローカルツール側がDXFから保持済。\"small\":true は、面積も長さも小さい輪郭という印で、minX/minY/segs を省いている（cx, cy は囲む四角の中心）。金具・ボルト・記号が多いが、脚や小さな部品のこともある（要らない部品という意味ではない。作るかどうかは図と寸法で判断すること）。",
+      note: "画面に表示中の線と文字だけを抽出したデータ。bodyLoops=閉じた輪郭(L#)、viewOutlines=図の外形(S#)、regions=線で囲まれた領域(R#)、nozzleGroups=円(N#)、tables=表(T#)、drawingTexts=図面の文字。座標と wRaw/hRaw/diaRaw は図面上の長さ（縮尺を掛ける前）。各L#/S#/R#/N#の厳密な頂点・中心座標はローカルツール側がDXFから保持済。S#/R# の fill は、囲む四角に対して形が占める割合（1 より小さいほど、斜めの辺・段・切り欠きのある形）。in は、その領域がどの S# の中にあるか。\"small\":true は、面積も長さも小さい輪郭という印で、minX/minY/segs を省いている（cx, cy は囲む四角の中心）。金具・ボルト・記号が多いが、脚や小さな部品のこともある（要らない部品という意味ではない。作るかどうかは図と寸法で判断すること）。",
       ...(Array.isArray(readNotes) && readNotes.length > 0
         ? { readNotes: `${readNotes.join(" / ")}。データに不足がある前提で、根拠が足りない項目は unknowns に記載すること。` }
         : {}),
@@ -208,6 +234,8 @@ export function buildV8PromptPackage({
         : {})
     },
     bodyLoops: loopsSummary,
+    ...(outlinesSummary.length > 0 ? { viewOutlines: outlinesSummary } : {}),
+    ...(regionsSummary.length > 0 ? { regions: regionsSummary } : {}),
     nozzleGroups: nozzlesSummary,
     tables: tablesSummary,
     drawingTexts: textsSummary,
@@ -222,24 +250,35 @@ export function buildV8PromptPackage({
     "【重要前提】",
     "- 各閉ループ (L1, L2...) の正確な頂点座標と、各円 (N1, N2...) の正確な中心座標は、ローカルツール側がDXF生データからすでに保持しています。レシピでは ID を指定するだけで、その形と位置が使われます。",
     "- したがって『頂点座標が未確定』として停止せず、IDと寸法・取付位置・規格タグを紐付けたレシピJSONを出力してください。",
-    "- L# / N# の番号は、ツールが大きさなどの順に機械的に付けたものです。L1 が本体とは限りません。N# は図面上の円（ノズル・穴・ボルト・配管の断面など）で、ノズルとは限りません。",
+    "- viewOutlines の S# は「図の外形」です。線が途中で交わったり、T 字に突き当たったりしている図（正面図・側面図に多い）で、つながった線のかたまりのいちばん外側を、ツールがなぞった輪郭です。regions の R# は、その内側で線に囲まれた 1 つ 1 つの領域です。S# / R# も L# と同じように、ID を指定するだけで、その形と位置が使われます（画像では、S# は赤い破線、R# は紫の細い線と札で示しています）。",
+    "- L# / S# / R# / N# の番号は、ツールが大きさなどの順に機械的に付けたものです。L1 が本体とは限りません。N# は図面上の円（ノズル・穴・ボルト・配管の断面など）で、ノズルとは限りません。",
     "- 図面には、平面図（上から見た図）・正面図・側面図・底面図・詳細図など、複数の図が並んでいることがあります。まず drawingTexts の図名（「平面図」「正面図」「側面図」など）と画像から、各 L# / N# がどの図のものかを判断してください。同じ部品が複数の図に描かれていても、3D の部品は 1 つだけ作ります。",
     "- 座標系は mm です。X = 平面図・正面図の左右、Y = 奥行（平面図の上下。正面図で見えている面が Y の小さい側）、Z = 高さ（床面または最下面を Z=0）。",
-    "- originLoopId には「平面図で基準にする外形の輪郭」を指定します。その輪郭の左下 (minX, minY) が (X=0, Y=0) です。平面図が無い図面では、基準にした図（正面図など）の外形の輪郭を指定してください。",
+    "- originLoopId には「平面図で基準にする外形の輪郭」を指定します。その輪郭の左下 (minX, minY) が (X=0, Y=0) です。平面図が無い図面では、基準にした図（正面図など）の外形の輪郭（S# でもよい）を指定してください。",
     "",
     "【部品の作り方（kind は 3 種類だけ）】",
-    "A. EXTRUDE_LOOP … 輪郭 L# を押し出す。sourceId に L# を指定する。",
+    "A. EXTRUDE_LOOP … 輪郭を押し出す。sourceId に L# / S# / R# のどれかを指定する。",
     "   - workPlane を省略または \"XY\": 平面図の輪郭を上（+Z）へ押し出す。zStartMm（下面の高さ）と heightMm（押し出す高さ）を指定。位置は originLoopId との位置関係から自動で決まるので、originLoopId と同じ図（同じ平面図）の輪郭だけに使うこと。",
     "   - workPlane \"XZ\": 正面図の輪郭を奥（+Y）へ押し出す。図の左右→X、図の上下→Z。輪郭を囲む四角の左下を (xMm, zStartMm) に置き、yMm から奥へ extrudeMm だけ押し出す。",
     "   - workPlane \"YZ\": 側面図の輪郭を右（+X）へ押し出す。図の左右→Y、図の上下→Z。輪郭を囲む四角の左下を (yMm, zStartMm) に置き、xMm から右へ extrudeMm だけ押し出す。",
     "   - XZ / YZ で、図の左右が上の向きと逆になる図（左側面図・背面図など）の輪郭には \"mirror\": true を付ける。",
-    "B. BOX … 直方体。左手前下の角 (xMm, yMm, zStartMm) と、widthMm（X方向）・depthMm（Y方向）・heightMm（Z方向）を寸法値で指定する。輪郭 L# が無い部分や、平面図が無い図面は、寸法値から BOX で組み立てる。",
+    "   - 斜めの面・段・切り欠き・曲がりのある形は、その形が見えている図の輪郭（正面図なら XZ、側面図なら YZ、平面図なら XY）を押し出して作ること。直方体（BOX）に置き換えないこと。",
+    "B. BOX … 直方体。左手前下の角 (xMm, yMm, zStartMm) と、widthMm（X方向）・depthMm（Y方向）・heightMm（Z方向）を寸法値で指定する。どの図で見ても四角い部品と、使える輪郭 (L# / S# / R#) が無い部分だけに使う。",
     "C. CYLINDER … 円筒。nozzleId に平面図上の円 N# を指定する（位置は自動）か、xMm, yMm を指定する。zStartMm、diameterMm、heightMm（長さ）、axisDir（+Z / -Z / +X / -X / +Y / -Y。省略時は +Z＝上向き）、中空なら wallThicknessMm。",
-    "- これ以外の形（鏡板・円錐・球・斜めの面・くり抜きなど）はこのツールでは作れません。近い形で代用せず unknowns に記載すること。",
+    "- これ以外の形（鏡板・円錐・球・2 方向に傾いた面・ねじれた面・くり抜きなど、1 方向の押し出しで作れない形）はこのツールでは作れません。近い形で代用せず unknowns に記載すること。",
     "- ボルト・蝶番・取手・弁の内部などの細かい部品は作らなくて構いません。作らなかった主なものは unknowns に書くこと。",
     "",
+    "【形の作り方の方針】",
+    "- 対象物を「奥行（または幅）が同じかたまり」に分けて考え、かたまりごとに 1 つの部品にする。直方体を積み上げるだけの回答にしないこと（図に斜めの辺や段が見えているのに BOX だけで組むのは誤り）。",
+    "- 平面図が無い図面、または平面図では形が分からない図面では、正面図の外形 S#（または領域 R#）を workPlane \"XZ\" で、側面図・平面図から読んだ奥行だけ押し出して本体にする。",
+    "- 正面図の外形のうち、奥行が本体と違う部分（ダクト・配管・付属の箱・架台など）は、その部分の R# / L# を別の部品にして、それぞれの奥行と位置（yMm と extrudeMm）で押し出す。このとき本体には、その部分を除いた R# を使うこと。同じ場所を二重に作らない（S# 全体を押し出したら、その中の R# を同じ範囲でもう一度作らない）。",
+    "- 側面図にだけ見えている出っ張り（側面へ出るダクト・エルボ・配管など）は、側面図の R# / L# / S# を workPlane \"YZ\" で押し出して足す。",
+    "- 押し出す方向の範囲（XZ なら yMm 〜 yMm+extrudeMm、YZ なら xMm 〜 xMm+extrudeMm）は、もう一方の図（側面図・平面図）の寸法から決め、reason に根拠を書くこと。図から読めない場合は \"isAssumed\": true にする。",
+    "- \"closedGaps\" の付いた S# と、\"fromGap\": true の R# は、線のすき間（ほかの部品の陰で線が切れている所など）を、ツールがまっすぐ結んでふさいだ形です。使う場合は \"isAssumed\": true にし、assumptions にその旨を書くこと。",
+    "- 円弧のある S# / R# は、短い直線の集まりとして押し出されます（なめらかな円筒が要る部分は CYLINDER を使う）。",
+    "",
     "【厳守ルール（安全原則）】",
-    "1. 縮尺 scale（図面上の長さ 1 が実寸で何 mm か）は、必ず「寸法値 ÷ 対象ループの wRaw（および hRaw での確かめ）」の根拠を scaleBasis に明記すること（部分ピッチ寸法と誤認しないこと）。詳細図・拡大図など縮尺の違う図の L# / N# は、縮尺の根拠にも sourceId / nozzleId にも使わないこと。",
+    "1. 縮尺 scale（図面上の長さ 1 が実寸で何 mm か）は、必ず「寸法値 ÷ 対象の輪郭（L# / S# / R#）の wRaw（および hRaw での確かめ）」の根拠を scaleBasis に明記すること（部分ピッチ寸法と誤認しないこと）。詳細図・拡大図など縮尺の違う図の L# / N# は、縮尺の根拠にも sourceId / nozzleId にも使わないこと。",
     "2. フランジの詳細寸法（OD・PCD・ボルト穴等）は絶対に暗記で書かないこと。flanges 配列に standard / rating / nominalSize / facing / hasBlindFlange と nozzleId (N#等) だけを指定すれば、ローカルツールが検証済み規格マスターから厳密生成します。フランジの無い図面では flanges を空の配列 [] にすること。",
     "2-1. standard / rating / nominalSize / facing は availableFlangeMasterKeys にある表記（例: \"JIS\" / \"10K\" / \"100A\" / \"FF\"、\"JPI\" / \"150#\" / \"4B\" / \"RF\"）に合わせること。図面の規格・呼び径が一覧に無い場合は、近い規格・近い呼び径に置き換えず、図面の記載どおりに書いて unknowns に「規格マスター未登録」と記載すること。",
     "3. 図面に明記されていない数値（例：フランジ突出長・板厚・取付位置など）を便宜上設定する場合は、必ず該当パーツに \"isAssumed\": true を付け、assumptions 配列に「仮定モデルとして設定した理由」を明記すること。読み取れない寸法を、推測で確定値として書かないこと。",
@@ -294,6 +333,17 @@ export function buildV8PromptPackage({
     '      "reason": "正面図の屋根の輪郭 L4 を、側面図の屋根の奥行 1,440mm だけ奥へ押し出し"',
     "    },",
     "    {",
+    '      "name": "排気ダクト（正面図の領域から）",',
+    '      "kind": "EXTRUDE_LOOP",',
+    '      "sourceId": "R5",',
+    '      "workPlane": "XZ",',
+    '      "xMm": 2100, "yMm": 300, "zStartMm": 1025,',
+    '      "extrudeMm": 800,',
+    '      "color": "#94a3b8",',
+    '      "isAssumed": false,',
+    '      "reason": "正面図の斜めのダクトの領域 R5 を、側面図のダクト幅 800mm だけ奥へ押し出し（手前から 300mm の位置）"',
+    "    },",
+    "    {",
     '      "name": "上面の立上り筒",',
     '      "kind": "CYLINDER",',
     '      "nozzleId": "N7",',
@@ -342,6 +392,8 @@ export function buildV8PromptPackage({
     charCount: promptText.length,
     summaryCounts: {
       loops: loopsSummary.length,
+      outlines: outlinesSummary.length,
+      regions: regionsSummary.length,
       nozzles: nozzlesSummary.length,
       tables: tablesSummary.length,
       texts: textsSummary.length
@@ -775,7 +827,8 @@ export async function renderAnnotatedPngBlob({
   lightBg = true,
   widthPx = 2400,
   maxLoops = V8_MAX_LOOPS,
-  maxNozzles = V8_MAX_NOZZLES
+  maxNozzles = V8_MAX_NOZZLES,
+  maxRegions = V8_MAX_REGIONS
 }) {
   if (!bbox || !(bbox.width > 0) || !(bbox.height > 0)) {
     throw new Error("描画対象の図面範囲が空です。");
@@ -952,6 +1005,34 @@ export async function renderAnnotatedPngBlob({
     ctx.lineWidth = isSmallLoopForAi(lp, maxLongRawPng) ? 1.8 : 3.0;
     ctx.stroke();
   });
+  // 2-1. 領域 R1..（紫の細い線）と、図の外形 S1..（赤い破線）。L# の上に重ねて描く
+  const outlinesShown = v6Struct?.outlines || [];
+  const regionsShown = (v6Struct?.regions || []).slice(0, maxRegions);
+  const COL_S = "#dc2626", COL_R = "#7c3aed";
+  regionsShown.forEach((rg) => {
+    ctx.beginPath();
+    traceSegmentsOnCanvas(ctx, rg.loop, toCanvas, finalScale, true);
+    ctx.closePath();
+    ctx.fillStyle = COL_R + "10";
+    ctx.fill();
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = COL_R;
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+    ctx.restore();
+  });
+  outlinesShown.forEach((ol) => {
+    ctx.save();
+    ctx.beginPath();
+    traceSegmentsOnCanvas(ctx, ol.loop, toCanvas, finalScale, true);
+    ctx.closePath();
+    ctx.setLineDash([10, 5]);
+    ctx.strokeStyle = COL_S;
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+    ctx.restore();
+  });
   // 3. 円 N1..
   nozzlesShown.forEach((nz) => {
     if (!inView(nz.center.x, nz.center.y)) return;
@@ -969,12 +1050,25 @@ export async function renderAnnotatedPngBlob({
     const [lx, ly] = toCanvas(lp.center.x, lp.center.y);
     placeBadge(lx, ly, lp.id, LOOP_PALETTE[idx % LOOP_PALETTE.length], 17, (bw, bh) => ring(bw, bh, [0, 0]));
   });
+  // 図の外形 S# の札は、囲む四角の左上の角の外側に置く
+  outlinesShown.forEach((ol) => {
+    if (!inView(ol.bbox.minX, ol.bbox.maxY)) return;
+    const [sx, sy] = toCanvas(ol.bbox.minX, ol.bbox.maxY);
+    placeBadge(sx, sy, ol.id, COL_S, 17, (bw, bh) => ring(bw, bh, [bw / 2, -bh / 2 - 3]));
+  });
   nozzlesShown.forEach((nz) => {
     if (!inView(nz.center.x, nz.center.y)) return;
     const [cx, cy] = toCanvas(nz.center.x, nz.center.y);
     const cr = Math.max(4, nz.radiusRaw * finalScale);
     const label = nz.boltHoleCount > 0 ? `${nz.id}(${nz.boltHoleCount}穴)` : nz.id;
     placeBadge(cx, cy, label, nz.isArcComposed ? "#0284c7" : "#ea580c", 13, (bw, bh) => ring(bw, bh, [0, -cr - 12]), cr);
+  });
+  // 領域 R# の札は、形の内側の点に置く
+  regionsShown.forEach((rg) => {
+    const lpnt = rg.labelPoint || rg.center;
+    if (!inView(lpnt.x, lpnt.y)) return;
+    const [rx, ry] = toCanvas(lpnt.x, lpnt.y);
+    placeBadge(rx, ry, rg.id, COL_R, 13, (bw, bh) => ring(bw, bh, [0, 0]));
   });
   loopsShown.forEach((lp, idx) => {
     if (!isSmallLoopForAi(lp, maxLongRawPng)) return;
@@ -988,8 +1082,9 @@ export async function renderAnnotatedPngBlob({
 
   const headText = (() => {
     const nL = v6Struct?.loops?.length || 0, nN = v6Struct?.nozzles?.length || 0, nT = v6Struct?.tables?.length || 0;
+    const nS = outlinesShown.length, nR = v6Struct?.regions?.length || 0;
     const rng = (pre, shown, total) => (total <= 0 ? "なし" : (shown === 1 ? `${pre}1` : `${pre}1〜${pre}${shown}`) + (total > shown ? `(全${total}件中)` : ""));
-    return `AI に渡す番号付きの図 | 輪郭: ${rng("L", Math.min(maxLoops, nL), nL)} / 円: ${rng("N", Math.min(maxNozzles, nN), nN)} / 表: ${rng("T", nT, nT)}` +
+    return `AI に渡す番号付きの図 | 輪郭: ${rng("L", Math.min(maxLoops, nL), nL)}${nS > 0 ? ` / 図の外形(赤の破線): ${rng("S", nS, nS)}` : ""}${nR > 0 ? ` / 領域(紫): ${rng("R", Math.min(maxRegions, nR), nR)}` : ""} / 円: ${rng("N", Math.min(maxNozzles, nN), nN)} / 表: ${rng("T", nT, nT)}` +
       (crowded > 0 ? ` | 番号の札 ${crowded} 枚が重なっています（図形が密集）` : "");
   })();
   ctx.font = "bold 14px Meiryo, sans-serif";

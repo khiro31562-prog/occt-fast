@@ -2516,10 +2516,36 @@ export function detectV6Structure(visibleEntities, eps = 0.05, includeBranchedOu
       `小さな段差や近い線が 1 つにつぶれて、輪郭を読み違えるおそれがあります。許容誤差を ${Number((visDiag * 1e-5).toPrecision(1))} 程度まで小さくして再抽出してください。`
     : null;
 
+  // 【V8.14】交点・T 字で線を区切って見つけた「図の外形（S#）」と「線で囲まれた領域（R#）」。
+  // 図枠・表の線は使わない。表の中の領域（ます目）は返さない。L# と同じ形のものは返さない。
+  let outlines = [], regions = [], crossingNote = "";
+  if (opts.crossingRegions !== false) {
+    const skipIds = new Set();
+    for (const f of frames) for (const id of f.entityIds || []) skipIds.add(id);
+    try {
+      const cr = detectCrossingRegions(visibleEntities, eps, { existingLoops: [...bodyLoops, ...tables, ...frames], excludeEntityIds: skipIds });
+      const inTable = (r) => tables.some((tb) => r.center.x >= tb.bbox.minX && r.center.x <= tb.bbox.maxX && r.center.y >= tb.bbox.minY && r.center.y <= tb.bbox.maxY);
+      outlines = cr.outlines.filter((r) => !inTable(r));
+      regions = cr.regions.filter((r) => !inTable(r));
+      outlines.forEach((r, i) => { r.id = `S${i + 1}`; });
+      regions.forEach((r, i) => {
+        r.id = `R${i + 1}`;
+        // どの図の外形の中にある領域か（同じ線のかたまりの外形）
+        const parent = outlines.find((o) => o.comp === r.comp);
+        r.outlineId = parent ? parent.id : null;
+      });
+      for (const r of [...outlines, ...regions]) delete r.comp;
+      crossingNote = cr.skipped || "";
+    } catch (_) { outlines = []; regions = []; crossingNote = "交点で区切った領域を探す処理に失敗しました（輪郭 L# はこれまでどおり使えます）"; }
+  }
+
   return {
     eps,
     toleranceWarning,
     loops: bodyLoops,
+    outlines,
+    regions,
+    crossingNote,
     nozzles,
     tables,
     frames,
@@ -2901,5 +2927,456 @@ export function autoRecognizeV7Model(v6Struct, visibleTexts, flangeMaster, findF
       ((parseInt(a.tagNo, 10) || 999) - (parseInt(b.tagNo, 10) || 999))
   );
 
+  return out;
+}
+
+/**
+ * 【V8.14】線が交わる所・T 字に突き当たる所で線を区切り、線で囲まれた領域を見つける。
+ *
+ * detectAutoLoopsAndCircles は「端と端がつながった線」だけをたどるので、機械の外形図に多い
+ * 「長い線に別の線が突き当たっている（T 字）」「線どうしが交差している」図では、形を拾えない。
+ * ここでは、すべての線を交点で区切って平面グラフにし、
+ *   outlines … つながった線のかたまり（＝ 1 つの図）ごとの、いちばん外側の輪郭（図の外形）
+ *   regions  … その内側の、線で囲まれた領域（面）
+ * を返す。円弧は短い直線に分けて扱う（輪郭は直線だけでできた多角形になる）。
+ *
+ * 前提: 寸法線・引出線・ハッチング・表題欄・図枠は、呼び出し側で除いてある（opts.excludeEntityIds でも除ける）。
+ * 適用範囲: 線分の数が opts.maxSegments（既定 15,000）を超える図面では、時間がかかるので何もしない（skipped に理由）。
+ * 既にある輪郭（opts.existingLoops）と同じ形のものは返さない。
+ */
+export function detectCrossingRegions(visibleEntities, eps = 0.05, opts = {}) {
+  const out = { outlines: [], regions: [], skipped: "", stats: { segments: 0, nodes: 0, edges: 0, components: 0, faces: 0 } };
+  if (!Array.isArray(visibleEntities) || !Number.isFinite(eps) || eps < 0) return out;
+  const maxSegments = Number.isFinite(opts.maxSegments) ? opts.maxSegments : 15000;
+  const exclude = opts.excludeEntityIds instanceof Set ? opts.excludeEntityIds : new Set();
+  const existing = Array.isArray(opts.existingLoops) ? opts.existingLoops : [];
+  const maxRegions = Number.isFinite(opts.maxRegions) ? opts.maxRegions : 60;
+  const fin = (q) => Boolean(q) && Number.isFinite(q.x) && Number.isFinite(q.y);
+
+  // ---- 1. 線分を集める（円弧は 12° 以下の弦に分ける）
+  const segs = [];
+  for (const ent of visibleEntities) {
+    if (!ent || ent.fromDimension || ent.annotationOnly || ent.fromAcadTable) continue;
+    if (!["LINE", "ARC", "LWPOLYLINE", "POLYLINE"].includes(ent.rawType)) continue;
+    if (exclude.has(ent.entityId)) continue;
+    let prims = [];
+    try { prims = extractPrimitivesFromEntity(ent) || []; } catch (_) { prims = []; }
+    for (const p of prims) {
+      if (!fin(p.start) || !fin(p.end)) continue;
+      if (p.type === "ARC" && fin(p.center) && p.radius > 0) {
+        const sweep = arcSweepDeg(p);
+        if (!(sweep > 0)) continue;
+        const n = Math.max(2, Math.ceil(sweep / 12));
+        const a0 = Math.atan2(p.start.y - p.center.y, p.start.x - p.center.x);
+        const dir = p.cw ? -1 : 1, sw = (sweep * Math.PI) / 180;
+        let prev = { x: p.start.x, y: p.start.y };
+        for (let i = 1; i <= n; i++) {
+          const a = a0 + dir * sw * (i / n);
+          const cur = i === n ? { x: p.end.x, y: p.end.y } : { x: p.center.x + p.radius * Math.cos(a), y: p.center.y + p.radius * Math.sin(a) };
+          segs.push({ ax: prev.x, ay: prev.y, bx: cur.x, by: cur.y, id: ent.entityId });
+          prev = cur;
+        }
+      } else if (p.type === "LINE") {
+        segs.push({ ax: p.start.x, ay: p.start.y, bx: p.end.x, by: p.end.y, id: ent.entityId });
+      }
+    }
+    if (segs.length > maxSegments) { out.skipped = `線が多すぎるため（${maxSegments.toLocaleString()} 本を超える）、交点で区切った領域は探していません`; return out; }
+  }
+  out.stats.segments = segs.length;
+  if (segs.length < 3) return out;
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const s of segs) {
+    minX = Math.min(minX, s.ax, s.bx); maxX = Math.max(maxX, s.ax, s.bx);
+    minY = Math.min(minY, s.ay, s.by); maxY = Math.max(maxY, s.ay, s.by);
+  }
+  const W = maxX - minX, H = maxY - minY, diag = Math.hypot(W, H);
+  if (!(diag > 0)) return out;
+  const tol = Math.max(eps, diag * 1e-7);
+
+  // ---- 2. 節点（近い点は 1 つにまとめる）
+  const nodes = [];
+  const nodeGrid = new Map();
+  const ncell = Math.max(tol * 2, diag * 1e-6);
+  const getNode = (x, y) => {
+    const gx = Math.floor(x / ncell), gy = Math.floor(y / ncell);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      const list = nodeGrid.get((gx + dx) + ":" + (gy + dy));
+      if (!list) continue;
+      for (const ni of list) if (Math.hypot(nodes[ni].x - x, nodes[ni].y - y) <= tol) return ni;
+    }
+    const ni = nodes.length; nodes.push({ x, y });
+    const key = gx + ":" + gy;
+    if (!nodeGrid.has(key)) nodeGrid.set(key, []);
+    nodeGrid.get(key).push(ni);
+    return ni;
+  };
+
+  // ---- 3. 交点・突き当たりを探す（格子で近い線分だけを調べる）
+  const cell = Math.max(diag / 400, tol * 8);
+  const grid = new Map();
+  segs.forEach((s, i) => {
+    s.len = Math.hypot(s.bx - s.ax, s.by - s.ay);
+    s.splits = [];
+    if (!(s.len > tol)) return;
+    const steps = Math.max(1, Math.ceil(s.len / (cell * 0.5)));
+    const seen = new Set();
+    for (let k = 0; k < steps; k++) {
+      // 線を短く区切り、その区間を囲む四角（許容差の分だけ広げる）にかかるます目に入れる。取りこぼしは無い
+      const xa = s.ax + (s.bx - s.ax) * (k / steps), ya = s.ay + (s.by - s.ay) * (k / steps);
+      const xb = s.ax + (s.bx - s.ax) * ((k + 1) / steps), yb = s.ay + (s.by - s.ay) * ((k + 1) / steps);
+      const gx0 = Math.floor((Math.min(xa, xb) - tol - minX) / cell), gx1 = Math.floor((Math.max(xa, xb) + tol - minX) / cell);
+      const gy0 = Math.floor((Math.min(ya, yb) - tol - minY) / cell), gy1 = Math.floor((Math.max(ya, yb) + tol - minY) / cell);
+      for (let gx = gx0; gx <= gx1; gx++) for (let gy = gy0; gy <= gy1; gy++) {
+        const key = gx * 100003 + gy;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push(i);
+      }
+    }
+  });
+  const projT = (s, x, y) => ((x - s.ax) * (s.bx - s.ax) + (y - s.ay) * (s.by - s.ay)) / (s.len * s.len);
+  const distTo = (s, x, y) => {
+    const t = Math.max(0, Math.min(1, projT(s, x, y)));
+    return Math.hypot(s.ax + (s.bx - s.ax) * t - x, s.ay + (s.by - s.ay) * t - y);
+  };
+  const addSplit = (s, x, y) => {
+    const t = projT(s, x, y);
+    if (t <= 0 || t >= 1) return;
+    if (t * s.len <= tol || (1 - t) * s.len <= tol) return; // 端点とみなせる
+    s.splits.push({ t, node: getNode(x, y) });
+  };
+  const pairSeen = new Set();
+  const N = segs.length;
+  for (const list of grid.values()) {
+    for (let a = 0; a < list.length; a++) {
+      const i = list[a], s1 = segs[i];
+      for (let b = a + 1; b < list.length; b++) {
+        const j = list[b], s2 = segs[j];
+        const pk = i < j ? i * N + j : j * N + i;
+        if (pairSeen.has(pk)) continue;
+        pairSeen.add(pk);
+        // 囲む四角が離れていれば交わらない
+        if (Math.max(s1.ax, s1.bx) < Math.min(s2.ax, s2.bx) - tol || Math.max(s2.ax, s2.bx) < Math.min(s1.ax, s1.bx) - tol ||
+            Math.max(s1.ay, s1.by) < Math.min(s2.ay, s2.by) - tol || Math.max(s2.ay, s2.by) < Math.min(s1.ay, s1.by) - tol) continue;
+        // 端点が相手の線に乗っている（T 字・重なり）
+        let touched = false;
+        for (const [px, py] of [[s1.ax, s1.ay], [s1.bx, s1.by]]) if (distTo(s2, px, py) <= tol) { addSplit(s2, px, py); touched = true; }
+        for (const [px, py] of [[s2.ax, s2.ay], [s2.bx, s2.by]]) if (distTo(s1, px, py) <= tol) { addSplit(s1, px, py); touched = true; }
+        if (touched) continue;
+        // 途中どうしで交差している
+        const d1x = s1.bx - s1.ax, d1y = s1.by - s1.ay, d2x = s2.bx - s2.ax, d2y = s2.by - s2.ay;
+        const den = d1x * d2y - d1y * d2x;
+        if (Math.abs(den) <= 1e-12 * s1.len * s2.len) continue;
+        const t = ((s2.ax - s1.ax) * d2y - (s2.ay - s1.ay) * d2x) / den;
+        const u = ((s2.ax - s1.ax) * d1y - (s2.ay - s1.ay) * d1x) / den;
+        if (t <= 0 || t >= 1 || u <= 0 || u >= 1) continue;
+        const x = s1.ax + d1x * t, y = s1.ay + d1y * t;
+        const ni = getNode(x, y);
+        s1.splits.push({ t, node: ni });
+        s2.splits.push({ t: u, node: ni });
+      }
+    }
+  }
+
+  // ---- 4. 区切った線分を辺にする（同じ辺は 1 本にまとめる）
+  const edgeKey = new Map();
+  const edges = []; // { u, v, id }
+  for (const s of segs) {
+    if (!(s.len > tol)) continue;
+    const pts = [{ t: 0, node: getNode(s.ax, s.ay) }, ...s.splits, { t: 1, node: getNode(s.bx, s.by) }].sort((p, q) => p.t - q.t);
+    for (let k = 1; k < pts.length; k++) {
+      const u = pts[k - 1].node, v = pts[k].node;
+      if (u === v) continue;
+      const key = u < v ? u + ":" + v : v + ":" + u;
+      if (edgeKey.has(key)) continue;
+      edgeKey.set(key, edges.length);
+      edges.push({ u, v, id: s.id, alive: true });
+    }
+  }
+  out.stats.nodes = nodes.length; out.stats.edges = edges.length;
+  if (edges.length < 3) return out;
+
+  // ---- 5. 面をたどる。行き止まりの線・橋（両側が同じ面の線）は外して、たどり直す
+  const adj = nodes.map(() => []);
+  edges.forEach((e, ei) => { adj[e.u].push(ei); adj[e.v].push(ei); });
+  const other = (ei, n) => (edges[ei].u === n ? edges[ei].v : edges[ei].u);
+  const pruneDangling = () => {
+    const deg = nodes.map((_, n) => adj[n].reduce((c, ei) => c + (edges[ei].alive ? 1 : 0), 0));
+    const q = [];
+    deg.forEach((d, n) => { if (d === 1) q.push(n); });
+    while (q.length) {
+      const n = q.pop();
+      if (deg[n] !== 1) continue;
+      const ei = adj[n].find((x) => edges[x].alive);
+      if (ei === undefined) continue;
+      edges[ei].alive = false; deg[n] = 0;
+      const m = other(ei, n);
+      deg[m]--; if (deg[m] === 1) q.push(m);
+    }
+  };
+  let faces = [];
+  for (let iter = 0; iter < 12; iter++) {
+    pruneDangling();
+    // 各節点から出る辺を、角度の順に並べる
+    const outList = nodes.map(() => []);
+    edges.forEach((e, ei) => {
+      if (!e.alive) return;
+      outList[e.u].push({ he: ei * 2, to: e.v, ang: Math.atan2(nodes[e.v].y - nodes[e.u].y, nodes[e.v].x - nodes[e.u].x) });
+      outList[e.v].push({ he: ei * 2 + 1, to: e.u, ang: Math.atan2(nodes[e.u].y - nodes[e.v].y, nodes[e.u].x - nodes[e.v].x) });
+    });
+    const posOf = new Map();
+    outList.forEach((list) => { list.sort((a, b) => a.ang - b.ang); list.forEach((o, k) => posOf.set(o.he, k)); });
+    const faceOf = new Int32Array(edges.length * 2).fill(-1);
+    faces = [];
+    for (let ei = 0; ei < edges.length; ei++) {
+      if (!edges[ei].alive) continue;
+      for (const he0 of [ei * 2, ei * 2 + 1]) {
+        if (faceOf[he0] >= 0) continue;
+        const fi = faces.length; const walk = [];
+        let he = he0, guard = 0;
+        while (faceOf[he] < 0 && guard++ < edges.length * 2 + 5) {
+          faceOf[he] = fi;
+          const e = edges[he >> 1];
+          const from = (he & 1) ? e.v : e.u, to = (he & 1) ? e.u : e.v;
+          walk.push({ from, ei: he >> 1 });
+          // to から出る辺のうち、来た向きの逆（to→from）から時計回りに 1 つ隣
+          const list = outList[to];
+          const k = posOf.get(he ^ 1);
+          he = list[(k - 1 + list.length) % list.length].he;
+        }
+        faces.push(walk);
+      }
+    }
+    let bridges = 0;
+    for (let ei = 0; ei < edges.length; ei++) {
+      if (edges[ei].alive && faceOf[ei * 2] === faceOf[ei * 2 + 1]) { edges[ei].alive = false; bridges++; }
+    }
+    if (bridges === 0) break;
+  }
+
+  // ---- 6. 面を多角形にする（同じ節点を 2 度通る面は、単純な輪に分ける）
+  const signedArea = (ns) => { let a = 0; for (let i = 0; i < ns.length; i++) { const p = nodes[ns[i]], q = nodes[ns[(i + 1) % ns.length]]; a += p.x * q.y - q.x * p.y; } return a / 2; };
+  const splitSimple = (walk) => {
+    const cycles = [], path = [], at = new Map();
+    for (const w of walk) {
+      if (at.has(w.from)) {
+        const k = at.get(w.from);
+        const cyc = path.splice(k);
+        for (const c of cyc) at.delete(c.from);
+        if (cyc.length >= 3) cycles.push(cyc);
+      }
+      at.set(w.from, path.length); path.push(w);
+    }
+    if (path.length >= 3) cycles.push(path);
+    return cycles;
+  };
+  // 節点ごとの、つながったかたまりの番号
+  const comp = new Int32Array(nodes.length).fill(-1);
+  let nComp = 0;
+  for (let n = 0; n < nodes.length; n++) {
+    if (comp[n] >= 0 || !adj[n].some((ei) => edges[ei].alive)) continue;
+    const st = [n]; comp[n] = nComp;
+    while (st.length) { const c = st.pop(); for (const ei of adj[c]) { if (!edges[ei].alive) continue; const m = other(ei, c); if (comp[m] < 0) { comp[m] = nComp; st.push(m); } } }
+    nComp++;
+  }
+  out.stats.components = nComp; out.stats.faces = faces.length;
+
+  const makeRecord = (cyc) => recordFromPoints(cyc.map((w) => ({ x: nodes[w.from].x, y: nodes[w.from].y, id: edges[w.ei].id })));
+  const recordFromPoints = (ptsIn) => {
+    // 一直線に並んだ点を間引く（T 字で区切っただけの点を消す）
+    let pts = ptsIn.slice();
+    const collinear = (a, b, c) => Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) <= tol * Math.hypot(c.x - a.x, c.y - a.y) &&
+      ((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y)) > 0;
+    for (let changed = true; changed && pts.length > 3;) {
+      changed = false;
+      for (let i = 0; i < pts.length && pts.length > 3; i++) {
+        const a = pts[(i - 1 + pts.length) % pts.length], b = pts[i], c = pts[(i + 1) % pts.length];
+        if (collinear(a, b, c)) { pts.splice(i, 1); i--; changed = true; }
+      }
+    }
+    if (pts.length < 3) return null;
+    let a2 = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i], q = pts[(i + 1) % pts.length];
+      a2 += p.x * q.y - q.x * p.y;
+      if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y;
+    }
+    const areaRaw = Math.abs(a2) / 2;
+    if (!(areaRaw > 0)) return null;
+    if (a2 < 0) pts.reverse(); // 反時計回りにそろえる
+    // 番号の札を置く点: 形の内側にある点（へこんだ形でも外へ出ないように、横線で切って、いちばん広い所の真ん中を使う）
+    let labelPoint = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
+    {
+      let bestW = -1;
+      for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+        const yy = y0 + (y1 - y0) * f;
+        const xs = [];
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i], q = pts[(i + 1) % pts.length];
+          if ((p.y > yy) !== (q.y > yy)) xs.push(p.x + (q.x - p.x) * (yy - p.y) / (q.y - p.y));
+        }
+        xs.sort((a, b) => a - b);
+        for (let i = 0; i + 1 < xs.length; i += 2) {
+          const w = xs[i + 1] - xs[i];
+          if (w > bestW * 1.15) { bestW = w; labelPoint = { x: (xs[i] + xs[i + 1]) / 2, y: yy }; }
+        }
+      }
+    }
+    const loop = pts.map((p, i) => {
+      const q = pts[(i + 1) % pts.length];
+      return { entityId: p.id, type: "LINE", start: { x: p.x, y: p.y }, end: { x: q.x, y: q.y }, reversed: false, snappedStart: { x: p.x, y: p.y }, snappedEnd: { x: q.x, y: q.y }, ...(p.gap ? { gapClose: true } : {}) };
+    });
+    return {
+      kind: "LOOP", loopType: "CROSSING_REGION",
+      entityIds: Array.from(new Set(pts.map((p) => p.id).filter((id) => id !== null && id !== undefined))),
+      segmentCount: loop.length,
+      bbox: { minX: x0, minY: y0, maxX: x1, maxY: y1, width: x1 - x0, height: y1 - y0 },
+      center: { x: (x0 + x1) / 2, y: (y0 + y1) / 2 },
+      widthRaw: x1 - x0, heightRaw: y1 - y0, areaRaw, droppedInnerEdges: 0, labelPoint, loop
+    };
+  };
+  /**
+   * 外形の「入り江」をふさぐ: 外形の線が小さなすき間（g 以下。線の延長上なら 4g まで）から内側へ入り込んでいる所を、すき間の両端を直線でつないで閉じる。
+   * 外形図では、手前の部品に隠れた線が描かれず、本体の壁が外とつながって見えることが多い。
+   * つないだ所は推測なので、gapClose の印を付け、ふさいだ数（closedGaps）を記録する（画面と AI に知らせるため）。
+   * pts は反時計回り。戻り値 { pts, bays: [点の列…], closed }
+   */
+  // 線分 a-b と c-d が、端点以外で交わるか
+  const properCross = (a, b, c, d) => {
+    const o = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    const d1 = o(a, b, c), d2 = o(a, b, d), d3 = o(c, d, a), d4 = o(c, d, b);
+    const t = 1e-9 * (Math.hypot(b.x - a.x, b.y - a.y) * Math.hypot(d.x - c.x, d.y - c.y) + 1e-30);
+    return ((d1 > t && d2 < -t) || (d1 < -t && d2 > t)) && ((d3 > t && d4 < -t) || (d3 < -t && d4 > t));
+  };
+  // 多角形が、自分自身と交わっていないか（押し出しで面が欠けるのを防ぐ）
+  const isSimplePolygon = (pts) => {
+    const n = pts.length;
+    if (n > 1200) return true; // 点が多すぎるものは調べない
+    for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      if (properCross(pts[i], pts[(i + 1) % n], pts[j], pts[(j + 1) % n])) return false;
+    }
+    return true;
+  };
+  const closeBays = (ptsIn, g, minBayArea) => {
+    let pts = ptsIn.map((p) => ({ ...p }));
+    const bays = [];
+    if (pts.length > 1500 || !(g > 0)) return { pts, bays, closed: 0 };
+    const cross = (p, q) => p.x * q.y - q.x * p.y;
+    // つなぐ線が、ほかの辺を横切るすき間はふさがない（外形が自分自身と交わってしまうため）
+    const crossesAny = (i, j, n) => {
+      for (let k = 0; k < n; k++) {
+        const k2 = (k + 1) % n;
+        if (k === i || k2 === i || k === j || k2 === j) continue;
+        if (properCross(pts[i], pts[j], pts[k], pts[k2])) return true;
+      }
+      return false;
+    };
+    for (let guard = 0; guard < 40; guard++) {
+      const n = pts.length;
+      if (n < 5) break;
+      const S = new Float64Array(n + 1);
+      for (let k = 0; k < n; k++) S[k + 1] = S[k] + cross(pts[k], pts[(k + 1) % n]);
+      const total = S[n];
+      let best = null;
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 2; j < n; j++) {
+          if (i === 0 && j === n - 1) continue;
+          const d = Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y);
+          if (d > g * 4 || !(d > 0)) continue;
+          // g を超えるすき間（4g まで）は、つなぐ線が、隣の辺のまっすぐな延長になっているときだけふさぐ
+          if (d > g) {
+            const ux = (pts[j].x - pts[i].x) / d, uy = (pts[j].y - pts[i].y) / d;
+            const par = (p, q) => { const l = Math.hypot(q.x - p.x, q.y - p.y); return l > 0 && Math.abs(((q.x - p.x) * uy - (q.y - p.y) * ux) / l) < 0.02; };
+            if (!(par(pts[(i - 1 + n) % n], pts[i]) || par(pts[i], pts[(i + 1) % n]) || par(pts[(j - 1 + n) % n], pts[j]) || par(pts[j], pts[(j + 1) % n]))) continue;
+          }
+          // i → … → j を切り離したときの面積（負 = 外側の空間を囲んでいる = 入り江）
+          const a1 = (S[j] - S[i] + cross(pts[j], pts[i])) / 2;
+          const a2 = (total - (S[j] - S[i]) + cross(pts[i], pts[j])) / 2;
+          const cand = a1 < -minBayArea ? { i, j, area: -a1, inner: true } : (a2 < -minBayArea ? { i, j, area: -a2, inner: false } : null);
+          if (cand && (!best || cand.area > best.area) && !crossesAny(i, j, n)) best = cand;
+        }
+      }
+      if (!best) break;
+      const { i, j } = best;
+      if (best.inner) {
+        bays.push(pts.slice(i, j + 1).map((p) => ({ ...p })).reverse());
+        pts = [...pts.slice(0, i), { ...pts[i], gap: true, id: null }, ...pts.slice(j)];
+      } else {
+        bays.push([...pts.slice(j), ...pts.slice(0, i + 1)].map((p) => ({ ...p })).reverse());
+        pts = [...pts.slice(i, j), { ...pts[j], gap: true, id: null }];
+      }
+    }
+    return { pts, bays, closed: bays.length };
+  };
+
+  const sameShape = (r, l) => {
+    const b = l.bbox; if (!b) return false;
+    const t = Math.max(tol * 4, Math.max(r.widthRaw, r.heightRaw) * 0.01);
+    return Math.abs(b.minX - r.bbox.minX) <= t && Math.abs(b.minY - r.bbox.minY) <= t && Math.abs(b.maxX - r.bbox.maxX) <= t && Math.abs(b.maxY - r.bbox.maxY) <= t &&
+      Math.abs((l.areaRaw || 0) - r.areaRaw) <= r.areaRaw * 0.02;
+  };
+
+  const outlineRecs = [], faceRecs = [];
+  for (const walk of faces) {
+    if (walk.length < 3) continue;
+    const isOuter = signedArea(walk.map((w) => w.from)) < 0;
+    const c = comp[walk[0].from];
+    for (const cyc of splitSimple(walk)) {
+      const rec = makeRecord(cyc);
+      if (!rec) continue;
+      rec.comp = c;
+      (isOuter ? outlineRecs : faceRecs).push(rec);
+    }
+  }
+  // 図面全体を囲むかたまり（図枠）は使わない
+  const frameComps = new Set();
+  if (nComp > 1) for (const r of outlineRecs) if (r.widthRaw >= W * 0.85 && r.heightRaw >= H * 0.85) frameComps.add(r.comp);
+  let outlines = outlineRecs.filter((r) => !frameComps.has(r.comp)).sort((a, b) => b.areaRaw - a.areaRaw);
+  const maxOutline = outlines.length ? outlines[0].areaRaw : 0;
+  // 大きい外形は、小さなすき間から入り込んだ「入り江」をふさぐ（ふさいだ所は、領域としても返す）
+  if (opts.closeGaps !== false) {
+    outlines = outlines.map((r) => {
+      if (r.areaRaw < maxOutline * 0.02) return r;
+      const g = Math.max(tol * 4, Math.max(r.widthRaw, r.heightRaw) * 0.015);
+      const res = closeBays(r.loop.map((sg) => ({ x: sg.start.x, y: sg.start.y, id: sg.entityId })), g, Math.max(g * g, r.areaRaw * 0.002));
+      if (res.closed === 0) return r;
+      const rec = recordFromPoints(res.pts);
+      // ふさいだ結果が自分自身と交わる形になったら、ふさぐ前の形を使う
+      if (!rec || !isSimplePolygon(rec.loop.map((sg) => sg.start))) return r;
+      rec.comp = r.comp; rec.closedGaps = res.closed;
+      for (const bay of res.bays) { const br = recordFromPoints(bay); if (br) { br.comp = r.comp; br.fromGap = true; faceRecs.push(br); } }
+      return rec;
+    }).sort((a, b) => b.areaRaw - a.areaRaw);
+  }
+  const compOutlineArea = new Map();
+  for (const r of outlines) compOutlineArea.set(r.comp, Math.max(compOutlineArea.get(r.comp) || 0, r.areaRaw));
+  // 細長い長方形だけのかたまり（線に分解された寸法線・引出線の箱など）は、図の外形として扱わない
+  const thinComps = new Set();
+  for (const r of outlines) {
+    const lo = Math.min(r.widthRaw, r.heightRaw), hi = Math.max(r.widthRaw, r.heightRaw);
+    if (r.segmentCount <= 4 && lo < hi * 0.2) thinComps.add(r.comp);
+  }
+  const maxOutlines = Math.max(1, Number(opts.maxOutlines) || 12);
+  const simple = (r) => isSimplePolygon(r.loop.map((sg) => sg.start));
+  const keptOutlines = outlines
+    .filter(simple)
+    .filter((r) => !thinComps.has(r.comp) && r.areaRaw >= maxOutline * 0.02 && !existing.some((l) => sameShape(r, l)))
+    .slice(0, maxOutlines);
+  const keptRegions = faceRecs
+    .filter((r) => !thinComps.has(r.comp))
+    .filter((r) => !frameComps.has(r.comp) && r.areaRaw >= (compOutlineArea.get(r.comp) || 0) * 0.015 && r.areaRaw >= maxOutline * 0.003)
+    // ごく細長い領域（よろい戸の羽根・二重線のすき間など）は、部品の形としては使いにくいので返さない
+    .filter((r) => Math.min(r.widthRaw, r.heightRaw) >= Math.max(r.widthRaw, r.heightRaw) * 0.05)
+    .filter((r) => !existing.some((l) => sameShape(r, l)) && !outlines.some((o) => sameShape(r, o)))
+    .sort((a, b) => b.areaRaw - a.areaRaw)
+    .filter(simple)
+    .slice(0, maxRegions);
+  keptOutlines.forEach((r, i) => { r.id = `S${i + 1}`; r.outline = true; });
+  keptRegions.forEach((r, i) => { r.id = `R${i + 1}`; r.region = true; });
+  out.outlines = keptOutlines;
+  out.regions = keptRegions;
   return out;
 }

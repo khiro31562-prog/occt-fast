@@ -493,7 +493,7 @@
           <div class="sub-box">
             <h4>
               <span>本体・脚・付属の部品など (<span id="body-count">0</span>)</span>
-              <button id="btnAddBodyManual" class="mini-btn" disabled title="2D 画面でクリックして選んだ輪郭 (L#) や円 (N#) を、部品として追加します（仮定として追加）">＋ 2D で選んだ図形を追加</button>
+              <button id="btnAddBodyManual" class="mini-btn" disabled title="2D 画面でクリックして選んだ輪郭 (L#)・図の外形 (S#)・領域 (R#) や円 (N#) を、部品として追加します（仮定として追加）">＋ 2D で選んだ図形を追加</button>
             </h4>
             <div id="recipe-bodies-list">
               <div class="note">AI の回答を受け取ると、本体・脚・付属の部品などがここに並びます。</div>
@@ -552,6 +552,7 @@
         <label class="note"><input type="checkbox" id="chkShowText" checked /> 文字</label>
         <label class="note" title="輪郭や円に付けた色と番号 (L# / N# / T#) を表示します"><input type="checkbox" id="chkShowAutoOverlay" checked /> 色・番号</label>
         <label class="note" title="小さな輪郭にも番号を表示します"><input type="checkbox" id="chkShowSmallLoops" /> 小さい図形の番号</label>
+        <label class="note" title="線が交わる図・T 字でつながる図から見つけた、図の外形 (S#: 赤い破線) と、線で囲まれた領域 (R#: 紫) を表示します"><input type="checkbox" id="chkShowRegions" checked /> 外形・領域 (S/R)</label>
         <label class="note" title="縮尺の確認で点を選ぶとき、線の端や円の中心に吸い付けます"><input type="checkbox" id="chkSnap" checked /> 端点に吸着</label>
         <span id="mode-indicator" class="badge-info" style="margin-left:auto;">2D: 番号をクリックすると寸法を表示</span>
       </div>
@@ -917,6 +918,7 @@
     const chkShowText = document.getElementById("chkShowText");
     const chkShowAutoOverlay = document.getElementById("chkShowAutoOverlay");
     const chkShowSmallLoops = document.getElementById("chkShowSmallLoops");
+    const chkShowRegions = document.getElementById("chkShowRegions");
     const chkShowPoint = document.getElementById("chkShowPoint");
     const chkSnap = document.getElementById("chkSnap");
     const chkHighlightAssumed3D = document.getElementById("chkHighlightAssumed3D");
@@ -1083,7 +1085,7 @@
       // 渡る件数（輪郭・円・文字）が変わるかどうかを、変える前後で比べる
       const sentCounts = () => {
         if (!parsedData || !v6Struct) return "";
-        try { const t = buildCurrentPromptPackage().truncation; return `${t.loops.sent}/${t.nozzles.sent}/${t.texts.sent}`; } catch (_) { return "?" + Math.random(); }
+        try { const t = buildCurrentPromptPackage().truncation; return `${t.loops.sent}/${t.nozzles.sent}/${t.texts.sent}/${t.regions?.sent ?? 0}`; } catch (_) { return "?" + Math.random(); }
       };
       const before = sentCounts();
       aiAmount = selAiAmount.value;
@@ -1134,7 +1136,7 @@
       return true;
     }
 
-    /** 有効な部品が使っている図形の番号（L# / N#） */
+    /** 有効な部品が使っている図形の番号（L# / S# / R# / N#） */
     function recipeRefIds() {
       const ids = new Set();
       const r = userState.v8Recipe;
@@ -1149,9 +1151,9 @@
     }
     /** いまの「AI に渡す件数」では、AI に渡していない番号か（L90 など） */
     function isBeyondAiCap(id) {
-      const m = /^([LN])(\d+)$/.exec(String(id || "").trim().toUpperCase());
+      const m = /^([LNR])(\d+)$/.exec(String(id || "").trim().toUpperCase());
       if (!m) return false;
-      return Number(m[2]) > (m[1] === "L" ? aiCaps().loops : aiCaps().nozzles);
+      return Number(m[2]) > (m[1] === "L" ? aiCaps().loops : (m[1] === "R" ? aiCaps().regions : aiCaps().nozzles));
     }
     const beyondCapBadge = (id) => (id && findV6Item(id) && isBeyondAiCap(id)
       ? ` <span class="badge-warn" title="いまの「AI に渡す件数」では、この番号を AI に渡していません。AI がこの番号を答えた場合は、2D で図形を確かめてください（件数を減らす前に受け取った回答なら、そのまま使えます）。">AI に渡していない番号 ${escapeHtml(String(id).toUpperCase())}</span>` : "");
@@ -1161,6 +1163,8 @@
       const up = String(id).trim().toUpperCase();
       return (
         v6Struct.loops.find((x) => x.id === up) ||
+        (v6Struct.outlines || []).find((x) => x.id === up) ||
+        (v6Struct.regions || []).find((x) => x.id === up) ||
         v6Struct.nozzles.find((x) => x.id === up) ||
         v6Struct.tables.find((x) => x.id === up) ||
         null
@@ -1188,7 +1192,7 @@
     function currentExtractionId() {
       if (!parsedData || !v6Struct) return "";
       const q = (n) => String(Math.round(n * 1000) / 1000 + 0);
-      const sig = [...v6Struct.loops, ...v6Struct.nozzles, ...v6Struct.tables].map((it) => {
+      const sig = [...v6Struct.loops, ...v6Struct.nozzles, ...v6Struct.tables, ...(v6Struct.outlines || []), ...(v6Struct.regions || [])].map((it) => {
         const s = refSigOf(it);
         return `${it.id}:${s ? [s.cx, s.cy, s.w, s.h].map(q).join(",") : ""}`;
       }).join("|");
@@ -1276,6 +1280,26 @@
     }
     function partRefId(part) {
       return part.kind === "EXTRUDE_LOOP" ? (part.sourceId || "") : (part.kind === "BOX" ? "" : (part.nozzleId || ""));
+    }
+    /** すき間をツールがふさいだ形（closedGaps の付いた S#、fromGap の R#）か */
+    function isGapClosedShape(id) {
+      const it = findV6Item(id);
+      return Boolean(it) && it.kind === "LOOP" && (it.closedGaps > 0 || Boolean(it.fromGap));
+    }
+    const GAP_ASSUMPTION = "線のすき間をツールがまっすぐ結んでふさいだ形を使っている部品があります（図面に無い線を足しているため、仮定モデルとして扱います）";
+    /**
+     * 【安全】すき間をふさいだ形から作る部品は、AI が確定と答えていても仮定モデルにする
+     * （図面に無い線をツールが足した形なので、人が形を確かめるまで確定 STEP に入れない）。
+     */
+    function flagGapClosedBodies(r) {
+      if (!r || !v6Struct) return 0;
+      let n = 0;
+      for (const b of r.bodies || []) {
+        if (b.kind !== "EXTRUDE_LOOP" || !isGapClosedShape(b.sourceId)) continue;
+        if (!b.isAssumed) { b.isAssumed = true; b.confirmedByUser = false; n++; }
+      }
+      if ((r.bodies || []).some((b) => b.kind === "EXTRUDE_LOOP" && isGapClosedShape(b.sourceId)) && Array.isArray(r.assumptions) && !r.assumptions.includes(GAP_ASSUMPTION)) r.assumptions.push(GAP_ASSUMPTION);
+      return n;
     }
     /** 現在の抽出結果に対して、レシピ各部品の参照IDの指紋を記録する（レシピ受信時・手動追加時） */
     function stampRecipeRefSigs(onlyMissing = false) {
@@ -2057,6 +2081,14 @@
       const arcTxt = s.arcCircleCount > 0 ? `（円弧構成円 ${s.arcCircleCount}件含む）` : "";
       const rangeTxt = (pre, n) => (n <= 0 ? "なし" : (n === 1 ? `${pre}1` : `${pre}1〜${pre}${n}`));
       let html = `見つけたもの: 輪郭 <strong>${rangeTxt("L", s.loopCount)}</strong> / 円 <strong>${rangeTxt("N", s.nozzleCount)}</strong>${escapeHtml(arcTxt)} / 表 <strong>${rangeTxt("T", s.tableCount)}</strong>`;
+      const nS = (v6Struct.outlines || []).length, nR = (v6Struct.regions || []).length;
+      if (nS + nR > 0) {
+        const gapS = (v6Struct.outlines || []).filter((o) => o.closedGaps > 0);
+        html += `<br>線が交わる図・T 字でつながる図から: 図の外形 <strong>${rangeTxt("S", nS)}</strong>（赤い破線） / 領域 <strong>${rangeTxt("R", nR)}</strong>（紫）。斜めの面や段のある形は、これを正面図・側面図として押し出して作れます。` +
+          (nR > aiCaps().regions ? ` AI に渡す領域は R1〜R${aiCaps().regions} までです。` : "") +
+          (gapS.length > 0 ? `<br><span class="badge-warn">すき間をふさぎました</span> ${gapS.map((o) => `<strong>${escapeHtml(o.id)}</strong>（${o.closedGaps} か所）`).join("・")} は、線の切れ目をまっすぐ結んでふさいだ形です（図面に無い線です。2D で赤い点線の所を確かめてください。この形から作る部品は仮定モデルになります）。` : "");
+      }
+      if (v6Struct.crossingNote) html += `<br><span class="badge-warn">外形・領域</span> ${escapeHtml(v6Struct.crossingNote)}`;
       if (s.loopCount === 0) {
         html += `<br><span class="badge-warn">輪郭なし</span> 閉じた輪郭が見つかりません。線の端にすき間がある図面では「設定・記録 → 表示する線」の「線のすき間の許容値」を少し大きくして「この条件で再抽出」を押してください。外形の線が下の「外しているもの」に入っている場合は［戻す］で戻せます。`;
       }
@@ -2394,11 +2426,14 @@
       if (visibleTexts.some((t) => t.derivedFromMeasurement)) readNotes.push("寸法文字の一部は、CAD の表示文字ではなく実測値から作っています（src が measured のもの）");
       if (v6Struct.toleranceWarning) readNotes.push("端点をつなぐ許容誤差が図面に対して大きく、輪郭を読み違えているおそれがあります");
       if ((v6Struct.frames || []).length > 0) readNotes.push("図面全体を囲む四角（図枠）には番号を付けていません");
+      const gapIds = (v6Struct.outlines || []).filter((o) => o.closedGaps > 0).map((o) => o.id);
+      if (gapIds.length > 0) readNotes.push(`${gapIds.join(", ")} は、線のすき間をツールがまっすぐ結んでふさいだ外形です（使う部品は isAssumed を true にすること）`);
+      if (v6Struct.crossingNote) readNotes.push(v6Struct.crossingNote);
       // 表題欄は外しているが、尺度の記載だけは参考として伝える（縮尺を確かめる手がかり。社名・図番などは伝えない）
       const tbScale = hiddenRegions.find((rg) => rg.auto && rg.scaleText);
       if (tbScale) readNotes.push(`表題欄の尺度の記載は「${tbScale.scaleText}」です（参考。図面が実寸で描かれている場合は scale と一致しません。scale は必ず寸法値 ÷ wRaw で確かめること）`);
       return buildV8PromptPackage({ v6Struct, visibleTexts, flangeMaster: userState.flangeMaster, extractionId: currentExtractionId(), readNotes,
-        maxLoops: aiCaps().loops, maxNozzles: aiCaps().nozzles, maxTexts: aiCaps().texts });
+        maxLoops: aiCaps().loops, maxNozzles: aiCaps().nozzles, maxTexts: aiCaps().texts, maxRegions: aiCaps().regions });
     }
 
     document.getElementById("btnPreviewHandoff").addEventListener("click", async () => {
@@ -2468,7 +2503,7 @@
       return await renderAnnotatedPngBlob({
         visibleEntities: parsedData.entities.filter(isEntityVisibleByFilters),
         v6Struct, bbox: getCurrentVisibleBBox(), lightBg: true, widthPx: 2400,
-        maxLoops: aiCaps().loops, maxNozzles: aiCaps().nozzles
+        maxLoops: aiCaps().loops, maxNozzles: aiCaps().nozzles, maxRegions: aiCaps().regions
       });
     }
     document.getElementById("btnDownloadPng").addEventListener("click", async () => {
@@ -2574,6 +2609,7 @@
         }
       }
       userState.v8Recipe = rec;
+      flagGapClosedBodies(rec);
       lastDeleted = null;
       clipBridge.lastAutoText = normNl(txtAiReply.value) === normNl(rawText) ? txtAiReply.value : rawText; // 読み込んだ文章は読み込み済み（次の自動受信で置き換えてよい）
       stampRecipeRefSigs();
@@ -2729,6 +2765,7 @@
             (b.booleanOp === "CUT" ? ` <span class="badge-warn" title="この部品より前に並んでいる部品から、この形をくり抜きます">くり抜き</span>` : "") +
             (b.booleanOp === "ADD_FUSE" ? ` <span class="badge-warn" title="前の部品と一体にします">一体化</span>` : "") +
             (elev && b.mirror ? ` <span class="badge-info" title="図の左右を裏返して使います（左側面図・背面図など）">裏返し</span>` : "") +
+            (b.kind === "EXTRUDE_LOOP" && isGapClosedShape(b.sourceId) ? ` <span class="badge-warn" title="線の切れ目を、ツールがまっすぐ結んでふさいだ形です（図面に無い線を含みます）。2D で形を確かめてください">すき間をふさいだ形</span>` : "") +
             (b.kind === "CYLINDER" && b.axisDir && b.axisDir !== "+Z" ? ` <span class="badge-info">向き ${escapeHtml(b.axisDir)}</span>` : "") +
             (b.kind === "CYLINDER" && Number(b.wallThicknessMm) > 0 ? ` <span class="badge-info">肉厚 ${escapeHtml(String(b.wallThicknessMm))}</span>` : "");
           const posNote = b.kind === "BOX" ? `位置（左下）: X ${Number(b.xMm) || 0} / Y ${Number(b.yMm) || 0} mm`
@@ -2757,6 +2794,16 @@
                   <input type="number" data-b-h="${idx}" value="${b.heightMm ?? ""}" step="any" />
                 </label>`}
               </div>
+              ${b.kind === "EXTRUDE_LOOP" ? `<div class="grid2" style="margin-bottom:2px;">
+                <label class="field">押し出す向き
+                  <select data-b-wp="${idx}" title="この輪郭が、どの図の形か（どちらへ押し出すか）を選びます">
+                    <option value="XY"${!elev ? " selected" : ""}>上へ（平面図の形）</option>
+                    <option value="XZ"${b.workPlane === "XZ" ? " selected" : ""}>奥へ（正面図の形）</option>
+                    <option value="YZ"${b.workPlane === "YZ" ? " selected" : ""}>右へ（側面図の形）</option>
+                  </select>
+                </label>
+                ${elev ? `<label class="field" title="図の左右を裏返して使います（左側面図・背面図など）" style="flex-direction:row; align-items:center; gap:6px;"><input type="checkbox" data-b-mir="${idx}" ${b.mirror ? "checked" : ""} /> 左右を裏返す</label>` : "<span></span>"}
+              </div>` : ""}
               ${elev ? `<div class="grid2" style="margin-bottom:2px;">
                 <label class="field">置く位置 X (mm)
                   <input type="number" data-b-x="${idx}" value="${b.xMm ?? ""}" step="any" />
@@ -2799,6 +2846,28 @@
             b[key] = v; renderRecipeUI(); markCadDirty();
           }));
         }
+        // 押し出す向きを変えたときは、形が大きく変わるので、仮定モデルに戻す（人が確かめ直す）
+        bEl.querySelectorAll("[data-b-wp]").forEach((el) => el.addEventListener("change", () => {
+          const b = r.bodies[+el.dataset.bWp];
+          const v = el.value;
+          if (v === "XZ" || v === "YZ") {
+            b.workPlane = v;
+            if (b.extrudeMm == null && Number(b.heightMm) > 0) b.extrudeMm = Number(b.heightMm);
+            if (b.xMm == null) b.xMm = 0;
+            if (b.yMm == null) b.yMm = 0;
+          } else {
+            delete b.workPlane;
+            if (!(Number(b.heightMm) > 0) && Number(b.extrudeMm) > 0) b.heightMm = Number(b.extrudeMm);
+          }
+          b.isAssumed = true; b.confirmedByUser = false;
+          addCadLog(`[押し出す向きを変更] ${b.name}: ${v === "XZ" ? "奥へ（正面図の形）" : (v === "YZ" ? "右へ（側面図の形）" : "上へ（平面図の形）")}（仮定モデルに戻しました）`);
+          renderRecipeUI(); markCadDirty();
+        }));
+        bEl.querySelectorAll("[data-b-mir]").forEach((el) => el.addEventListener("change", () => {
+          const b = r.bodies[+el.dataset.bMir];
+          b.mirror = el.checked; b.isAssumed = true; b.confirmedByUser = false;
+          renderRecipeUI(); markCadDirty();
+        }));
         bEl.querySelectorAll("[data-b-hi]").forEach((el) => el.addEventListener("click", () => focusAndOpenPopover(el.dataset.bHi)));
         bEl.querySelectorAll("[data-b-del]").forEach((el) => el.addEventListener("click", () => { const i = +el.dataset.bDel; lastDeleted = { list: "bodies", index: i, item: r.bodies[i], recipe: r }; r.bodies.splice(i, 1); renderRecipeUI(); markCadDirty(); }));
       }
@@ -2962,19 +3031,53 @@
       setStatus(`仮定 ${targets.length} 件を「確定」に切り替えました（3D を作り直すと ③ が ✓ になります）。`);
     });
 
+    /** 正面図・側面図として置くときの、仮の位置（その図の外形 S# の左下を 0 として、図の上での位置を mm にする） */
+    function elevatedDefaultPos(item) {
+      const r = userState.v8Recipe;
+      const k = r.scale > 0 ? r.scale * mmFactorOf(r.unit) : 0;
+      if (!(k > 0)) return null;
+      const c = item.center || { x: (item.bbox.minX + item.bbox.maxX) / 2, y: (item.bbox.minY + item.bbox.maxY) / 2 };
+      const inB = (o) => c.x >= o.bbox.minX && c.x <= o.bbox.maxX && c.y >= o.bbox.minY && c.y <= o.bbox.maxY;
+      const base = item.outline ? item
+        : ((v6Struct.outlines || []).find((o) => o.id === item.outlineId) || (v6Struct.outlines || []).filter(inB).sort((a, b) => a.areaRaw - b.areaRaw)[0] || null);
+      if (!base) return null;
+      const rnd = (v) => Number((v * k).toFixed(1));
+      return { u: rnd(item.bbox.minX - base.bbox.minX), z: rnd(item.bbox.minY - base.bbox.minY), baseId: base.id };
+    }
+    /**
+     * 輪郭（L# / S# / R#）から、押し出す部品を手で追加する（必ず仮定モデル）。
+     * plane: "XY" = 平面図の形を上へ / "XZ" = 正面図の形を奥へ / "YZ" = 側面図の形を右へ
+     */
+    function addBodyFromLoop(item, plane) {
+      const r = userState.v8Recipe;
+      const b = { id: `BODY_M_${Date.now()}`, enabled: true, kind: "EXTRUDE_LOOP", sourceId: item.id, color: "#e8dcb5", isAssumed: true };
+      if (plane === "XZ" || plane === "YZ") {
+        const pos = elevatedDefaultPos(item);
+        Object.assign(b, {
+          name: `${plane === "XZ" ? "正面図の形" : "側面図の形"}_${item.id}`, workPlane: plane, mirror: false,
+          xMm: plane === "XZ" ? (pos ? pos.u : 0) : 0, yMm: plane === "YZ" ? (pos ? pos.u : 0) : 0, zStartMm: pos ? pos.z : 0, extrudeMm: null,
+          reason: `2D画面から手動追加（仮定モデル）。${pos ? `置く位置は、${pos.baseId} の左下を 0 として図の上で測った仮の値です。` : "置く位置は仮に 0 としています。"}押し出す長さを入れてください`
+        });
+      } else {
+        Object.assign(b, { name: `本体_${item.id}`, zStartMm: 0, heightMm: 925, reason: "2D画面から手動追加（仮定モデル）" });
+      }
+      r.bodies.push(b);
+      flagGapClosedBodies(r);
+      stampRecipeRefSigs(true);
+      renderRecipeUI(); renderAutoOverlays(); markCadDirty();
+    }
     document.getElementById("btnAddBodyManual").addEventListener("click", () => {
       if (!v6Struct) return;
       ensureFreshExtraction();
       const targetId = activeAutoId;
       const item = findV6Item(targetId);
       if (!item || (item.kind !== "LOOP" && item.kind !== "NOZZLE_GROUP")) {
-        showNotice("2D 画面で、色の付いた輪郭 (L#) または円 (N#) をクリックしてから押してください。");
+        showNotice("2D 画面で、色の付いた輪郭 (L#)・図の外形 (S#)・領域 (R#) または円 (N#) をクリックしてから押してください。");
         return;
       }
+      if (item.kind === "LOOP") { addBodyFromLoop(item, "XY"); return; }
       userState.v8Recipe.bodies.push(
-        item.kind === "LOOP"
-          ? { id: `BODY_M_${Date.now()}`, enabled: true, name: `本体_${item.id}`, kind: "EXTRUDE_LOOP", sourceId: item.id, zStartMm: 0, heightMm: 925, color: "#e8dcb5", isAssumed: true, reason: "2D画面から手動追加（仮定モデル）" }
-          : { id: `BODY_M_${Date.now()}`, enabled: true, name: `円筒_${item.id}`, kind: "CYLINDER", nozzleId: item.id, zStartMm: 0, diameterMm: userState.v8Recipe.scale ? Number((item.diameterRaw * userState.v8Recipe.scale * mmFactorOf(userState.v8Recipe.unit)).toFixed(1)) : 100, heightMm: 300, wallThicknessMm: 0, axisDir: "+Z", color: "#93c5fd", isAssumed: true, reason: "2D画面から手動追加（仮定モデル）" }
+        { id: `BODY_M_${Date.now()}`, enabled: true, name: `円筒_${item.id}`, kind: "CYLINDER", nozzleId: item.id, zStartMm: 0, diameterMm: userState.v8Recipe.scale ? Number((item.diameterRaw * userState.v8Recipe.scale * mmFactorOf(userState.v8Recipe.unit)).toFixed(1)) : 100, heightMm: 300, wallThicknessMm: 0, axisDir: "+Z", color: "#93c5fd", isAssumed: true, reason: "2D画面から手動追加（仮定モデル）" }
       );
       stampRecipeRefSigs(true);
       renderRecipeUI(); markCadDirty();
@@ -3239,9 +3342,12 @@
       const actEl = document.getElementById("popActions");
 
       if (item.kind === "LOOP") {
-        titleEl.textContent = `輪郭 ${item.id}`;
+        titleEl.textContent = `${item.outline ? "図の外形" : (item.region ? "領域" : "輪郭")} ${item.id}`;
         const dim = r.scale > 0 ? `実寸: ${(item.widthRaw * r.scale).toFixed(0)} × ${(item.heightRaw * r.scale).toFixed(0)} ${r.unit}` : `図面長: ${item.widthRaw.toFixed(1)} × ${item.heightRaw.toFixed(1)}`;
-        bodyEl.innerHTML = `${escapeHtml(dim)}<br>辺数: ${item.segmentCount} / 内部円: ${item.insideCircleCount || 0}`;
+        const srNote = item.outline
+          ? `<br>線が交わる図・T 字でつながる図の、いちばん外側をなぞった形です。${item.closedGaps > 0 ? `<br><span class="badge-warn">すき間をふさぎました</span> 線の切れ目 ${item.closedGaps} か所を、まっすぐ結んでいます（黄色い点線の所。図面に無い線です）。` : ""}`
+          : (item.region ? `<br>線で囲まれた領域です${item.outlineId ? `（${escapeHtml(item.outlineId)} の中）` : ""}。${item.fromGap ? `<br><span class="badge-warn">すき間をふさいだ形</span> 外形の線の切れ目を、まっすぐ結んでできた領域です（図面に無い線を含みます）。` : ""}` : "");
+        bodyEl.innerHTML = `${escapeHtml(dim)}<br>辺数: ${item.segmentCount}${item.outline || item.region ? "" : ` / 内部円: ${item.insideCircleCount || 0}`}${srNote}`;
       } else if (item.kind === "NOZZLE_GROUP") {
         titleEl.textContent = `${item.id}${item.boltHoleCount > 0 ? ` (${item.boltHoleCount}穴)` : ""}${item.isArcComposed ? " [円弧構成]" : ""}`;
         const dim = r.scale > 0 ? `実寸径: Φ${(item.diameterRaw * r.scale).toFixed(1)} ${r.unit}` : `図面径: Φ${item.diameterRaw.toFixed(1)}`;
@@ -3250,7 +3356,19 @@
         titleEl.textContent = `表 ${item.id}`;
         bodyEl.innerHTML = `${item.parsedTable?.rowCount || 0} 行を読み取りました`;
       }
-      actEl.innerHTML = `<button class="mini-btn" id="popFitAll">全体表示へ戻る</button>`;
+      actEl.innerHTML = (item.kind === "LOOP"
+        ? `<button class="mini-btn" data-pop-add="XY" title="平面図（上から見た図）の形として、上へ押し出す部品を追加します（仮定として追加）">＋ 上へ押し出す</button>` +
+          `<button class="mini-btn" data-pop-add="XZ" title="正面図の形として、奥へ押し出す部品を追加します（仮定として追加）">＋ 正面図として奥へ</button>` +
+          `<button class="mini-btn" data-pop-add="YZ" title="側面図の形として、右へ押し出す部品を追加します（仮定として追加）">＋ 側面図として右へ</button>`
+        : "") + `<button class="mini-btn" id="popFitAll">全体表示へ戻る</button>`;
+      actEl.style.flexWrap = "wrap";
+      actEl.querySelectorAll("[data-pop-add]").forEach((el) => el.addEventListener("click", () => {
+        ensureFreshExtraction();
+        const cur = findV6Item(item.id);
+        if (!cur || cur.kind !== "LOOP") return;
+        addBodyFromLoop(cur, el.dataset.popAdd);
+        setStatus(`${cur.id} から部品を追加しました（仮定モデル）。「3. 部品を確かめる」で、位置と長さを確かめてください。`);
+      }));
       document.getElementById("popFitAll").addEventListener("click", () => { viewBeforeFocus = null; zoomToBBox(getCurrentVisibleBBox(), 28); closeBalloonPopover(); });
       balloonPopover.classList.add("open");
     }
@@ -3358,6 +3476,34 @@
       const mustShow = recipeRefIds();
       if (activeAutoId) mustShow.add(activeAutoId);
       if (hoverAutoId) mustShow.add(hoverAutoId);
+      // 図の外形 S#（赤い破線）と領域 R#（紫）。L# / N# の下に描く（重なった所は L# / N# が選ばれる）
+      const showSR = chkShowRegions.checked;
+      const COL_S = "#ef4444", COL_R = "#a78bfa";
+      const gapMarks = [];
+      (v6Struct.outlines || []).forEach((ol) => {
+        if (!showSR && !mustShow.has(ol.id)) return;
+        const isAct = activeAutoId === ol.id || hoverAutoId === ol.id;
+        parts.push(`<path class="auto-shape" data-autoid="${ol.id}" d="${segmentsToSvgPathD(ol.loop, true, true)}" fill="${COL_S}" fill-opacity="${isAct ? 0.14 : 0}" stroke="${COL_S}" stroke-dasharray="${9 / view.zoom} ${5 / view.zoom}" stroke-width="${isAct ? 3.4 : 2.2}" pointer-events="${isAct ? "all" : "stroke"}"/>`);
+        for (const sg of ol.loop) if (sg.gapClose) gapMarks.push(`<line data-gap-close="${ol.id}" x1="${sg.start.x}" y1="${-sg.start.y}" x2="${sg.end.x}" y2="${-sg.end.y}" stroke="#fde047" stroke-dasharray="${2.5 / view.zoom} ${3 / view.zoom}" stroke-width="3.4" pointer-events="none"/>`);
+      });
+      (v6Struct.regions || []).forEach((rg, idx) => {
+        if (!mustShow.has(rg.id) && (!showSR || idx >= aiCaps().regions)) return;
+        const isAct = activeAutoId === rg.id || hoverAutoId === rg.id;
+        parts.push(`<path class="auto-shape" data-autoid="${rg.id}" d="${segmentsToSvgPathD(rg.loop, true, true)}" fill="${COL_R}" fill-opacity="${isAct ? 0.3 : 0.05}" stroke="${COL_R}" stroke-dasharray="${3 / view.zoom} ${3 / view.zoom}" stroke-width="${isAct ? 2.8 : 1.1}"/>`);
+      });
+      const srBadges = [];
+      (v6Struct.outlines || []).forEach((ol) => {
+        if (!showSR && !mustShow.has(ol.id)) return;
+        const bw = (ol.id.length * 8 + 12) / view.zoom, bh = 18 / view.zoom, x = ol.bbox.minX, y = -ol.bbox.maxY - bh - 2 / view.zoom;
+        srBadges.push(`<g class="auto-badge" data-autoid="${ol.id}"><rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="${3 / view.zoom}" fill="${COL_S}" stroke="#000" stroke-width="${1 / view.zoom}"/><text x="${x + bw / 2}" y="${y + bh / 2 + 4.5 / view.zoom}" text-anchor="middle" fill="#fff" font-size="${fsL}" font-weight="bold" font-family="Consolas,sans-serif">${ol.id}</text></g>`);
+      });
+      (v6Struct.regions || []).forEach((rg, idx) => {
+        if (!mustShow.has(rg.id) && (!showSR || idx >= aiCaps().regions)) return;
+        const lp = rg.labelPoint || rg.center;
+        const bw = (rg.id.length * 6.5 + 8) / view.zoom, bh = 14 / view.zoom, cx = lp.x, cy = -lp.y;
+        srBadges.push(`<g class="auto-badge" data-autoid="${rg.id}"><rect x="${cx - bw / 2}" y="${cy - bh / 2}" width="${bw}" height="${bh}" rx="${2 / view.zoom}" fill="#6d28d9" stroke="#000" stroke-width="${0.8 / view.zoom}"/><text x="${cx}" y="${cy + 3.5 / view.zoom}" text-anchor="middle" fill="#fff" font-size="${fsN}" font-weight="bold" font-family="Consolas,sans-serif">${rg.id}</text></g>`);
+      });
+      parts.push(...gapMarks, ...srBadges);
       v6Struct.loops.forEach((lp, idx) => {
         if (!mustShow.has(lp.id) && (idx >= aiCaps().loops || (!showSmall && lp.areaRaw < maxArea * 0.04))) return;
         const col = LOOP_PALETTE[idx % LOOP_PALETTE.length];
@@ -3501,6 +3647,7 @@
     chkShowPoint.addEventListener("change", applyFiltersToSvg);
     chkShowAutoOverlay.addEventListener("change", renderAutoOverlays);
     chkShowSmallLoops.addEventListener("change", renderAutoOverlays);
+    chkShowRegions.addEventListener("change", renderAutoOverlays);
 
     // --- Admin Drawer ---
     function renderAuditPanel() {
