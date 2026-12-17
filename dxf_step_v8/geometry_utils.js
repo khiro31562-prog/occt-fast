@@ -3542,27 +3542,41 @@ export function createDrawingMatcher(visibleEntities, eps = 0.05) {
   const empty = prims.length === 0;
   if (empty) { x0 = y0 = 0; x1 = y1 = 1; }
   const diag = Math.hypot(x1 - x0, y1 - y0) || 1;
-  const tol = Math.max((Number.isFinite(eps) && eps > 0 ? eps : 0.05) * 2, diag * 2e-4);
-  const cell = Math.max(diag / 300, tol * 4);
-  const grid = new Map();
-  const reg = (x, y, i) => {
-    const gx = Math.floor((x - x0) / cell), gy = Math.floor((y - y0) / cell);
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-      const k = (gx + dx) * 100003 + (gy + dy);
-      let a = grid.get(k); if (!a) { a = []; grid.set(k, a); }
-      if (a[a.length - 1] !== i) a.push(i);
-    }
-  };
+  // 許容差: 線をつなぐ許容差の 2 倍。ただし図の大きさの 0.02% を超えない
+  // （図の大きさに合わせて広げない: 離れた所に図形が 1 つあるだけで、形を太らせた答えが通ってしまうため）。
+  const tol = Math.min(Math.max((Number.isFinite(eps) && eps > 0 ? eps : 0.05) * 2, 1e-3), Math.max(diag * 2e-4, 2e-4));
+  let cell = Math.max(diag / Math.max(50, Math.min(1000, Math.sqrt(prims.length) * 2)), tol * 4);
+  let grid = new Map();
   const TWO_PI = Math.PI * 2;
-  prims.forEach((p, i) => {
-    if (p.t === 0) {
-      const len = Math.hypot(p.bx - p.ax, p.by - p.ay), n = Math.max(1, Math.ceil(len / (cell * 0.5)));
-      for (let k = 0; k <= n; k++) reg(p.ax + (p.bx - p.ax) * (k / n), p.ay + (p.by - p.ay) * (k / n), i);
-    } else {
-      const n = Math.max(2, Math.ceil((p.r * p.sw) / (cell * 0.5)));
-      for (let k = 0; k <= n; k++) { const a = p.a0 + p.dir * p.sw * (k / n); reg(p.cx + p.r * Math.cos(a), p.cy + p.r * Math.sin(a), i); }
-    }
-  });
+  const buildGrid = () => {
+    grid = new Map();
+    let total = 0;
+    const reg = (x, y, i) => {
+      const gx = Math.floor((x - x0) / cell), gy = Math.floor((y - y0) / cell);
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        const k = (gx + dx) * 100003 + (gy + dy);
+        let a = grid.get(k); if (!a) { a = []; grid.set(k, a); }
+        if (a[a.length - 1] !== i) { a.push(i); total++; }
+      }
+    };
+    prims.forEach((p, i) => {
+      if (p.t === 0) {
+        const len = Math.hypot(p.bx - p.ax, p.by - p.ay), n = Math.max(1, Math.ceil(len / (cell * 0.5)));
+        for (let k = 0; k <= n; k++) reg(p.ax + (p.bx - p.ax) * (k / n), p.ay + (p.by - p.ay) * (k / n), i);
+      } else {
+        const n = Math.max(2, Math.ceil((p.r * p.sw) / (cell * 0.5)));
+        for (let k = 0; k <= n; k++) { const a = p.a0 + p.dir * p.sw * (k / n); reg(p.cx + p.r * Math.cos(a), p.cy + p.r * Math.sin(a), i); }
+      }
+    });
+    return total;
+  };
+  // 線が 1 か所に集まっている図（線に分解された文字・ロゴなど）では、ます目を細かくする
+  // （1 つのます目に線が多すぎると、照らし合わせに時間がかかり、画面が固まる）
+  for (let it = 0; it < 7; it++) {
+    const total = buildGrid();
+    if (total / Math.max(1, grid.size) <= 40 || cell / 2 < tol * 4 || total * 4 > 5e6) break;
+    cell /= 2;
+  }
   const distTo = (p, x, y) => {
     if (p.t === 0) {
       const dx = p.bx - p.ax, dy = p.by - p.ay, L2 = dx * dx + dy * dy;
@@ -3583,9 +3597,68 @@ export function createDrawingMatcher(visibleEntities, eps = 0.05) {
     if (a) for (const i of a) if (distTo(prims[i], x, y) <= tol) out.push(i);
     return out;
   };
-  /** 2 点を結ぶ辺が、図面の線に乗っているか（辺の 97% 以上が、許容差以内） */
+  // 辺 a + s·d（0 ≤ s ≤ len）のうち、図面の線 p から許容差以内にある範囲 [s0, s1] の一覧
+  const coverBy = (p, a, dx, dy, len, out) => {
+    const push = (s0, s1) => { s0 = Math.max(0, s0); s1 = Math.min(len, s1); if (s1 >= s0) out.push([s0, s1]); };
+    // 点 (qx, qy) を中心とする半径 rr の円の中にある範囲
+    const disc = (qx, qy, rr) => {
+      const wx = a.x - qx, wy = a.y - qy, bq = wx * dx + wy * dy, D = bq * bq - (wx * wx + wy * wy - rr * rr);
+      if (D < 0) return null;
+      const sq = Math.sqrt(D); return [-bq - sq, -bq + sq];
+    };
+    if (p.t === 0) {
+      const ex = p.bx - p.ax, ey = p.by - p.ay, L = Math.hypot(ex, ey);
+      let lo = Infinity, hi = -Infinity;
+      const add = (iv) => { if (iv) { lo = Math.min(lo, iv[0]); hi = Math.max(hi, iv[1]); } };
+      if (L > 0) {
+        const ux = ex / L, uy = ey / L;
+        const cn = dx * -uy + dy * ux; // 辺と線のなす角の sin
+        // 辺を横切るだけの線（なす角が 30° を超える線）は、数えない。
+        // 角度をこれより厳しくはしない: 板厚を表す 2 本の平行線（間隔が許容差より狭い）のあいだを、
+        // 外形が斜めに渡る短い辺がある（ずれは許容差の中）。沿っているかどうかは、下の「線から許容差以内」で決まる。
+        if (Math.abs(cn) > 0.5) return;
+        const ce = dx * ux + dy * uy;
+        const u0 = (a.x - p.ax) * ux + (a.y - p.ay) * uy, v0 = (a.x - p.ax) * -uy + (a.y - p.ay) * ux;
+        let s0 = -Infinity, s1 = Infinity, okRect = true;
+        for (const [f0, c, lo2, hi2] of [[u0, ce, 0, L], [v0, cn, -tol, tol]]) {
+          if (Math.abs(c) < 1e-12) { if (f0 < lo2 || f0 > hi2) okRect = false; continue; }
+          const t0 = (lo2 - f0) / c, t1 = (hi2 - f0) / c;
+          s0 = Math.max(s0, Math.min(t0, t1)); s1 = Math.min(s1, Math.max(t0, t1));
+        }
+        if (okRect && s1 >= s0) add([s0, s1]);
+      }
+      add(disc(p.ax, p.ay, tol)); add(disc(p.bx, p.by, tol));
+      if (hi >= lo) push(lo, hi);
+      return;
+    }
+    // 円弧・円: 半径 ±許容差 の帯の中にある範囲を求め、その中を細かく調べる（円弧の範囲の外は数えない）
+    const outer = disc(p.cx, p.cy, p.r + tol);
+    if (!outer) return;
+    const inner = p.r > tol ? disc(p.cx, p.cy, p.r - tol) : null;
+    const spans = inner ? [[outer[0], inner[0]], [inner[1], outer[1]]] : [outer];
+    for (const sp of spans) {
+      const s0 = Math.max(0, sp[0]), s1 = Math.min(len, sp[1]);
+      if (!(s1 >= s0)) continue;
+      const n = Math.max(2, Math.min(512, Math.ceil((s1 - s0) / tol)));
+      let runStart = null, prev = null;
+      for (let k = 0; k <= n; k++) {
+        const s = s0 + (s1 - s0) * (k / n);
+        const hit = distTo(p, a.x + dx * s, a.y + dy * s) <= tol;
+        if (hit) { if (runStart === null) runStart = s; prev = s; }
+        if ((!hit || k === n) && runStart !== null) { out.push([runStart, prev]); runStart = null; }
+      }
+    }
+  };
+  let stamp = new Int32Array(prims.length), stampNo = 0;
+  /**
+   * 2 点を結ぶ辺が、図面の線に乗っているか。
+   * 辺の全長が、辺に沿った図面の線（または円弧・円）から許容差以内にあること。
+   * 線の無い所の長さの合計が、許容差を超えたら「乗っていない」。
+   * （割合では見ない: 長い辺なら、扉の開口や切り欠きをまたいでも通ってしまうため）
+   */
   const edgeOnDrawing = (a, b) => {
     const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (![a.x, a.y, b.x, b.y].every(Number.isFinite)) return false;
     const na = near(a.x, a.y), nb = near(b.x, b.y);
     if (len <= tol) return na.length > 0 || nb.length > 0;
     // 図面の円弧・円の上の 2 点を結ぶ短い弦（中心角 15° 以下）は、その円弧をなぞったものとみなす
@@ -3597,10 +3670,24 @@ export function createDrawingMatcher(visibleEntities, eps = 0.05) {
         if (md > 0 && distTo(p, p.cx + (mx - p.cx) * p.r / md, p.cy + (my - p.cy) * p.r / md) <= tol) return true;
       }
     }
-    const n = Math.max(8, Math.min(400, Math.ceil(len / (tol * 3))));
-    let hit = 0;
-    for (let k = 0; k <= n; k++) if (near(a.x + (b.x - a.x) * (k / n), a.y + (b.y - a.y) * (k / n)).length > 0) hit++;
-    return hit >= (n + 1) * 0.97;
+    // 両端が、図面の線の上にあること
+    if (na.length === 0 || nb.length === 0) return false;
+    const dx = (b.x - a.x) / len, dy = (b.y - a.y) / len;
+    // 辺の近くを通る線を集める（ます目を、辺に沿ってたどる）
+    if (++stampNo > 2e9) { stamp = new Int32Array(prims.length); stampNo = 1; }
+    const ivs = [];
+    const n = Math.max(1, Math.ceil(len / (cell * 0.5)));
+    for (let k = 0; k <= n; k++) {
+      const x = a.x + (b.x - a.x) * (k / n), y = a.y + (b.y - a.y) * (k / n);
+      const lst = grid.get(Math.floor((x - x0) / cell) * 100003 + Math.floor((y - y0) / cell));
+      if (!lst) continue;
+      for (const i of lst) { if (stamp[i] === stampNo) continue; stamp[i] = stampNo; coverBy(prims[i], a, dx, dy, len, ivs); }
+    }
+    if (ivs.length === 0) return false;
+    ivs.sort((p, q) => p[0] - q[0]);
+    let covered = 0, end = 0;
+    for (const [s0, s1] of ivs) { if (s1 <= end) continue; covered += s1 - Math.max(s0, end); end = s1; }
+    return len - covered <= tol;
   };
   return { tol, diag, empty, bbox: { minX: x0, minY: y0, maxX: x1, maxY: y1 }, primCount: prims.length, near, edgeOnDrawing };
 }

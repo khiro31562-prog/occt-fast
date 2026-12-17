@@ -650,6 +650,8 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await page.click('#btnCopyAttachPrompt');
     await page.waitForFunction(() => /コピー完了/.test(document.getElementById('attach-status').textContent), null, { timeout: 15000 });
     const ap = S.lastPrompt;
+    ok('N1 Ⓑ を押すと、Ⓑ に済み印が付く', /✓/.test(await page.locator('#btnCopyAttachPrompt').innerText()), await page.locator('#btnCopyAttachPrompt').innerText());
+    ok('N1 Ⓑ の指示文に、ファイルの件数を書く（AI が、最後まで読めたかを数で確かめる）', /lines 31 本・arcs 0 本・circles 0 個/.test(ap) && /合わないときは、ファイルを最後まで読めていません/.test(ap));
     ok('N1 Ⓑ の指示文: プログラムで読むこと・読めなければ作らないこと・進め方・自分で形を決める書き方（P#）が入る', /必ずプログラム（Python など）で読み込んで解析/.test(ap) && /レシピを作らずに、そのことだけを答えてください/.test(ap) && /【進め方（プログラムで、この順に）】/.test(ap) && /A-2\. 自分で形を決める（shapes の P#）/.test(ap) && /"shapes": \[/.test(ap) && ap.includes(`drawing_data_${xid}.txt`));
     ok('N1 Ⓑ の指示文に、図面のデータは入れない（短い）。照合用の番号と、ツールの指示文の目印は入る', !/【DXF抽出サマリJSON】/.test(ap) && !/"bodyLoops"/.test(ap) && ap.length < 14000 && ap.includes(`"extractionId": "${xid}"`) && /__V8_DXF_PROMPT_MARKER__/.test(ap), ap.length);
     ok('N1 これまでの ① の指示文は変わらない（添付用の説明は入らない）', !/A-2\. 自分で形を決める/.test(base.prompt) && !/"shapes"/.test(base.prompt) && /【DXF抽出サマリJSON】/.test(base.prompt));
@@ -723,6 +725,55 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await page.setInputFiles('#projectFileInput', tPath); await page.waitForTimeout(1500);
     rows = await T.bodies();
     ok('N5 P# の頂点が変わった作業ファイルは、「指す図形が変わりました」で止まる', /指す図形が変わりました/.test(rows[1]) && !/指す図形が変わりました/.test(rows[0]), (rows[1] || '').slice(0, 120));
+
+    // --- N6: 【見直しの指摘】受け取ったときには使えなかった P# が、あとで使えるようになっても、黙って確定で作らない
+    {
+      const { crossViewDxf: mk, Dxf } = require('./_dxf_writer.js');
+      const d2 = mk(); d2.layer('OTHER');
+      d2.add(Dxf.rect('OTHER', 7000, 0, 300, 500));
+      const p2 = path.join(OUT, 'cross_views_other.dxf'); fs.writeFileSync(p2, d2.toString());
+      await T.loadDxf(p2);
+      await page.evaluate(() => { const c = [...document.querySelectorAll('.chk-layer')].find((x) => x.dataset.layer === 'OTHER'); c.checked = false; c.dispatchEvent(new Event('change')); });
+      await page.evaluate(() => document.getElementById('btnApplyFilterRedetect').click()); await page.waitForTimeout(900);
+      await page.click('#btnCopyAttachPrompt');
+      await page.waitForFunction(() => /コピー完了/.test(document.getElementById('attach-status').textContent), null, { timeout: 15000 });
+      ok('N6 Ⓑ だけを押したとき、① の済み印は付かない（① の指示文はコピーしていない）', !/✓/.test(await page.locator('#btnCopyV8Prompt').innerText()) && /✓/.test(await page.locator('#btnCopyAttachPrompt').innerText()), await page.locator('#btnCopyV8Prompt').innerText());
+      ok('N6 非表示にしたレイヤーの線は、Ⓑ の指示文の件数にも入らない（線 31 本のまま）', /lines 31 本/.test(S.lastPrompt));
+      const xid2 = (await T.copyPrompt()).xid;
+      // 非表示のレイヤーの線が無い所を囲む形（図面の範囲の外）を、確定として答える
+      const P_FAR = { id: 'P1', points: [[7100, 0], [7250, 0], [7250, 400], [7100, 400]], note: '離れた箱（線は一部だけ）' };
+      await T.paste(recipeOf({ scaleBasis: '正面図の全長 2,000 ÷ S1.wRaw 2000 = 1.0', originLoopId: 'S1', extractionId: xid2, flanges: [], shapes: [P_FAR], bodies: [{ name: '離れた箱', kind: 'EXTRUDE_LOOP', sourceId: 'P1', workPlane: 'XZ', xMm: 7100, yMm: 0, zStartMm: 0, extrudeMm: 100, isAssumed: false }] }));
+      await page.waitForTimeout(800);
+      let rw = await T.bodies();
+      ok('N6 図面の範囲の外の P# は、受け取ったときは使えない（3D を作らない）', /AI が座標で答えた形 P1 は使えません/.test(rw.join(' ') + S.ui.join(' ')), (rw[0] || '').slice(0, 160));
+      // レイヤーを表示に戻す → P1 は使える形になるが、辺の 2 本は図面に線が無い
+      await page.evaluate(() => { const c = [...document.querySelectorAll('.chk-layer')].find((x) => x.dataset.layer === 'OTHER'); c.checked = true; c.dispatchEvent(new Event('change')); });
+      await page.evaluate(() => document.getElementById('btnApplyFilterRedetect').click()); await page.waitForTimeout(1200);
+      rw = await T.bodies();
+      ok('N6 【安全】レイヤーを戻して P# が使えるようになっても、その部品は「指す図形が変わりました」で止まる（確定のまま 3D にしない）', /指す図形が変わりました/.test(rw[0]), (rw[0] || '').slice(0, 200));
+      await page.click('#btnBuild3D'); await page.waitForTimeout(900);
+      ok('N6 【安全】そのまま「3D を作る」を押しても、作らない', /3D にできない部品/.test(await T.status()), await T.status());
+      // 指紋を消した作業ファイル（手で書き換えたもの）も、同じく止まる
+      const [dlW2] = await Promise.all([page.waitForEvent('download'), page.click('#btnSaveWork')]);
+      const w2 = path.join(OUT, 'cross_work_nosig.json'); await dlW2.saveAs(w2);
+      const wk = JSON.parse(fs.readFileSync(w2, 'utf8'));
+      wk.v8Recipe.bodies.forEach((b) => { delete b.refSig; b.isAssumed = false; });
+      fs.writeFileSync(w2, JSON.stringify(wk));
+      await page.setInputFiles('#projectFileInput', w2); await page.waitForTimeout(1500);
+      rw = await T.bodies();
+      ok('N6 【安全】指紋（refSig）を消して「確定」に書き換えた作業ファイルの部品は、止まる', /指す図形が変わりました/.test(rw[0]), (rw[0] || '').slice(0, 200));
+    }
+
+    // --- N7: 【見直しの指摘】原点にした P# に、図面に無い辺がある → 仮定の一覧に書く
+    {
+      await T.loadDxf(CROSS_DXF);
+      const xid3 = (await T.copyPrompt()).xid;
+      const n1 = (await page.evaluate(() => window.__done)).length;
+      await T.paste(recipeOf({ scaleBasis: '正面図の全長 2,000 ÷ S1.wRaw 2000 = 1.0', originLoopId: 'P1', extractionId: xid3, flanges: [], shapes: [{ id: 'P1', points: [[50, 100], [900, 100], [900, 600], [50, 600]], note: '左に 50 はみ出した形' }], bodies: [{ name: '本体', kind: 'EXTRUDE_LOOP', sourceId: 'P1', workPlane: 'XZ', xMm: 0, yMm: 0, zStartMm: 0, extrudeMm: 100, isAssumed: false }] }));
+      await page.waitForFunction((n) => window.__done.length > n, n1, { timeout: 180000 });
+      await page.waitForTimeout(400);
+      ok('N7 原点にした P# に図面に無い辺があるとき、仮定の一覧に「原点にした形…」を書く。部品は仮定モデル', /原点にした形（AI が座標で答えた形）に、図面の線に乗っていない辺があります/.test(await page.locator('#card-step3').innerText()) && /仮定モデル/.test((await T.bodies())[0]), (await T.bodies())[0].slice(0, 120));
+    }
     ok('N ページのエラー 0 件・外部への通信 0 件', S.errors.length === 0 && S.ext.length === 0, S.errors.concat(S.ext).join(' | '));
     await T.ctx.close();
   });

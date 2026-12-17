@@ -32,7 +32,7 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
 // ===== 1. 図面の線との照らし合わせ =====
 {
   const m = G.createDrawingMatcher(ents, 0.05);
-  ok("索引: 直線 14 本・円弧 1 本・円 1 個。文字は入れない。許容差は、図面の対角の 0.02%（約 1.0）", m.primCount === 16 && near(m.tol, Math.hypot(5100, 1100) * 2e-4, 1e-9), [m.primCount, m.tol]);
+  ok("索引: 直線 14 本・円弧 1 本・円 1 個。文字は入れない。許容差は、線をつなぐ許容差の 2 倍（0.1）", m.primCount === 16 && near(m.tol, 0.1, 1e-12), [m.primCount, m.tol]);
   const sh = (pts) => G.buildAiShapeItem("P1", pts, m);
 
   let r = sh([[100, 100], [1700, 100], [1700, 1100], [100, 1100]]);
@@ -53,10 +53,70 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
   ok("線が途中までしか無い辺（300〜700 だけ線がある辺を 1100 まで延ばした）は、図面に無い辺とする", r.ok && r.item.offEdges >= 2, r.ok ? r.item.offEdges : r.error);
 
   r = sh([[105, 100], [1700, 100], [1700, 1100], [105, 1100]]);
-  ok("図面の線から 5 ずれた辺は、図面に無い辺とする（許容差は約 1）", r.ok && r.item.offEdges === 1, r.ok ? r.item.offEdges : r.error);
+  ok("図面の線から 5 ずれた辺は、図面に無い辺とする", r.ok && r.item.offEdges === 1, r.ok ? r.item.offEdges : r.error);
 
-  r = sh([[100.4, 100], [1700, 100.3], [1700, 1100], [100.4, 1100]]);
-  ok("許容差の中のずれ（0.4。座標の丸めなど）は、図面の線の上とみなす", r.ok && r.item.offEdges === 0, r.ok ? r.item.offEdges : r.error);
+  r = sh([[100.04, 100], [1700, 100.03], [1700, 1100], [100.04, 1100]]);
+  ok("許容差の中のずれ（0.04。座標の丸めなど）は、図面の線の上とみなす", r.ok && r.item.offEdges === 0, r.ok ? r.item.offEdges : r.error);
+  r = sh([[100.4, 100], [1700, 100], [1700, 1100], [100.4, 1100]]);
+  ok("許容差を超えるずれ（0.4）は、図面に無い辺とする（座標を丸めた答えは、仮定になる）", r.ok && r.item.offEdges >= 1, r.ok ? r.item.offEdges : r.error);
+
+  // --- 見直しで見つかった穴の再発防止（V8.15）
+  // (1) 辺の「割合」では見ない: 長い辺でも、線の無い所（開口・切り欠き）をまたいだら、図面に無い辺
+  for (const [W, gap] of [[1000, 10], [1000, 28], [20000, 200], [20000, 580]]) {
+    const es = [line(0, 0, W / 2 - gap / 2, 0), line(W / 2 + gap / 2, 0, W, 0), line(W, 0, W, 500), line(W, 500, 0, 500), line(0, 500, 0, 0)];
+    const q = G.buildAiShapeItem("P1", [[0, 0], [W, 0], [W, 500], [0, 500]], G.createDrawingMatcher(es, 0.05));
+    ok(`【安全】長さ ${W} の辺が、幅 ${gap} の開口（線が無い所）をまたぐ: 図面に無い辺 1 本`, q.ok && q.item.offEdges === 1, q.ok ? q.item.offEdges : q.error);
+  }
+  {
+    // 幅 970 で描かれた四角。x=1000 には隣の部品の線。幅 1000 と答えた形は、上下の辺が線の無い所を通る
+    const es = [...rect(0, 0, 970, 500), line(1000, -200, 1000, 700)];
+    const q = G.buildAiShapeItem("P1", [[0, 0], [1000, 0], [1000, 500], [0, 500]], G.createDrawingMatcher(es, 0.05));
+    ok("【安全】幅 970 の四角を、隣の線まで広げて幅 1000 と答えた形: 上下の辺は図面に無い辺", q.ok && q.item.offEdges === 2, q.ok ? q.item.offEdges : q.error);
+  }
+  {
+    // 線の切れ目が、許容差の中（0.05）なら、つながっているものとして扱う
+    const es = [line(0, 0, 500, 0), line(500.05, 0, 1000, 0), line(1000, 0, 1000, 500), line(1000, 500, 0, 500), line(0, 500, 0, 0)];
+    const q = G.buildAiShapeItem("P1", [[0, 0], [1000, 0], [1000, 500], [0, 500]], G.createDrawingMatcher(es, 0.05));
+    ok("線の切れ目が許容差の中（0.05）なら、図面の線の上", q.ok && q.item.offEdges === 0, q.ok ? q.item.offEdges : q.error);
+  }
+  // (2) 許容差は、図の大きさに合わせて広がらない
+  {
+    const es = [...rect(0, 0, 1000, 500), line(500000, 0, 500010, 0)];
+    const mm = G.createDrawingMatcher(es, 0.05);
+    const q = G.buildAiShapeItem("P1", [[-60, -60], [1060, -60], [1060, 560], [-60, 560]], mm);
+    ok("【安全】遠くに図形が 1 つあっても、許容差は 0.1 のまま。四角を 60 太らせた形は、4 辺とも図面に無い辺", near(mm.tol, 0.1, 1e-12) && q.ok && q.item.offEdges === 4, [mm.tol, q.ok ? q.item.offEdges : q.error]);
+    const c = G.buildAiShapeItem("P2", [[0, 0], [940, 0], [1000, 60], [1000, 500], [0, 500]], mm);
+    ok("【安全】描かれていない面取り（60×60）を足した形: 面取りの辺は図面に無い辺", c.ok && c.item.offEdges === 1, c.ok ? c.item.offEdges : c.error);
+  }
+  {
+    const es = [...rect(0, 0, 25000, 17000), ...rect(5000, 5000, 1000, 6)];
+    const mm = G.createDrawingMatcher(es, 0.05);
+    const q = G.buildAiShapeItem("P1", [[5000, 4996], [6000, 4996], [6000, 5010], [5000, 5010]], mm);
+    ok("【安全】大きい図（25000×17000）でも、厚さ 6 の板を 14 と答えた形は、図面に無い辺になる", q.ok && q.item.offEdges === 4, [mm.tol, q.ok ? q.item.offEdges : q.error]);
+  }
+  {
+    // 単位がメートルの小さい図（3.0×1.5）: 許容差は図の大きさの 0.02% まで
+    const es = rect(0, 0, 3, 1.5);
+    const mm = G.createDrawingMatcher(es, 0.05);
+    const q = G.buildAiShapeItem("P1", [[-0.03, -0.03], [3.03, -0.03], [3.03, 1.53], [-0.03, 1.53]], mm);
+    const q0 = G.buildAiShapeItem("P1", [[0, 0], [3, 0], [3, 1.5], [0, 1.5]], mm);
+    ok("【安全】小さい図（3.0×1.5）では、許容差も小さい。0.03 太らせた形は図面に無い辺、線どおりの形は図面の線の上", mm.tol < 0.001 && q.ok && q.item.offEdges === 4 && q0.ok && q0.item.offEdges === 0, [mm.tol, q.ok ? q.item.offEdges : q.error]);
+  }
+  // (2b) 実際の外形図で見つかった形: 板厚を表す 2 本の平行線（間隔 0.046。許容差より狭い）のあいだを、
+  //      外形が斜めに渡る短い辺（長さ 0.4）。ずれは許容差の中なので、図面の線の上
+  {
+    const es = [line(0, 0, 100.354, 0), line(0, 0.046, 100.3, 0.046), line(100, -35, 100, 0), line(99.6, 0.046, 99.6, 25), line(100, -35, 60, -35), line(60, -35, 60, 25), line(60, 25, 99.6, 25)];
+    const q = G.buildAiShapeItem("P1", [[100, -35], [100, 0], [99.6, 0.046], [99.6, 25], [60, 25], [60, -35]], G.createDrawingMatcher(es, 0.05));
+    ok("板厚の 2 本線（間隔 0.046）のあいだを斜めに渡る短い辺は、図面の線の上（ずれは許容差の中）", q.ok && q.item.offEdges === 0, q.ok ? q.item.offEdges : q.error);
+  }
+  // (3) 交わるだけの線は、数えない（線が込み入った所を通る辺）
+  {
+    const es = [...rect(0, 0, 1000, 500)];
+    for (let k = 0; k <= 5000; k++) es.push(line(200 + k * 0.12, 100, 200 + k * 0.12, 400)); // 0.12 おきの縦線（ハッチングのような所）
+    const mm = G.createDrawingMatcher(es, 0.05);
+    const q = G.buildAiShapeItem("P1", [[200, 100], [800, 100], [800, 250], [200, 250]], mm);
+    ok("【安全】細かい縦線の集まりを横切る辺（y=250）は、線に沿っていないので、図面に無い辺", q.ok && q.item.offEdges >= 1 && q.item.loop.some((sg) => sg.offDrawing && near(sg.start.y, 250) && near(sg.end.y, 250)), q.ok ? q.item.offEdges : q.error);
+  }
 
   // 円弧をなぞる: 15° 以下の間隔ならよい。粗い間隔は、図面に無い辺になる
   r = sh([[3000, 0], [4000, 0], ...onArc(3500, 500, 500, 0, 180, 12)]);
@@ -100,6 +160,15 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
   let offSum = 0;
   for (let k = 0; k < 60; k++) { const q = G.buildAiShapeItem("P" + (k + 1), [[k * 50, 0], [k * 50 + 40, 0], [k * 50 + 40, 2000], [k * 50, 2000]], mb); if (q.ok) offSum += q.item.offEdges; }
   ok("線 20,000 本の図面で、索引づくりと 60 個の形の照らし合わせが 3 秒以内", Date.now() - t0 < 3000 && offSum > 0, [Date.now() - t0, offSum]);
+  {
+    // 見直しの指摘: 線が 1 か所に集まった図（線に分解された文字・ロゴ）で、照らし合わせに時間がかかった
+    const cl = [...rect(0, 0, 10000, 7000)];
+    let sd = 12345; const rnd = () => (sd = (sd * 1103515245 + 12345) % 2147483648) / 2147483648;
+    for (let i = 0; i < 50000; i++) { const x = 4000 + rnd() * 300, y = 3000 + rnd() * 300; cl.push(line(x, y, x + (rnd() - 0.5) * 6, y + (rnd() - 0.5) * 6)); }
+    const t1 = Date.now(), mc = G.createDrawingMatcher(cl, 0.05);
+    for (let k = 0; k < 20; k++) { const pts = []; for (let i = 0; i < 600; i++) { const a = (i / 600) * Math.PI * 2; pts.push([4150 + 140 * Math.cos(a), 3150 + (100 + k) * Math.sin(a)]); } G.buildAiShapeItem("P" + (k + 1), pts, mc); }
+    ok("短い線 50,000 本が 1 か所に集まった図で、600 頂点の形 20 個の照らし合わせが 4 秒以内", Date.now() - t1 < 4000, Date.now() - t1);
+  }
 }
 
 // ===== 2. 回答の shapes の読み取り =====
@@ -141,12 +210,22 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
   ok("図面データ: 円弧は [中心x, 中心y, 半径, 始まり, 終わり, 線種]（反時計回り）。円は [中心x, 中心y, 半径, 線種]", d.arcs.some((a) => a.slice(0, 5).join() === "3500,500,500,0,180") && d.arcs.length === 1 + polyPrims.filter((q) => q.type === "ARC").length && d.circles.length === 1 && d.circles[0].slice(0, 3).join() === "5000,500,100", [d.arcs, d.circles]);
   const pa = d.arcs.find((a) => a[0] === 6500 && a[1] === 200);
   ok("図面データ: ポリラインのふくらみ（bulge）の円弧も、中心・半径・角度で入る（半円: 中心 (6500,200)・半径 200・270°→90°）", Boolean(pa) && near(pa[2], 200, 1e-3) && near(pa[3], 270, 1e-3) && near(pa[4], 90, 1e-3), pa);
-  ok("図面データ: 線種の名前を番号で引ける（隠れ線の見分け用）", d.linetypes.includes("CONTINUOUS") && d.linetypes.includes("HIDDEN2") && d.lines.every((l) => Number.isInteger(l[4]) && l[4] < d.linetypes.length) && d.linetypes[pa[5]] === "HIDDEN2", d.linetypes);
+  ok("図面データ: 線種は、種類にまとめて番号で引ける（隠れ線の見分け用。HIDDEN2 → HIDDEN）", d.linetypes.includes("CONTINUOUS") && d.linetypes.includes("HIDDEN") && !d.linetypes.includes("HIDDEN2") && d.lines.every((l) => Number.isInteger(l[4]) && l[4] < d.linetypes.length) && d.linetypes[pa[5]] === "HIDDEN", d.linetypes);
+  {
+    // 見直しの指摘: 線種の名前は、図面を描いた側が自由に付けられる文字。名前そのものは渡さない
+    const es = [...rect(0, 0, 100, 100), line(0, 50, 100, 50, { effectiveLinetype: "ACME客先A_配管" }), line(0, 60, 100, 60, { effectiveLinetype: "JIS_08_15" }), line(0, 70, 100, 70, { effectiveLinetype: "CENTER2" }), arc(50, 50, 20, 30, 390)];
+    const st = G.detectV6Structure(es, 0.05);
+    const pk = BR.buildV8PromptPackage({ v6Struct: st, visibleTexts: [], masterKeys: [], extractionId: "X9-lt", attachMode: true, visibleEntities: es, dataFileName: "drawing_data_X9-lt.txt" });
+    const dd = JSON.parse(pk.dataText);
+    ok("【社外に出る情報】線種の名前そのもの（自由に付けられる文字）は、図面データにも指示文にも入れない（OTHER にまとめる）", !/ACME|客先A|JIS_08_15|CENTER2/.test(pk.dataText + pk.promptText) && dd.linetypes.includes("OTHER") && dd.linetypes.includes("CENTER"), dd.linetypes);
+    ok("一周する円弧（始まりと終わりが同じ角度）は、円として入れる（長さ 0 の円弧に読めないように）", dd.arcs.every((a) => a[3] !== a[4]) && dd.circles.some((c) => c[0] === 50 && c[1] === 50 && c[2] === 20), [dd.arcs, dd.circles]);
+  }
   ok("図面データ: 入れていない種類の図形（楕円など）の数を知らせる", /このファイルに入れていない種類の図形が 1 個/.test(d.meta.fileNotes) && pkg.attachCounts.skippedKinds === 1, d.meta.fileNotes);
   const s1 = d.viewOutlines.find((o) => o.id === "S1");
   ok("図面データ: 輪郭（L# / S# / R#）は、大きさと頂点 pts 付き", d.bodyLoops.every((l) => Array.isArray(l.pts) && l.pts.length >= 3) && Boolean(s1) && s1.pts.length === s1.segs && d.regions.every((q) => q.pts.length >= 3 && typeof q.in === "string"), s1);
   ok("図面データ: 文字は位置付きで入る。レイヤー名・図形の番号（entityId）は入れない", d.drawingTexts.some((t) => t.text === "正面図" && t.x === 800) && !/"layer"|entityId|"e\d+"/.test(pkg.dataText));
   ok("図面データの件数を返す", pkg.attachCounts.lines === d.lines.length && pkg.attachCounts.arcs === d.arcs.length && pkg.attachCounts.circles === 1 && pkg.attachCounts.dimLines === 1 && pkg.attachCounts.cut === 0);
+  ok("添付用の指示文に、ファイルの件数を書く（AI が、最後まで読めたかを数で確かめられる）", pkg.promptText.includes(`lines ${d.lines.length} 本・arcs ${d.arcs.length} 本・circles ${d.circles.length} 個・dimLines ${d.dimLines.length} 本・drawingTexts ${d.drawingTexts.length} 件`) && /合わないときは、ファイルを最後まで読めていません/.test(pkg.promptText));
 
   const pr = pkg.promptText;
   ok("添付用の指示文: ツールの指示文の目印・ファイル名・照合用の番号が入り、図面のデータは入らない", pr.includes(BR.V8_PROMPT_MARKER) && pr.includes("drawing_data_X9-abc.txt") && pr.includes('"extractionId": "X9-abc"') && !/【DXF抽出サマリJSON】/.test(pr) && !/"bodyLoops"/.test(pr) && !/正面図"/.test(pr) && pr.length < base.promptText.length + 4000);

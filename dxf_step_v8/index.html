@@ -1340,6 +1340,7 @@
       return Boolean(it) && it.aiShape === true && it.offEdges > 0;
     }
     const AI_SHAPE_ASSUMPTION = "AI が座標で答えた形のうち、図面の線に乗っていない辺のあるものを使っている部品があります（図面に無い線を含むため、仮定モデルとして扱います。2D の黄色い点線の所を確かめてください）";
+    const AI_ORIGIN_ASSUMPTION = "原点にした形（AI が座標で答えた形）に、図面の線に乗っていない辺があります。原点（平面図から作る部品の置き場所の基準）が、図面に無い角になっていないか、3D の部品どうしの位置を確かめてください";
     const GAP_ASSUMPTION = "線のすき間をツールがまっすぐ結んでふさいだ形を使っている部品があります（図面に無い線を足しているため、仮定モデルとして扱います）";
     /**
      * 【安全】すき間をふさいだ形から作る部品は、AI が確定と答えていても仮定モデルにする
@@ -1356,6 +1357,8 @@
       const loopBodies = (r.bodies || []).filter((b) => b.kind === "EXTRUDE_LOOP");
       if (loopBodies.some((b) => isGapClosedShape(b.sourceId) && !isOffDrawingAiShape(b.sourceId)) && Array.isArray(r.assumptions) && !r.assumptions.includes(GAP_ASSUMPTION)) r.assumptions.push(GAP_ASSUMPTION);
       if (loopBodies.some((b) => isOffDrawingAiShape(b.sourceId)) && Array.isArray(r.assumptions) && !r.assumptions.includes(AI_SHAPE_ASSUMPTION)) r.assumptions.push(AI_SHAPE_ASSUMPTION);
+      // 原点にした形が、図面の線に乗っていない辺のある P#: 原点（全体の置き場所の基準）も、図面に無い角かもしれない
+      if (r.originLoopId && isOffDrawingAiShape(r.originLoopId) && Array.isArray(r.assumptions) && !r.assumptions.includes(AI_ORIGIN_ASSUMPTION)) r.assumptions.push(AI_ORIGIN_ASSUMPTION);
       return n;
     }
     /** 現在の抽出結果に対して、レシピ各部品の参照IDの指紋を記録する（レシピ受信時・手動追加時） */
@@ -1380,10 +1383,15 @@
       let stale = 0;
       for (const part of [...r.bodies, ...r.flanges]) {
         const id = partRefId(part);
-        part.refStale = Boolean(id && part.refSig && !refSigMatches(part.refSig, findV6Item(id)));
+        // 指紋が無い（＝受け取ったとき・保存したときには、その番号の図形が無かった・使えなかった）のに、いまは図形が有る:
+        // AI も人も見ていない図形を指すことになるので、これも「指す図形が変わった」として止める
+        // （例: 非表示のレイヤーを表示に戻したら、使えなかった P# が使えるようになった。指紋を消した作業ファイル）
+        const item = id ? findV6Item(id) : null;
+        part.refStale = Boolean(id && (part.refSig ? !refSigMatches(part.refSig, item) : item));
         if (part.refStale) stale++;
       }
-      r.originStale = Boolean(r.originLoopId && r.originSig && !refSigMatches(r.originSig, findV6Item(r.originLoopId)));
+      const origItem = r.originLoopId ? findV6Item(r.originLoopId) : null;
+      r.originStale = Boolean(r.originLoopId && (r.originSig ? !refSigMatches(r.originSig, origItem) : origItem));
       if (r.originStale) stale++;
       return stale;
     }
@@ -1681,7 +1689,7 @@
         nextActionBanner.textContent = "縮尺が決まっていません。「3. 内容を確認する」の「縮尺倍率 k」を入れてください";
         pinnedGateNote.textContent = "縮尺倍率 k（実物の寸法 ÷ 図面データ上の長さ）を入れると 3D を作れます。";
       } else if (!hasAnyPart || !hasScale) {
-        nextActionBanner.textContent = handoff.prompt || handoff.png
+        nextActionBanner.textContent = handoff.prompt || handoff.png || handoff.attachPrompt
           ? "AI に貼り付けて、返ってきた回答を「コピー」してください"
           : "「1. AI に渡す」の ① と ② を AI（Copilot / Claude）に渡してください";
         pinnedGateNote.textContent = "AI の回答を受け取る（または部品を手で追加する）と 3D を作れます。";
@@ -1718,7 +1726,7 @@
       // 進み具合（1〜5）とカードの自動開閉
       const stDone = [
         hasDxf,
-        hasDxf && (handoff.prompt || handoff.png || hasAnyPart),
+        hasDxf && (handoff.prompt || handoff.png || handoff.attachPrompt || hasAnyPart),
         hasDxf && hasAnyPart && hasScale,
         builtOk,
         builtOk && stepSavedRevision === cadBuildState.revision
@@ -2465,7 +2473,8 @@
       document.getElementById("btnCopyV8Prompt").textContent = handoff.prompt ? "① 指示文をコピー ✓（もう一度コピーできます）" : "① 指示文をコピー";
       document.getElementById("btnDownloadPng").textContent = handoff.png ? "② 図を保存 ✓" : "② 図を保存";
       document.getElementById("btnSaveAiData").textContent = handoff.data ? "Ⓐ 図面データを保存 (.txt) ✓" : "Ⓐ 図面データを保存 (.txt)";
-      if (!handoff.data && !handoff.prompt) document.getElementById("attach-status").textContent = "";
+      document.getElementById("btnCopyAttachPrompt").textContent = handoff.attachPrompt ? "Ⓑ 添付用の指示文をコピー ✓" : "Ⓑ 添付用の指示文をコピー";
+      if (!handoff.data && !handoff.attachPrompt) document.getElementById("attach-status").textContent = "";
     }
 
     /** いまの表示条件で、AI に渡す指示文を作る（表示条件を変えた直後なら、先に番号を付け直す） */
@@ -2549,7 +2558,7 @@
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         st.innerHTML = `<span class="badge-warn">ファイル保存</span> コピーできなかったため v8_ai_prompt_attach.txt に保存しました。メモ帳で開き、全部を選んで AI に貼り付けてください。`;
       }
-      handoff.prompt = true; refreshHandoffMarks(); evaluateV8Gates();
+      handoff.attachPrompt = true; refreshHandoffMarks(); evaluateV8Gates();
     });
 
     document.getElementById("btnPreviewHandoff").addEventListener("click", async () => {
@@ -2574,7 +2583,7 @@
           <div class="preview-box" id="previewTexts">${escapeHtml(textList.join(" ／ ") || "（なし）")}</div>
           <strong style="display:block; margin-top:8px;">② 指示文の全文（${pkg.charCount.toLocaleString()} 文字。数値だけの座標と、上の文字が入っています）</strong>
           <div class="preview-box" id="previewPrompt">${escapeHtml(pkg.promptText)}</div>
-          <div class="note" style="margin-top:8px;"><strong>「Ⓐ 図面データを保存 (.txt)」を使うとき</strong>: そのファイルには、上の ① の文字の全部と、表示中の線・円弧・円の全部の座標、線種の名前が入ります（外しているレイヤー・範囲・表題欄、レイヤー名、図面のファイル名は入りません）。</div>
+          <div class="note" style="margin-top:8px;"><strong>「Ⓐ 図面データを保存 (.txt)」を使うとき</strong>: そのファイルには、上の ① の文字の全部と、表示中の線・円弧・円の全部の座標、線種の種類（実線・隠れ線・中心線など。名前そのものは入りません）が入ります（外しているレイヤー・範囲・表題欄、レイヤー名、図面のファイル名は入りません）。</div>
           <strong style="display:block; margin-top:8px;">③ 番号付きの図（「${escapeHtml(document.getElementById("selPngScope").selectedOptions[0].textContent)}」）</strong>
           ${imgHtml}`
       });

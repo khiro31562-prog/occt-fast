@@ -335,6 +335,35 @@ const VERSION = (fs.readFileSync(path.join(APP, 'dxf_worker.js'), 'utf8').match(
     await paste('```json\n' + JSON.stringify(recipe, null, 2) + '\n```');
     await waitBuilt();
     await shot('27_cross_views_3d');
+
+    // ---- 28〜29. ファイルを添付できる AI 向け（V8.15）: Ⓐ Ⓑ のボタンと、AI が座標で答えた形 P#
+    await openCard('card-step1');
+    await page.locator('#attach-box').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await shot('28_attach_box', '#attach-box', 10);
+    const recipeP = {
+      schema: 'v8_recipe', extractionId: payload.meta.extractionId, unit: 'mm', scale: 1,
+      scaleBasis: '正面図の全長の寸法 2000 ÷ S1 の図面上の幅 2000 = 1.0', originLoopId: 'S1',
+      shapes: [
+        { id: 'P1', points: [[100, 100], [1700, 100], [1700, 1100], [100, 1100]], note: '本体（正面図）' },
+        { id: 'P2', points: [[1700, 300], [2000, 300], [2000, 700], [1700, 1000]], note: '斜めのダクト（正面図）' },
+        { id: 'P3', points: [[100, 100], [900, 100], [900, 600], [100, 600]], note: '本体の下半分（上の辺は図面に無い）' }
+      ],
+      bodies: [
+        { name: '本体', kind: 'EXTRUDE_LOOP', sourceId: 'P1', workPlane: 'XZ', xMm: 100, yMm: 0, zStartMm: 100, extrudeMm: 800, color: '#cbd5e1', isAssumed: false, reason: '正面図の本体の形 P1 を、側面図の幅 800 だけ奥へ' },
+        { name: 'ダクト', kind: 'EXTRUDE_LOOP', sourceId: 'P2', workPlane: 'XZ', xMm: 1700, yMm: 200, zStartMm: 300, extrudeMm: 400, color: '#94a3b8', isAssumed: false, reason: '正面図のダクトの形 P2 を奥へ 400' },
+        { name: '下半分', kind: 'EXTRUDE_LOOP', sourceId: 'P3', workPlane: 'XZ', xMm: 100, yMm: 900, zStartMm: 100, extrudeMm: 100, color: '#fde68a', isAssumed: false, reason: '説明用。上の辺が図面に無い形' }
+      ],
+      flanges: []
+    };
+    await paste('```json\n' + JSON.stringify(recipeP, null, 2) + '\n```');
+    await waitBuilt();
+    await page.locator('#chkShowRegions').uncheck().catch(() => {});
+    await page.click('#btnLayout2D'); await page.waitForTimeout(700);
+    await page.click('#btnFitView').catch(() => {}); await page.waitForTimeout(500);
+    await shot('29_ai_shapes_2d');
+    await page.locator('#chkShowRegions').check().catch(() => {});
+    await page.click('#btnLayoutSplit'); await page.waitForTimeout(300);
   }
 
   // ---- 21. index.html を直接開いたときの案内（黒い窓を通さない file:// で開く）

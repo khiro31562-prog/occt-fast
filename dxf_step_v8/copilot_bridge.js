@@ -258,7 +258,17 @@ export function buildV8PromptPackage({
   if (A) {
     const r4 = (n) => (Number.isFinite(n) ? Number(n.toFixed(4)) : null);
     const ltNames = [];
-    const ltIdx = (ent) => { const nm = String(ent.effectiveLinetype || ent.linetype || "CONTINUOUS").replace(/[\u0000-\u001f\u007f-\u009f`]/g, " ").slice(0, 40); let i = ltNames.indexOf(nm); if (i < 0) { i = ltNames.length; ltNames.push(nm); } return i; };
+    // 線種は、名前そのもの（図面を描いた側が自由に付けられる文字）ではなく、種類にまとめて入れる
+    const ltKind = (raw) => {
+      const s = String(raw || "").toUpperCase();
+      if (s === "" || /CONTINUOUS|BYLAYER|BYBLOCK|SOLID|実線/.test(s)) return "CONTINUOUS";
+      if (/HIDDEN|隠れ|かくれ/.test(s)) return "HIDDEN";
+      if (/CENTER|中心|一点鎖/.test(s)) return "CENTER";
+      if (/PHANTOM|想像|二点鎖/.test(s)) return "PHANTOM";
+      if (/DASH|DOT|破線|点線/.test(s)) return "DASHED";
+      return "OTHER";
+    };
+    const ltIdx = (ent) => { const nm = ltKind(ent.effectiveLinetype || ent.linetype); let i = ltNames.indexOf(nm); if (i < 0) { i = ltNames.length; ltNames.push(nm); } return i; };
     const lines = [], arcs = [], circles = [], dimLines = [];
     let skippedKinds = 0, cut = 0;
     const room = () => lines.length + arcs.length + circles.length + dimLines.length < V8_ATTACH_MAX_PRIMS;
@@ -284,6 +294,8 @@ export function buildV8PromptPackage({
           // 始点 → 終点が反時計回りになるようにそろえる
           const s = pr.cw ? pr.end : pr.start, e = pr.cw ? pr.start : pr.end;
           const deg = (q) => { const d = (Math.atan2(q.y - pr.center.y, q.x - pr.center.x) * 180) / Math.PI; return r4(d < 0 ? d + 360 : d); };
+          // 始まりと終わりが同じ角度の円弧（一周）は、円として入れる（角度が同じだと、長さ 0 の円弧に読めてしまう）
+          if (deg(s) === deg(e)) { circles.push([r4(pr.center.x), r4(pr.center.y), r4(pr.radius), ltIdx(ent)]); continue; }
           arcs.push([r4(pr.center.x), r4(pr.center.y), r4(pr.radius), deg(s), deg(e), ltIdx(ent)]);
         } else if (pr.type === "LINE") {
           if (isDim) dimLines.push([r4(pr.start.x), r4(pr.start.y), r4(pr.end.x), r4(pr.end.y)]);
@@ -304,7 +316,7 @@ export function buildV8PromptPackage({
         ...payload.meta,
         note: "図面の、画面に表示中の線・円弧・円・文字の全部。座標と長さは、図面上の値（縮尺を掛ける前）。" +
           "lines=[x1,y1,x2,y2,線種番号]、arcs=[中心x,中心y,半径,始まりの角度,終わりの角度,線種番号]（角度は度。始まりから終わりへ反時計回り）、circles=[中心x,中心y,半径,線種番号]、" +
-          "dimLines=[x1,y1,x2,y2]（寸法線・寸法補助線・引出線。形の線ではない）、linetypes=線種番号の名前（HIDDEN などは隠れ線、CENTER などは中心線）。" +
+          "dimLines=[x1,y1,x2,y2]（寸法線・寸法補助線・引出線。形の線ではない）、linetypes=線種番号の種類（CONTINUOUS=実線、HIDDEN=隠れ線、CENTER=中心線、PHANTOM=想像線、DASHED=破線・点線、OTHER=そのほか）。" +
           "bodyLoops / viewOutlines / regions は、ツールが見つけた輪郭（L# / S# / R#）。pts は頂点（1 周分。arcSegs があるものは円弧を含み、pts は円弧の両端だけ）。" +
           "nozzleGroups=円（N#）、tables=表（T#）、drawingTexts=図面の文字（x, y は文字の基準点）。",
         ...(fileNotes.length > 0 ? { fileNotes: fileNotes.join(" / ") } : {})
@@ -332,6 +344,7 @@ export function buildV8PromptPackage({
       "",
       "【最初に確かめること】",
       "- ファイルを最後まで読み込めて、プログラムを実行できることを確かめてください。読み込めない、またはプログラムを実行できない場合は、レシピを作らずに、そのことだけを答えてください（目で読んだ一部分や、推測から作らないこと）。",
+      ...(attachCounts ? [`- このファイルには、lines ${attachCounts.lines} 本・arcs ${attachCounts.arcs} 本・circles ${attachCounts.circles} 個・dimLines ${attachCounts.dimLines} 本・drawingTexts ${textsSummary.length} 件 が入っています。プログラムで数えて、この数と合うことを確かめてください。合わないときは、ファイルを最後まで読めていません。レシピを作らずに、数えた結果だけを答えてください。`] : []),
       "",
       "【添付ファイル（図面データ）の中身】",
       "- 1 つの JSON です。Python なら json.load で読めます。項目の意味は meta.note に書いてあります。",
@@ -369,7 +382,7 @@ export function buildV8PromptPackage({
     ...(A ? [
       "A-2. 自分で形を決める（shapes の P#）… 合う番号（L# / S# / R#）が無いときは、輪郭の頂点を自分で決めて、レシピの shapes に書く。",
       "   - 書き方: \"shapes\": [{\"id\": \"P1\", \"points\": [[x, y], [x, y], …], \"note\": \"何の形か\"}]。points は 1 周分の頂点を順番に（最後に始点を繰り返さない）。",
-      "   - 座標は、添付ファイルと同じ図面上の座標（縮尺を掛けない）。頂点には、図面の線の端点・交点の座標を、そのまま使うこと（寸法値から計算した座標や、丸めた座標を使わない）。辺は、図面の線の上をなぞること。",
+      "   - 座標は、添付ファイルと同じ図面上の座標（縮尺を掛けない）。頂点には、図面の線の端点・交点の座標を、そのまま使うこと（寸法値から計算した座標や、丸めた座標を使わない。小数は 4 桁まで書く）。辺は、図面の線の上をなぞること。ツールの照らし合わせは厳しく（図面上で 0.1 程度のずれ、または線の無い所を少しでも通る辺は「図面に無い辺」になる）、辺の端から端まで線があることを、プログラムで確かめてから書くこと。",
       "   - 円弧の所は、その円弧の上の点を、中心角 15° 以下の間隔で並べる。",
       `   - id は P1 から順に付ける。${V8_MAX_AI_SHAPES} 個まで。1 つの形は ${V8_MAX_AI_SHAPE_POINTS} 頂点まで。辺どうしが交わる形は使えません。`,
       "   - 使い方は L# / S# / R# と同じ: 部品の sourceId に \"P1\" と書き、workPlane・位置・長さを指定する。",
