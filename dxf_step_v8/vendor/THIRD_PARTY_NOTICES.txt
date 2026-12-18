@@ -1,0 +1,36 @@
+同梱している第三者ライブラリ（V8.4 以降）
+====================================
+
+このフォルダ (vendor) のファイルは、npm レジストリ (registry.npmjs.org) で公開されている
+下記パッケージから取得したものです。ツール本体はこれらを外部サイトから取得せず、
+このフォルダから直接読み込みます。各ライセンス全文は licenses フォルダにあります。
+
+ファイル                                パッケージ / バージョン            ライセンス
+--------------------------------------  ---------------------------------  --------------
+three/three.module.js                   three 0.170.0                      MIT
+three/addons/controls/OrbitControls.js  three 0.170.0 (examples/jsm)       MIT
+replicad.js                             replicad 1.2.2                     MIT
+  （上記に含まれる依存ライブラリ）      flatbush 4.10.0                    ISC
+                                        opentype.js 2.0.0                  MIT
+replicad_single.js / replicad_single.wasm
+                                        replicad-opencascadejs 1.1.0       LGPL-2.1-only
+dxf-parser.js                           dxf-parser 1.1.2                   MIT
+  （上記に含まれる依存ライブラリ）      loglevel 1.9.2                     MIT
+
+加工の有無
+----------
+- three.module.js / OrbitControls.js / replicad_single.js / replicad_single.wasm:
+  パッケージ内のファイルをそのままコピーしています（無改変）。
+- replicad.js / dxf-parser.js:
+  パッケージの ES モジュール版 (dist/replicad.js, dist/index.js) を、依存ライブラリごと
+  esbuild で1ファイルにまとめたものです（内容の変更はなく、結合のみ）。
+
+LGPL-2.1 のライブラリについて
+-----------------------------
+replicad_single.js / replicad_single.wasm は、OpenCASCADE Technology (OCCT) を
+WebAssembly 向けにビルドした replicad-opencascadejs パッケージの成果物で、
+LGPL-2.1 で提供されています（ライセンス全文: licenses/replicad-opencascadejs_LICENSE.txt）。
+- 入手元: npm パッケージ replicad-opencascadejs@1.1.0
+          （ソースは同パッケージの配布元リポジトリ、および OCCT の公開ソースから入手できます）
+- この2ファイルはツール本体とは別ファイルとして読み込まれます。同じ名前のファイルに
+  差し替えることで、利用者が改変版・再ビルド版に入れ替えて使用できます。

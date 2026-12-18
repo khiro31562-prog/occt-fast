@@ -1,0 +1,83 @@
+（これは練習用の「AI の回答」の見本です。sample_tank.dxf 専用です。全体をコピーして、画面の「2. AI の回答を受け取る」の欄に貼り付けます。自動受信が ON のときは、コピーするだけで読み込まれます。）
+
+図面を確認しました。平面図の外周 L1 の幅 3000 と図面寸法 3000 が一致するため、縮尺倍率は 1 です。
+
+```json
+{
+  "schema": "v8_recipe",
+  "unit": "mm",
+  "scale": 1.0,
+  "scaleBasis": "平面図の寸法 3000 ÷ L1 の幅 3000 = 1.0（奥行 1500 ÷ 1500 = 1.0 で一致）",
+  "originLoopId": "L1",
+  "bodies": [
+    {
+      "name": "タンク本体",
+      "kind": "EXTRUDE_LOOP",
+      "sourceId": "L1",
+      "zStartMm": 100,
+      "heightMm": 1200,
+      "isAssumed": false,
+      "reason": "平面図の外周 L1 を、正面図の高さ 1200 で押し出し（脚 100 の上）"
+    },
+    {
+      "name": "脚（左）",
+      "kind": "BOX",
+      "xMm": 400, "yMm": 100, "zMm": 0,
+      "widthMm": 200, "depthMm": 1300, "heightMm": 100,
+      "isAssumed": true,
+      "reason": "注記 3 と正面図の寸法 400・200・100。奥行方向の位置は図面に無いため中央に置いた（仮定）"
+    },
+    {
+      "name": "脚（右）",
+      "kind": "BOX",
+      "xMm": 2400, "yMm": 100, "zMm": 0,
+      "widthMm": 200, "depthMm": 1300, "heightMm": 100,
+      "isAssumed": true,
+      "reason": "左右対称の位置。奥行方向の位置は図面に無いため中央に置いた（仮定）"
+    },
+    {
+      "name": "MH マンホール",
+      "kind": "CYLINDER",
+      "nozzleId": "N4",
+      "zStartMm": 1300,
+      "diameterMm": 500,
+      "heightMm": 150,
+      "wallThicknessMm": 6,
+      "axisDir": "+Z",
+      "isAssumed": true,
+      "reason": "ノズル表 MH φ500 H=150。肉厚は図面に無いため本体板厚 6 と同じにした（仮定）"
+    }
+  ],
+  "flanges": [
+    {
+      "tagNo": "A", "name": "入口", "nozzleId": "N1",
+      "standard": "JIS", "rating": "10K", "nominalSize": "100A", "facing": "FF",
+      "hasBlindFlange": false, "axisDir": "+Z", "zBaseMm": 1300, "projectionLengthMm": 150,
+      "isAssumed": true,
+      "reason": "ノズル表 A（100A JIS 10K FF）。突出長は図面に無いため 150 と仮定"
+    },
+    {
+      "tagNo": "B", "name": "出口", "nozzleId": "N2",
+      "standard": "JIS", "rating": "10K", "nominalSize": "80A", "facing": "FF",
+      "hasBlindFlange": false, "axisDir": "+Z", "zBaseMm": 1300, "projectionLengthMm": 150,
+      "isAssumed": true,
+      "reason": "ノズル表 B（80A JIS 10K FF）。突出長は図面に無いため 150 と仮定"
+    },
+    {
+      "tagNo": "C", "name": "予備", "nozzleId": "N3",
+      "standard": "JIS", "rating": "10K", "nominalSize": "50A", "facing": "FF",
+      "hasBlindFlange": false, "axisDir": "+Z", "zBaseMm": 1300, "projectionLengthMm": 150,
+      "isAssumed": true,
+      "reason": "ノズル表 C（50A JIS 10K FF）。突出長は図面に無いため 150 と仮定"
+    }
+  ],
+  "assumptions": [
+    "ノズル A・B・C の突出長 150 mm は図面に無いため仮定",
+    "脚の奥行方向の位置は図面に無いため中央配置と仮定",
+    "マンホールの肉厚 6 mm は図面に無いため本体板厚と同じと仮定"
+  ],
+  "unknowns": [
+    "マンホールのふたの有無・形状（表に「ふた無し」とあるため作っていない）"
+  ]
+}
+```
