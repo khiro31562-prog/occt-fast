@@ -1,4 +1,4 @@
-// 取扱説明書の画面写真を撮り直す（V8.16 の画面用）。画面を変えたら、これを実行してから build_manual.py を実行する。
+// 取扱説明書の画面写真を撮り直す（V8.17 の画面用）。画面を変えたら、これを実行してから build_manual.py を実行する。
 //   使い方: node make_manual_shots.js <port> [出力先=./shots]
 //   先に、別の端末で  python3 ../../../dxf_step_v8/server.py <port>  を起動しておく。
 // 画面は Windows で start_v8.bat から起動したときと同じ見え方（自動受信 ON）にするため、
@@ -380,6 +380,22 @@ const VERSION = (fs.readFileSync(path.join(APP, 'dxf_worker.js'), 'utf8').match(
     await page.locator('#recipe-thin-box').scrollIntoViewIfNeeded();
     await page.waitForTimeout(300);
     await shot('30_thin_warn', '#recipe-thin-box', 10);
+
+    // ---- 31. エルボ（曲がった丸い管）の行と 3D（V8.17）
+    const recipeElbow = Object.assign({}, recipeP, {
+      bodies: [
+        { name: '本体', kind: 'BOX', xMm: 0, yMm: 0, zStartMm: 0, widthMm: 1600, depthMm: 800, heightMm: 1000, color: '#cbd5e1', isAssumed: false, reason: '外形 1600×800×1000' },
+        { name: '排気管（横）', kind: 'CYLINDER', xMm: 1600, yMm: 400, zStartMm: 700, diameterMm: 60, heightMm: 200, axisDir: '+X', isAssumed: false, reason: '右の面から右へ 200' },
+        { name: '排気管のエルボ', kind: 'ELBOW', xMm: 1800, yMm: 400, zStartMm: 700, diameterMm: 60, bendRadiusMm: 150, angleDeg: 90, axisDir: '+X', turnDir: '+Z', isAssumed: true, reason: '曲げ半径は仮（図面に寸法なし）' },
+        { name: '排気管（立ち上がり）', kind: 'CYLINDER', xMm: 1950, yMm: 400, zStartMm: 850, diameterMm: 60, heightMm: 400, axisDir: '+Z', isAssumed: false, reason: 'エルボの上の口から上へ 400' }
+      ]
+    });
+    await paste('```json\n' + JSON.stringify(recipeElbow, null, 2) + '\n```');
+    await waitBuilt();
+    await openCard('card-step3');
+    await page.locator('[data-row="b2"]').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(500);
+    await shot('31_elbow_row');
   }
 
   // ---- 21. index.html を直接開いたときの案内（黒い窓を通さない file:// で開く）

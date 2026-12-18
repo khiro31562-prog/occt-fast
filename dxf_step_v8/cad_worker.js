@@ -576,8 +576,10 @@ function buildSimpleNozzleSolid(feat) {
   const oy = Number(feat.offset?.y || 0);
   const oz = Number(feat.offset?.z || 0);
 
+  // 厚すぎる肉厚を、黙って中実に置き換えない（画面側の pipeWallProblem と同じ条件。ここは二重の守り）
+  if (!Number.isFinite(wall) || wall < 0 || (wall > 0 && !(wall < dia / 2 - 0.5))) throw new Error(`円筒の肉厚 ${p.wallThicknessMm} mm が、外径 ${dia} mm の管には厚すぎるため作れません`);
   let solid = replicad.makeCylinder(dia / 2, len, [ox, oy, oz], dir);
-  if (wall > 0 && wall < dia / 2 - 0.5) {
+  if (wall > 0) {
     const innerR = dia / 2 - wall;
     const innerLoc = [ox - dir[0] * 1, oy - dir[1] * 1, oz - dir[2] * 1];
     const inner = replicad.makeCylinder(innerR, len + 2, innerLoc, dir);
@@ -594,8 +596,9 @@ function buildSimpleNozzleSolid(feat) {
  * 作り方: 始まりの面の円（外径 diameterMm。中空なら輪）を、円弧の中心 C を通る軸のまわりに angleDeg だけ回す。
  *   始まりの面の中心 P = offset。管は axisDir (= d) の向きへ出て、turnDir (= t) の向きへ曲がる。
  *   円弧の中心 C = P + R·t。回す軸の向き n = d × t（右ねじの向きに回すと、P が d の向きへ進む）。
- * 前提条件: diameterMm > 0、bendRadiusMm > diameterMm / 2（同じか小さいと内側が重なる）、0 < angleDeg <= 180、d と t は直角。
- *          wallThicknessMm > 0 かつ < diameterMm/2 − 0.5 のときは中空（円筒 SIMPLE_NOZZLE と同じ条件）。
+ * 前提条件: diameterMm > 0、bendRadiusMm >= diameterMm / 2 + 0.01（同じか小さいと内側が重なる）、0.1 <= angleDeg <= 180、d と t は直角。
+ *          wallThicknessMm > 0 のときは中空。肉厚は diameterMm/2 − 0.5 より小さいこと（厚すぎるときは、中実に置き換えずに止める）。
+ *          値の検査は、画面側（copilot_bridge.js の elbowGeometry）と同じ条件。ここは、その二重の守り。
  * 適用範囲外: 断面が円でない曲がり、径の変わる管、2 つ以上の円弧の曲がり。
  */
 function buildElbowSolid(feat) {
@@ -604,10 +607,11 @@ function buildElbowSolid(feat) {
   const R = Number(p.bendRadiusMm);
   const ang = Number(p.angleDeg);
   const wall = Number(p.wallThicknessMm || 0);
-  if (!(dia > 0) || !(R > 0) || !(ang > 0 && ang <= 180)) {
+  if (!(dia > 0) || !(R > 0) || !(ang >= 0.1 && ang <= 180)) {
     throw new Error(`エルボの寸法が不正です (Dia=${dia}, R=${R}, 角度=${ang})`);
   }
-  if (!(R > dia / 2)) throw new Error(`エルボの曲げ半径 ${R} mm が、管の半径 ${dia / 2} mm 以下のため作れません`);
+  if (!(R - dia / 2 >= 0.01)) throw new Error(`エルボの曲げ半径 ${R} mm が、管の半径 ${dia / 2} mm 以下（または差が小さすぎる）ため作れません`);
+  if (!Number.isFinite(wall) || wall < 0 || (wall > 0 && !(wall < dia / 2 - 0.5))) throw new Error(`エルボの肉厚 ${p.wallThicknessMm} mm が、外径 ${dia} mm の管には厚すぎるため作れません`);
   const dirMap = {
     "+Z": [0, 0, 1], "-Z": [0, 0, -1],
     "+X": [1, 0, 0], "-X": [-1, 0, 0],
@@ -622,13 +626,18 @@ function buildElbowSolid(feat) {
   const n = [d[1] * t[2] - d[2] * t[1], d[2] * t[0] - d[0] * t[2], d[0] * t[1] - d[1] * t[0]];
 
   let drawing = replicad.drawCircle(dia / 2);
-  if (wall > 0 && wall < dia / 2 - 0.5) drawing = drawing.cut(replicad.drawCircle(dia / 2 - wall));
+  if (wall > 0) drawing = drawing.cut(replicad.drawCircle(dia / 2 - wall));
   // 始まりの面: P を通り、d に直角な平面（面の中の X 軸を t の向きにとる）
   const plane = new replicad.Plane(P0, t, d);
-  const sketch = drawing.sketchOnPlane(plane);
-  const solid = sketch.revolve(n, { origin: C, angle: ang });
-  try { sketch.delete(); } catch (_) { /* 輪でない断面は、revolve の中で解放済み */ }
-  return solid;
+  let sketch = null;
+  try {
+    sketch = drawing.sketchOnPlane(plane); // 平面は、中で写しを作って使う
+    return sketch.revolve(n, { origin: C, angle: ang });
+  } finally {
+    try { plane.delete(); } catch (_) { /* 解放済み */ }
+    // 中実の断面は revolve の中で解放済み。輪（中空）の断面は、ここで解放する
+    if (wall > 0 && sketch && typeof sketch.delete === "function") { try { sketch.delete(); } catch (_) { /* 解放済み */ } }
+  }
 }
 
 function buildFeatureSolid(feat) {

@@ -407,11 +407,15 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
   const attach = BR.buildV8PromptPackage({ v6Struct: empty, visibleTexts: [], flangeMaster: [], attachMode: true, visibleEntities: [line(0, 0, 1, 0)], dataFileName: "d.txt" }).promptText;
   for (const [lbl, pr] of [["ふつうの指示文", normal], ["添付用の指示文", attach]]) {
     ok(`${lbl}: kind は 4 種類（ELBOW を含む）と書く（見出し・決まり 6 の両方）`, /【部品の作り方（kind は 4 種類だけ: A・B・C・E。フランジは D）】/.test(pr) && /6\. kind は EXTRUDE_LOOP \/ BOX \/ CYLINDER \/ ELBOW の4種類だけです/.test(pr) && !/3 ?種類だけ/.test(pr));
-    ok(`${lbl}: ELBOW の書き方（始まりの中心・外径・曲げ半径・角度・2 つの向き）と、終わりの面の位置の求め方を書く`, /E\. ELBOW … 曲がった丸い管（エルボ・ベンド）/.test(pr) && /始まりの面（管の口）の中心を xMm, yMm, zStartMm（中心の高さ）に数値で書く（nozzleId・heightMm は書かない）/.test(pr) && /bendRadiusMm = 曲げ半径（管の中心線が描く円弧の半径。外径の半分より大きいこと）/.test(pr) && /axisDir = 始まりの面から管が出ていく向き。turnDir = 曲がっていく先の向き（axisDir と直角）/.test(pr) && /終わりの面の中心は、始まりの中心から axisDir の向きへ bendRadiusMm、turnDir の向きへ bendRadiusMm 進んだ点になり、終わりの面は turnDir を向く/.test(pr));
+    ok(`${lbl}: ELBOW の書き方（始まりの中心・外径・曲げ半径・角度・2 つの向き）と、終わりの面の位置の求め方を書く`, /E\. ELBOW … 曲がった丸い管（エルボ・ベンド）/.test(pr) && /始まりの面（前の管や本体につながる側）の中心を xMm, yMm, zStartMm（中心の高さ）に数値で書く（nozzleId・heightMm は書かない）/.test(pr) && /bendRadiusMm = 曲げ半径（管の中心線が描く円弧の半径。図の内側と外側の円弧の、まん中の半径。外径の半分より大きいこと）/.test(pr) && /axisDir = 始まりの面から管が伸びていく向き（前の管の続きなら、その管と同じ向き）。turnDir = 曲がっていく側の向き（axisDir と直角）/.test(pr) && /angleDeg が 90 なら、始まりの中心から axisDir の向きへ bendRadiusMm、turnDir の向きへ bendRadiusMm 進んだ点（面は turnDir を向く）。180 なら、turnDir の向きへ bendRadiusMm の 2 倍進んだ点（面は axisDir の逆を向く）/.test(pr));
+    // 【見直しの指摘】つなぎ方: 続きの管・フランジの位置と向き、下向きの管の zStartMm、角までの寸法、仮の曲げ半径で決めた続きの部品
+    ok(`${lbl}: エルボの先のつなぎ方を書く（続きの部品の位置と向き・下向きの管は zStartMm が上の端・角までの寸法は曲げ半径ずつ短く・仮の値で決めた続きの部品も仮定）`, /続きの管・フランジは、終わりの面の中心を xMm, yMm, zStartMm（フランジは zBaseMm）に書き、axisDir を終わりの面の向きにする（上・下向きでも同じ。下向きの管は zStartMm が上の端）/.test(pr) && /寸法が、管の中心線の角までの長さなら、直角の曲がりでは、前後のまっすぐな管を bendRadiusMm ずつ短くする/.test(pr) && /どの値が仮かを書く。その値で位置を決めた続きの部品も同じ/.test(pr));
     ok(`${lbl}: 【安全】曲げ半径・角度は図面から読ませる（暗記で書かせない）。読めないときは仮定にして、どの値が仮かを書かせる`, /bendRadiusMm と angleDeg は、図面の円弧・寸法から読むこと（規格の寸法を暗記で書かない）。読めないときは、仮に決めて isAssumed を true にし、reason に「曲げ半径は仮」のように、どの値が仮かを書く/.test(pr));
-    ok(`${lbl}: ELBOW で作れない形（四角いダクトの曲がり・径の変わる管・2 つ以上の円弧）は、近い形で代用させない`, /断面が四角のダクトの曲がり、径が途中で変わる管、2 つ以上の円弧でできた曲がりも、ELBOW では作れません（近い形で代用せず unknowns に書く）/.test(pr) && /angleDeg が 90・180 以外では、終わりの面がななめを向くので、その先のまっすぐな管は作れません/.test(pr));
+    // 【見直しの指摘】「2 つ以上の円弧」は、図面のエルボ（内側と外側の 2 本の円弧）に当たると読める → 「中心線が」と書く。
+    //   四角いダクトの曲がりは「作れない」ではなく、これまでどおり輪郭の押し出しで作らせる
+    ok(`${lbl}: ELBOW で作れない形（径の変わる管・中心線が 2 つ以上の円弧の曲がり・ななめの先の管）は代用させない。四角いダクトの曲がりは、輪郭の押し出しで作らせる`, /径が途中で変わる管、中心線が 2 つ以上の円弧になる曲がり（S 字など）も、ELBOW では作れません（近い形で代用せず unknowns に書く）。四角いダクトの曲がりは、ELBOW ではなく A の押し出しで作る/.test(pr) && /90・180 以外の曲がりの先の、ななめの管は作れません/.test(pr) && !/2 つ以上の円弧でできた曲がり/.test(pr) && !/断面が四角のダクトの曲がり、/.test(pr));
     // 指示文の例の値を、そのまま形の計算に入れると、例に書いた終わりの位置になる（例の数値の間違いを防ぐ）
-    const ex = pr.match(/例（X 1000 \/ Y 500 \/ 高さ 300 の口から奥（\+Y）へ出て、上（\+Z）へ直角に曲がる。終わりの面の中心は X (\d+) \/ Y (\d+) \/ 高さ (\d+)）: (.+)$/m);
+    const ex = pr.match(/例（奥（\+Y）へ出て、上（\+Z）へ直角に曲がる。終わりの面の中心は X (\d+) \/ Y (\d+) \/ 高さ (\d+)）: (.+)$/m);
     const exObj = ex ? JSON.parse("{" + ex[4] + "}") : null;
     const exG = exObj ? BR.elbowGeometry(exObj) : null;
     ok(`${lbl}: 指示文の ELBOW の例は、そのまま計算すると、例に書いた終わりの位置になる`, Boolean(exG) && exG.ok && exG.end.join(",") === [ex[1], ex[2], ex[3]].map(Number).join(",") && exG.endDirName === "+Z", exG);
@@ -482,6 +486,32 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
   ok("知らない種類の案内に、ELBOW も入っている", /EXTRUDE_LOOP \/ BOX \/ CYLINDER \/ ELBOW のみ/.test(q.recipe.bodies[0].unsupported), q.recipe.bodies[0].unsupported);
   q = rec([{ name: "箱", kind: "BOX", xMm: 0, yMm: 0, zStartMm: 0, widthMm: 1, depthMm: 1, heightMm: 1, isAssumed: false, bendRadiusMm: 5, angleDeg: 90, turnDir: "+X" }, { name: "管", kind: "CYLINDER", xMm: 0, yMm: 0, diameterMm: 10, heightMm: 10, isAssumed: false }]);
   ok("ELBOW でない部品では、エルボの値（曲げ半径・角度・曲がる先）は null。円筒の向きの省略は、これまでどおり +Z・Z 開始の省略は 0", q.recipe.bodies[0].bendRadiusMm === null && q.recipe.bodies[0].angleDeg === null && q.recipe.bodies[0].turnDir === null && q.recipe.bodies[1].axisDir === "+Z" && q.recipe.bodies[1].zStartMm === 0, q.recipe.bodies);
+  // ---- 【見直しの指摘】黙って置き換えない・黙って捨てない
+  // (H1) 厚すぎる肉厚: 読んだ値のまま残し、形の計算で「作れない」にする（中実に置き換えない）
+  ok("pipeWallProblem: 外径 60 に 肉厚 5 → 問題なし。29.4 → 問題なし。29.5・30・40 → 厚すぎる。0・空・負 → 問題なし（中実）", BR.pipeWallProblem(60, 5) === "" && BR.pipeWallProblem(60, 29.4) === "" && /厚すぎます/.test(BR.pipeWallProblem(60, 29.5)) && /厚すぎます/.test(BR.pipeWallProblem(60, 30)) && /肉厚 40 mm が、外径 60 mm の管には厚すぎます/.test(BR.pipeWallProblem(60, 40)) && BR.pipeWallProblem(60, 0) === "" && BR.pipeWallProblem(60, null) === "" && BR.pipeWallProblem(60, -3) === "" && BR.pipeWallProblem(null, 40) === "", [BR.pipeWallProblem(60, 29.5), BR.pipeWallProblem(60, 40)]);
+  q = rec([A({ wallThicknessMm: 40 }), A({ name: "E2", wallThicknessMm: 5 })]);
+  ok("【安全】ELBOW の肉厚 40（外径 60）→ 値は 40 のまま残り、形の計算で止まる（黙って中実にしない）。肉厚 5 は作れる", q.recipe.bodies[0].wallThicknessMm === 40 && !BR.elbowGeometry(q.recipe.bodies[0]).ok && BR.elbowGeometry(q.recipe.bodies[0]).errors.some((s) => /肉厚 40 mm が、外径 60 mm の管には厚すぎます/.test(s)) && BR.elbowGeometry(q.recipe.bodies[1]).ok, BR.elbowGeometry(q.recipe.bodies[0]).errors);
+  // (L1) ごく小さい角度・曲げ半径と管の半径の差がごく小さい → 止める
+  ok("【安全】曲げ角度 1e-9°・0.05° → 小さすぎて作れない。0.1° は作れる", !BR.elbowGeometry(A({ angleDeg: 1e-9 })).ok && BR.elbowGeometry(A({ angleDeg: 0.05 })).errors.some((s) => /小さすぎて作れません（0\.1° 以上）/.test(s)) && BR.elbowGeometry(A({ angleDeg: 0.1 })).ok, BR.elbowGeometry(A({ angleDeg: 0.05 })).errors);
+  ok("【安全】曲げ半径 30.000000001（管の半径 30）→ 差が小さすぎて作れない。30.01 は作れる", BR.elbowGeometry(A({ bendRadiusMm: 30.000000001 })).errors.some((s) => /差が小さすぎて作れません/.test(s)) && BR.elbowGeometry(A({ bendRadiusMm: 30.01 })).ok, BR.elbowGeometry(A({ bendRadiusMm: 30.000000001 })).errors);
+  // (M1) 位置・外径の無い ELBOW: 1 つずつ欠けても、注意書きを付けて仮定にする
+  for (const [key, re] of [["xMm", /始まりの面の中心 \(xMm \/ yMm\) の記載なし→空欄/], ["yMm", /始まりの面の中心 \(xMm \/ yMm\) の記載なし→空欄/], ["zStartMm", /始まりの中心の高さ \(zStartMm\) の記載なし→空欄/], ["diameterMm", /外径 \(diameterMm\) の記載なし→空欄/]]) {
+    q = rec([A({ [key]: undefined })]);
+    b0 = q.recipe.bodies[0];
+    ok(`【安全】ELBOW の ${key} だけが無い（isAssumed は false）→ 空欄のまま、注意書きを付けて仮定にする`, b0[key] === null && b0.isAssumed === true && re.test(b0.reason) && !BR.elbowGeometry(b0).ok, [b0.isAssumed, b0.reason]);
+  }
+  // (M2) エルボでない部品の曲げの値: 黙って捨てない
+  q = rec([{ name: "管", kind: "CYLINDER", xMm: 0, yMm: 0, zStartMm: 0, diameterMm: 60, heightMm: 100, axisDir: "+Y", turnDir: "+Z", bendRadiusMm: 150, angleDeg: 90, isAssumed: false }, { name: "管2", kind: "CYLINDER", xMm: 0, yMm: 0, zStartMm: 0, diameterMm: 60, heightMm: 100, isAssumed: false }]);
+  ok("【安全】CYLINDER に曲げの値が書いてある → まっすぐな円筒のままだが、使わなかったことを残して仮定にする。曲げの値の無い円筒は確定のまま", q.recipe.bodies[0].kind === "CYLINDER" && q.recipe.bodies[0].isAssumed === true && /曲げの値（bendRadiusMm \/ angleDeg \/ turnDir）は、ELBOW だけで使います/.test(q.recipe.bodies[0].reason) && q.recipe.bodies[1].isAssumed === false && !/曲げの値/.test(q.recipe.bodies[1].reason), q.recipe.bodies.map((b) => [b.isAssumed, b.reason]));
+  q = rec([{ name: "曲がり", nozzleId: "N1", xMm: 0, yMm: 0, zStartMm: 0, diameterMm: 60, bendRadiusMm: 150, angleDeg: 90, axisDir: "+Y", turnDir: "+Z", isAssumed: false }]);
+  b0 = q.recipe.bodies[0];
+  ok("kind の無い部品に曲げの値がある → 円筒ではなくエルボと推定する（推定したこと・nozzleId を使わないことを残して仮定）", b0.kind === "ELBOW" && b0.isAssumed === true && /種類=ELBOW（記載が無いため推定）/.test(b0.reason) && /nozzleId N1 は、エルボでは使いません/.test(b0.reason) && b0.bendRadiusMm === 150 && BR.elbowGeometry(b0).ok, b0);
+  // (L3) sourceId
+  q = rec([A({ sourceId: "L3" })]);
+  b0 = q.recipe.bodies[0];
+  ok("ELBOW に sourceId が書いてある → 使わない（空にして、使わなかったことを残して仮定にする）", b0.sourceId === "" && b0.isAssumed === true && /sourceId L3 は、エルボでは使いません/.test(b0.reason), b0);
+  ok("向きの表（AXIS_VECS）は、中の値も書き換えられない", Object.isFrozen(BR.AXIS_VECS) && Object.isFrozen(BR.AXIS_VECS["+X"]));
+
   // 作業ファイルの読み直し（保存 → 開く）: 値は変わらない。空欄は空欄のまま、注意書きを重ねない
   {
     const saved = { ...rec([A()]).recipe.bodies[0], isAssumed: false, confirmedByUser: true };

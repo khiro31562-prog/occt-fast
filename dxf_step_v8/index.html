@@ -784,6 +784,7 @@
       findStackedPlanOutlines,
       elbowGeometry,
       V8_ELBOW_MAX_ANGLE_DEG,
+      pipeWallProblem,
       buildV8PromptPackage,
       parseV8RecipeText,
       renderAnnotatedPngBlob
@@ -1272,7 +1273,6 @@
       return { need: true, ok: false, value: Number(sp.thickness), via: "ASSUMED" };
     }
 
-    /** 横向き（軸が ±X / ±Y）の円筒・フランジか。横向きの部品は、平面図では円に見えない（N# は正面図・側面図の円） */
     /** 【V8.17】エルボの向きの選択肢（value → 表示） */
     const ELBOW_DIR_LABELS = { "+X": "+X（右へ）", "-X": "-X（左へ）", "+Y": "+Y（奥へ）", "-Y": "-Y（手前へ）", "+Z": "+Z（上へ）", "-Z": "-Z（下へ）" };
     /** エルボの向きの <option>。cur = いまの値（無ければ「未指定」を選ぶ）。perpTo = この向きと同じ軸の選択肢は選べなくする */
@@ -1281,7 +1281,15 @@
       return `<option value=""${has ? "" : " selected"}>（未指定）</option>` + Object.keys(ELBOW_DIR_LABELS).map((k) =>
         `<option value="${k}"${has && k === cur ? " selected" : ""}${perpTo && String(perpTo)[1] === k[1] && k !== cur ? " disabled" : ""}>${ELBOW_DIR_LABELS[k]}</option>`).join("");
     }
+    /** 横向き（軸が ±X / ±Y）の円筒・フランジか。横向きの部品は、平面図では円に見えない（N# は正面図・側面図の円） */
     function isSideAxisPart(part) { return /^[+-][XY]$/.test(String(part?.axisDir || "")); }
+    /** 円筒の外径 (mm)。回答に値があればその値、無ければ図面の円の径（縮尺が決まっているときだけ）。決まらなければ null */
+    function cylinderDiaMm(b) {
+      if (Number(b?.diameterMm) > 0) return Number(b.diameterMm);
+      const r = userState.v8Recipe;
+      const nz = b?.nozzleId ? findV6Item(b.nozzleId) : null;
+      return nz?.diameterRaw > 0 && r?.scale > 0 ? Number((nz.diameterRaw * r.scale * mmFactorOf(r.unit)).toFixed(2)) : null;
+    }
     /** 部品に、X・Y の値（xMm / yMm）が両方、数値で入っているか */
     function hasExplicitXY(part) {
       return part.xMm !== null && part.xMm !== undefined && part.xMm !== "" && part.yMm !== null && part.yMm !== undefined && part.yMm !== "" &&
@@ -1544,6 +1552,9 @@
           const nzGeom = b.nozzleId ? findV6Item(b.nozzleId) : null;
           if (!(Number(b.diameterMm) > 0) && !(nzGeom?.diameterRaw > 0)) errs.push("直径が未指定です");
           if (!(Number(b.heightMm) > 0)) errs.push("高さが未入力です");
+          // 厚すぎる肉厚は、黙って中実に置き換えずに止める
+          const wallBad = pipeWallProblem(cylinderDiaMm(b), b.wallThicknessMm);
+          if (wallBad) errs.push(wallBad);
         } else if (b.kind === "ELBOW") {
           // エルボ: 足りない値・作れない値があれば止める（曲げ半径・向きを、ツールが補わない）
           const g = elbowGeometry(b);
@@ -2982,19 +2993,22 @@
       if (r.bodies.length === 0) {
         bEl.innerHTML = `<div class="note">本体などの部品はまだありません（AI の回答を受け取るか、2D で図形をクリックして「＋ 2D で選んだ図形を追加」を押してください）。</div>`;
       } else {
-        bEl.innerHTML = r.bodies.map((b, idx) => {
+        const bodyRowHtml = (b, idx) => {
           const refId = b.kind === "EXTRUDE_LOOP" ? b.sourceId : (b.kind === "CYLINDER" ? b.nozzleId : "");
           const bPos = b.kind === "CYLINDER" ? resolvePartXYMm(b) : { ok: true };
           const posOk = bPos.ok || Boolean(bPos.pendingScale);
           const refFound = refId ? Boolean(findV6Item(refId)) : false;
           const elbow = b.kind === "ELBOW" ? elbowGeometry(b) : null;
           const hasRef = b.kind === "BOX" ? true : (b.kind === "ELBOW" ? elbow.ok : (b.kind === "CYLINDER" ? posOk : refFound));
-          const bad = !hasRef || b.refStale || Boolean(b.unsupported);
+          // 円筒の肉厚が厚すぎる（エルボの肉厚は elbow.errors に入っている）
+          const wallErr = b.kind === "CYLINDER" ? pipeWallProblem(cylinderDiaMm(b), b.wallThicknessMm) : "";
+          const bad = !hasRef || b.refStale || Boolean(b.unsupported) || Boolean(wallErr);
           const cls = bad ? "error" : (b.isAssumed ? "assumed" : "confirmed");
           const errBadge = b.refStale
             ? `<span class="badge-err">${escapeHtml(refId)} の指す図形が変わりました (停止)</span>`
             : (b.unsupported ? `<span class="badge-err" title="${escapeHtml(b.unsupported)}">このツールでは作れません (停止)</span>`
-              : (!hasRef ? `<span class="badge-err"${b.kind === "ELBOW" ? ` data-elbow-err="${idx}" title="${escapeHtml(elbow.errors.join(" / "))}"` : ""}>${b.kind === "ELBOW" ? "エルボの値を確かめてください" : (b.kind === "CYLINDER" ? "位置未解決" : "輪郭なし")} (停止)</span>` : ""));
+              : (!hasRef ? `<span class="badge-err"${b.kind === "ELBOW" ? ` data-elbow-err="${idx}" title="${escapeHtml(elbow.errors.join(" / "))}"` : ""}>${b.kind === "ELBOW" ? "エルボの値を確かめてください" : (b.kind === "CYLINDER" ? "位置未解決" : "輪郭なし")} (停止)</span>`
+                : (wallErr ? `<span class="badge-err" data-wall-err="${idx}" title="${escapeHtml(wallErr)}">肉厚を確かめてください (停止)</span>` : "")));
           const nzForDia = b.kind === "CYLINDER" && b.nozzleId ? findV6Item(b.nozzleId) : null;
           const diaTxt = Number(b.diameterMm) > 0 ? `Φ${b.diameterMm}`
             : (nzForDia?.diameterRaw > 0 && r.scale > 0 ? `Φ${Number((nzForDia.diameterRaw * r.scale * mmFactorOf(r.unit)).toFixed(2))}（図面の円から）` : "Φ?");
@@ -3020,6 +3034,7 @@
             : b.kind === "ELBOW" ? (elbow.ok
                 ? `始まりの面の中心 X ${elbow.start[0]} / Y ${elbow.start[1]} / Z ${elbow.start[2]} mm から ${b.axisDir} へ出て、${b.turnDir} の側へ ${b.angleDeg}° 曲がります。終わりの面の中心は X ${elbow.end[0]} / Y ${elbow.end[1]} / Z ${elbow.end[2]} mm（${elbow.endDirName ? `${elbow.endDirName} 向き` : "ななめ向き"}）`
                 : (b.unsupported ? "" : `作れません: ${elbow.errors.join(" / ")}`))
+            : wallErr ? `作れません: ${wallErr}`
             : (elev ? (b.workPlane === "XZ"
                 ? `正面図の輪郭を立てて置きます。輪郭の左下を X ${Number(b.xMm) || 0} / Z ${Number(b.zStartMm) || 0} mm に置き、Y ${Number(b.yMm) || 0} mm から奥へ押し出します`
                 : `側面図の輪郭を立てて置きます。輪郭の左下を Y ${Number(b.yMm) || 0} / Z ${Number(b.zStartMm) || 0} mm に置き、X ${Number(b.xMm) || 0} mm から右へ押し出します`) : "");
@@ -3081,11 +3096,39 @@
                   <select data-b-td="${idx}">${elbowDirOptions(b.turnDir, b.axisDir)}</select>
                 </label>
               </div>` : ""}
+              ${b.kind === "ELBOW" || (b.kind === "CYLINDER" && Number(b.wallThicknessMm) > 0) ? `<div class="grid2" style="margin-bottom:2px;">
+                <label class="field" title="中空の管の、壁の厚さです。中まで詰まった形（中実）なら 0。外径の半分より 0.5 mm 以上小さい値">肉厚 (mm)。0 = 中実
+                  <input type="number" data-b-wall="${idx}" value="${Number(b.wallThicknessMm) > 0 ? b.wallThicknessMm : 0}" step="any" min="0" />
+                </label>
+                <span></span>
+              </div>` : ""}
               ${b.unsupported ? `<div class="note" style="color:#fca5a5;">${escapeHtml(b.unsupported)}（OFF にするか、AI に作り直してもらってください）</div>` : ""}
               ${posNote || b.reason ? `<div class="note">${escapeHtml([posNote, b.reason].filter(Boolean).join(" — "))}</div>` : ""}
             </div>
           `;
-        }).join("");
+        };
+        bEl.innerHTML = r.bodies.map(bodyRowHtml).join("");
+        /**
+         * 1 つの部品の行の「表示」だけを、いまの値で入れ替える（種類・向き・停止のしるしと、下の説明文）。
+         * 入力欄とボタンは作り直さない。一覧ごと作り直すと、次に入れようとした欄（Tab・クリックの移り先）が消えて、
+         * 打った文字がどこにも入らなくなるため。
+         */
+        const refreshRowInPlace = (idx) => {
+          const live = bEl.querySelector(`.item-row[data-row="b${idx}"]`);
+          const tmp = document.createElement("div");
+          tmp.innerHTML = r.bodies[idx] ? bodyRowHtml(r.bodies[idx], idx) : "";
+          const fresh = tmp.firstElementChild;
+          const liveHead = live?.firstElementChild, freshHead = fresh?.firstElementChild;
+          const anchor = liveHead?.querySelector("[data-b-ass]");
+          if (!live || !fresh || !liveHead || !freshHead || !anchor) { renderRecipeUI(); return; }
+          live.className = fresh.className;
+          live.dataset.gateIssue = fresh.dataset.gateIssue || "";
+          liveHead.querySelectorAll('span[class^="badge-"]').forEach((s) => s.remove());
+          freshHead.querySelectorAll('span[class^="badge-"]').forEach((s) => { liveHead.insertBefore(s, anchor); liveHead.insertBefore(document.createTextNode(" "), anchor); });
+          live.querySelectorAll(":scope > div.note").forEach((n) => n.remove());
+          fresh.querySelectorAll(":scope > div.note").forEach((n) => live.appendChild(n));
+          updateThinNotice();
+        };
 
         bEl.querySelectorAll("[data-b-chk]").forEach((el) => el.addEventListener("change", () => { r.bodies[+el.dataset.bChk].enabled = el.checked; renderRecipeUI(); markCadDirty(); }));
         bEl.querySelectorAll("[data-b-ass]").forEach((el) => el.addEventListener("click", () => { const b = r.bodies[+el.dataset.bAss]; b.isAssumed = !b.isAssumed; b.confirmedByUser = !b.isAssumed; addCadLog(`[${b.isAssumed ? "仮定に戻す" : "確定"}] ${b.name}`); renderRecipeUI(); markCadDirty(); }));
@@ -3093,7 +3136,7 @@
           const v = parseFloat(el.value);
           if (!Number.isFinite(v) || Math.abs(v) > V8_MAX_ABS_MM) { const bz = r.bodies[+el.dataset.bZ]; el.value = bz.kind === "ELBOW" && bz.zStartMm == null ? "" : String(bz.zStartMm ?? 0); setStatus("Z 開始は数値で入れてください（大きすぎる値も使えません。元の値に戻しました）。"); return; }
           r.bodies[+el.dataset.bZ].zStartMm = v;
-          if (r.bodies[+el.dataset.bZ].kind === "ELBOW") renderRecipeUI(); // 終わりの面の位置の表示を直す
+          if (r.bodies[+el.dataset.bZ].kind === "ELBOW") refreshRowInPlace(+el.dataset.bZ); // 終わりの面の位置の表示を直す
           markCadDirty();
         }));
         // 【V8.17】エルボの曲げ半径・曲げ角度
@@ -3101,13 +3144,22 @@
           const b = r.bodies[+el.dataset.bR];
           const v = parseFloat(el.value);
           if (!(Number.isFinite(v) && v > 0 && v <= V8_MAX_ABS_MM)) { el.value = b.bendRadiusMm == null ? "" : String(b.bendRadiusMm); setStatus(`曲げ半径は 0 より大きく ${V8_MAX_ABS_MM.toLocaleString()} mm 以下の数値で入れてください（元の値に戻しました）。`); return; }
-          b.bendRadiusMm = v; renderRecipeUI(); markCadDirty();
+          b.bendRadiusMm = v; refreshRowInPlace(+el.dataset.bR); markCadDirty();
         }));
         bEl.querySelectorAll("[data-b-dia]").forEach((el) => el.addEventListener("change", () => {
           const b = r.bodies[+el.dataset.bDia];
           const v = parseFloat(el.value);
           if (!(Number.isFinite(v) && v > 0 && v <= V8_MAX_ABS_MM)) { el.value = b.diameterMm == null ? "" : String(b.diameterMm); setStatus(`外径は 0 より大きく ${V8_MAX_ABS_MM.toLocaleString()} mm 以下の数値で入れてください（元の値に戻しました）。`); return; }
-          b.diameterMm = v; renderRecipeUI(); markCadDirty();
+          b.diameterMm = v; refreshRowInPlace(+el.dataset.bDia); markCadDirty();
+        }));
+        // 肉厚（エルボと、中空の円筒）。0 = 中実。厚すぎる値は、そのまま受け取って「停止」で知らせる（黙って中実にしない）
+        bEl.querySelectorAll("[data-b-wall]").forEach((el) => el.addEventListener("change", () => {
+          const b = r.bodies[+el.dataset.bWall];
+          const v = el.value.trim() === "" ? 0 : parseFloat(el.value);
+          if (!(Number.isFinite(v) && v >= 0 && v <= V8_MAX_ABS_MM)) { el.value = String(Number(b.wallThicknessMm) > 0 ? b.wallThicknessMm : 0); setStatus(`肉厚は 0 以上 ${V8_MAX_ABS_MM.toLocaleString()} mm 以下の数値で入れてください（元の値に戻しました）。`); return; }
+          b.wallThicknessMm = v; if (el.value.trim() === "") el.value = "0";
+          addCadLog(`[肉厚を変更] ${b.name}: ${v > 0 ? `${v} mm（中空）` : "0（中実）"}`);
+          refreshRowInPlace(+el.dataset.bWall); markCadDirty();
         }));
         // 向きを変えると、形が大きく変わる。確定のままにしない（押し出す向きを変えたときと同じ扱い）
         for (const [attr, key, lbl] of [["data-b-ad", "axisDir", "出ていく向き"], ["data-b-td", "turnDir", "曲がる先の向き"]]) {
@@ -3123,14 +3175,17 @@
             b.isAssumed = true; b.confirmedByUser = false;
             addCadLog(`[エルボの向きを変更] ${b.name}: ${lbl} = ${v ?? "未指定"}${was ? "（仮定モデルに戻しました）" : ""}`);
             setStatus(`${b.name}: ${lbl}を ${v ?? "未指定"} にしました。${extra}${was ? "形が変わるので「仮定」に戻しました。" : ""}3D で形を確かめてください。`);
+            const at = +el.getAttribute(attr);
             renderRecipeUI(); markCadDirty();
+            // 選択肢を作り直したので、同じ欄へフォーカスを戻す（続けて Tab で次の欄へ移れるように）
+            bEl.querySelector(`[${attr}="${at}"]`)?.focus();
           }));
         }
         bEl.querySelectorAll("[data-b-ang]").forEach((el) => el.addEventListener("change", () => {
           const b = r.bodies[+el.dataset.bAng];
           const v = parseFloat(el.value);
           if (!(Number.isFinite(v) && v > 0 && v <= V8_ELBOW_MAX_ANGLE_DEG)) { el.value = b.angleDeg == null ? "" : String(b.angleDeg); setStatus(`曲げ角度は 0 より大きく ${V8_ELBOW_MAX_ANGLE_DEG} 以下の数値で入れてください（元の値に戻しました）。`); return; }
-          b.angleDeg = v; renderRecipeUI(); markCadDirty();
+          b.angleDeg = v; refreshRowInPlace(+el.dataset.bAng); markCadDirty();
         }));
         bEl.querySelectorAll("[data-b-h]").forEach((el) => el.addEventListener("change", () => {
           const b = r.bodies[+el.dataset.bH];
@@ -3150,7 +3205,7 @@
             const b = r.bodies[+el.getAttribute(attr)];
             const v = parseFloat(el.value);
             if (!Number.isFinite(v) || Math.abs(v) > V8_MAX_ABS_MM) { el.value = b[key] == null ? "" : String(b[key]); setStatus(`置く位置 ${lbl} は数値で入れてください（大きすぎる値も使えません。元の値に戻しました）。`); return; }
-            b[key] = v; renderRecipeUI(); markCadDirty();
+            b[key] = v; refreshRowInPlace(+el.getAttribute(attr)); markCadDirty();
           }));
         }
         // 押し出す向きを変えたときは、形が大きく変わるので、仮定モデルに戻す（人が確かめ直す）
@@ -3428,7 +3483,9 @@
     document.getElementById("btnAddElbowManual").addEventListener("click", () => {
       const r = userState.v8Recipe;
       if (!r) return;
-      const n = r.bodies.filter((b) => b.kind === "ELBOW").length + 1;
+      // 名前は、まだ使っていない最初の番号にする（消してから足しても、同じ名前が並ばないように）
+      let n = 1;
+      while (r.bodies.some((b) => b.name === `エルボ_${n}`)) n++;
       r.bodies.push({
         id: `BODY_M_${Date.now()}`, enabled: true, name: `エルボ_${n}`, kind: "ELBOW", unsupported: "", sourceId: "", nozzleId: "",
         workPlane: "XY", booleanOp: "ADD_SEPARATE", xMm: null, yMm: null, zStartMm: null, widthMm: null, depthMm: null,
