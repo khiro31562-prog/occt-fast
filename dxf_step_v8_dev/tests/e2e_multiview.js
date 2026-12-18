@@ -1099,7 +1099,7 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     await page.locator('[data-b-r="1"]').fill('0'); await page.locator('[data-b-r="1"]').dispatchEvent('change');
     ok('P3 曲げ半径に 0 → 採用せず、元（空欄）に戻して知らせる', await page.locator('[data-b-r="1"]').inputValue() === '' && /曲げ半径は 0 より大きく/.test(await T.status()), await T.status());
     await page.locator('[data-b-ang="1"]').fill('200'); await page.locator('[data-b-ang="1"]').dispatchEvent('change');
-    ok('P3 曲げ角度に 200 → 採用せず、元の 90 に戻して知らせる', await page.locator('[data-b-ang="1"]').inputValue() === '90' && /曲げ角度は 0 より大きく 180 以下/.test(await T.status()), await T.status());
+    ok('P3 曲げ角度に 200 → 採用せず、元の 90 に戻して知らせる', await page.locator('[data-b-ang="1"]').inputValue() === '90' && /曲げ角度は 0\.1 以上 180 以下/.test(await T.status()), await T.status());
     await page.locator('[data-b-ang="1"]').fill(''); await page.locator('[data-b-ang="1"]').pressSequentially('9e'); await page.locator('[data-b-ang="1"]').dispatchEvent('change');
     ok('P3 曲げ角度に「9e」（数値として読めない）→ 元の 90 に戻す', await page.locator('[data-b-ang="1"]').inputValue() === '90');
     // 曲げ半径が、管の半径以下
@@ -1227,7 +1227,25 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
     ok('P9 確定のエルボの曲げ角度を 90 → 180 に変える: 確定のまま（人が入れた値）。終わりの面は Z 600・-Y 向きに変わり、3D は作り直しになる', !/仮定モデル/.test(r1) && /終わりの面の中心は X 100 \/ Y 600 \/ Z 600 mm（-Y 向き）/.test(r1) && await page.locator('#btnSaveVerifiedStep').isDisabled(), r1.slice(0, 300));
     // ごく小さい角度・曲げ半径と管の半径の差がごく小さい → 止める（CAD の計算が、1 周の輪や、つぶれた形を作るため）
     await page.locator('[data-b-ang="1"]').fill('0.05'); await page.locator('[data-b-ang="1"]').dispatchEvent('change');
-    ok('P9 【安全】曲げ角度 0.05° → 小さすぎて作れない、と行に出る', /曲げ角度 0\.05° は小さすぎて作れません（0\.1° 以上）/.test(await rowOf('E1')) && /停止/.test(await rowOf('E1')), (await rowOf('E1')).slice(0, 300));
+    ok('P9 【安全】曲げ角度の欄に 0.05 → 採用せず、元の 180 に戻して知らせる（0.1 以上）', await page.locator('[data-b-ang="1"]').inputValue() === '180' && /曲げ角度は 0\.1 以上 180 以下/.test(await T.status()), await T.status());
+    // 【2 回目の見直し】肉厚の欄: 空・読めない入力（「-」など）を、0（中実）と取り違えない
+    await page.locator('[data-b-wall="1"]').click(); await page.keyboard.press('Control+A'); await page.keyboard.type('-'); await page.keyboard.press('Tab');
+    ok('P9 【安全】肉厚の欄に「-」だけ → 0（中実）にせず、元の 5 に戻して知らせる', await page.locator('[data-b-wall="1"]').inputValue() === '5' && /肉厚 5/.test(await rowOf('E1')) && /肉厚は 0 以上/.test(await T.status()), await T.status());
+    await page.locator('[data-b-wall="1"]').fill(''); await page.locator('[data-b-wall="1"]').dispatchEvent('change');
+    ok('P9 【安全】肉厚の欄を空にする → 0（中実）にせず、元の 5 に戻す', await page.locator('[data-b-wall="1"]').inputValue() === '5' && /肉厚 5/.test(await rowOf('E1')));
+    // 中実にした円筒にも、肉厚の欄が残る（あとから中空に戻せる）。一覧を作り直しても消えない
+    await page.locator('[data-b-chk="2"]').uncheck(); await page.locator('[data-b-chk="2"]').check();
+    ok('P9 中実（肉厚 0）の円筒の行にも、肉厚の欄がある（一覧を作り直しても消えない）', await page.locator('[data-b-wall="2"]').count() === 1 && await page.locator('[data-b-wall="2"]').inputValue() === '0');
+    await page.locator('[data-b-wall="2"]').fill('4'); await page.locator('[data-b-wall="2"]').dispatchEvent('change');
+    ok('P9 円筒の肉厚を 0 → 4 にすると、中空として表示される（肉厚 4）', /肉厚 4/.test(await rowOf('太い管')) && !/停止/.test(await rowOf('太い管')), (await rowOf('太い管')).slice(0, 200));
+    await page.locator('[data-b-ass="2"]').click();
+    await page.evaluate(() => { window.__dlgAnswer = false; });
+    u0 = S.ui.length;
+    await page.click('#btnBatchConfirmAssumed'); await page.waitForTimeout(500);
+    const dlg9 = S.ui.slice(u0).join(' ').replace(/\s+/g, ' ');
+    ok('P9 「仮定をまとめて確定」の窓に、円筒の外径と肉厚が出る', /外径 60 mm \/ 肉厚 4 mm/.test(dlg9), dlg9.slice(0, 300));
+    await page.evaluate(() => { window.__dlgAnswer = true; });
+    await page.locator('[data-b-ass="2"]').click();
     await page.locator('[data-b-ang="1"]').fill('90'); await page.locator('[data-b-ang="1"]').dispatchEvent('change');
     await page.locator('[data-b-r="1"]').fill('30.000001'); await page.locator('[data-b-r="1"]').dispatchEvent('change');
     ok('P9 【安全】曲げ半径 30.000001（管の半径 30）→ 差が小さすぎて作れない、と行に出る', /差が小さすぎて作れません/.test(await rowOf('E1')), (await rowOf('E1')).slice(0, 300));
@@ -1288,6 +1306,11 @@ const recipeOf = (o) => '```json\n' + JSON.stringify(Object.assign({ schema: 'v8
       const wrong = pairs.map((pr, k) => { const [mn, mx] = expect(pr); return near(by(`D${k}`), mn, mx) ? '' : `${pr.join('→')}: ${JSON.stringify(by(`D${k}`))} / 期待 ${JSON.stringify([mn, mx])}`; }).filter(Boolean);
       ok('P11 出ていく向き × 曲がる先の向きの 24 通りすべてで、3D の位置と大きさが式どおり', pairs.length === 24 && done.length === 25 && wrong.length === 0, wrong.slice(0, 3).join(' | '));
     }
+    // 【2 回目の見直し】正面図の輪郭の行: Z の欄を変えると、行の説明（置く位置）もすぐ変わる
+    await T.paste(recipeOf({ extractionId: p.xid, bodies: [BODY, { name: '立てた形', kind: 'EXTRUDE_LOOP', sourceId: 'L1', workPlane: 'XZ', xMm: 0, yMm: 0, zStartMm: 100, extrudeMm: 50, isAssumed: false }], flanges: [] }));
+    await page.waitForTimeout(1500);
+    await page.locator('[data-b-z="1"]').fill('250'); await page.locator('[data-b-z="1"]').dispatchEvent('change');
+    ok('P12 正面図の輪郭の行で Z を 100 → 250 に変えると、行の説明の「Z 250 mm」がすぐ変わる', /輪郭の左下を X 0 \/ Z 250 mm に置き/.test(await rowOf('立てた形')), (await rowOf('立てた形')).slice(0, 300));
     ok('P ページのエラー 0 件・外部への通信 0 件', S.errors.length === 0 && S.ext.length === 0, S.errors.concat(S.ext).join(' | '));
     await T.ctx.close();
   });

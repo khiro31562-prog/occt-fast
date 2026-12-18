@@ -556,7 +556,8 @@ function buildBoxSolid(feat) {
 /**
  * 【V8】簡易円筒／中空円筒ノズル・溢れ防止槽・マンホール（SIMPLE_NOZZLE）ソリッド生成（単位: mm）
  * 前提条件: diameterMm > 0 かつ projectionLengthMm > 0。
- *          wallThicknessMm > 0 かつ < diameterMm/2 の場合は中空円筒（パイプ/溢れ槽枠）として生成。
+ *          wallThicknessMm > 0 のときは中空円筒（パイプ/溢れ槽枠）。肉厚は diameterMm/2 − 0.5 より小さいこと
+ *          （厚すぎるときは、中実に置き換えずに止める。画面側の pipeWallProblem と同じ条件）。
  */
 function buildSimpleNozzleSolid(feat) {
   const p = feat.params || {};
@@ -577,7 +578,8 @@ function buildSimpleNozzleSolid(feat) {
   const oz = Number(feat.offset?.z || 0);
 
   // 厚すぎる肉厚を、黙って中実に置き換えない（画面側の pipeWallProblem と同じ条件。ここは二重の守り）
-  if (!Number.isFinite(wall) || wall < 0 || (wall > 0 && !(wall < dia / 2 - 0.5))) throw new Error(`円筒の肉厚 ${p.wallThicknessMm} mm が、外径 ${dia} mm の管には厚すぎるため作れません`);
+  if (!Number.isFinite(wall) || wall < 0) throw new Error(`円筒の肉厚が不正です (${p.wallThicknessMm})`);
+  if (wall > 0 && !(wall < dia / 2 - 0.5)) throw new Error(`円筒の肉厚 ${p.wallThicknessMm} mm が、外径 ${dia} mm の管には厚すぎるため作れません`);
   let solid = replicad.makeCylinder(dia / 2, len, [ox, oy, oz], dir);
   if (wall > 0) {
     const innerR = dia / 2 - wall;
@@ -611,7 +613,8 @@ function buildElbowSolid(feat) {
     throw new Error(`エルボの寸法が不正です (Dia=${dia}, R=${R}, 角度=${ang})`);
   }
   if (!(R - dia / 2 >= 0.01)) throw new Error(`エルボの曲げ半径 ${R} mm が、管の半径 ${dia / 2} mm 以下（または差が小さすぎる）ため作れません`);
-  if (!Number.isFinite(wall) || wall < 0 || (wall > 0 && !(wall < dia / 2 - 0.5))) throw new Error(`エルボの肉厚 ${p.wallThicknessMm} mm が、外径 ${dia} mm の管には厚すぎるため作れません`);
+  if (!Number.isFinite(wall) || wall < 0) throw new Error(`エルボの肉厚が不正です (${p.wallThicknessMm})`);
+  if (wall > 0 && !(wall < dia / 2 - 0.5)) throw new Error(`エルボの肉厚 ${p.wallThicknessMm} mm が、外径 ${dia} mm の管には厚すぎるため作れません`);
   const dirMap = {
     "+Z": [0, 0, 1], "-Z": [0, 0, -1],
     "+X": [1, 0, 0], "-X": [-1, 0, 0],

@@ -506,6 +506,18 @@ const ents = [...front, ...dome, circle(5000, 500, 100), text(800, 1250, "正面
   q = rec([{ name: "曲がり", nozzleId: "N1", xMm: 0, yMm: 0, zStartMm: 0, diameterMm: 60, bendRadiusMm: 150, angleDeg: 90, axisDir: "+Y", turnDir: "+Z", isAssumed: false }]);
   b0 = q.recipe.bodies[0];
   ok("kind の無い部品に曲げの値がある → 円筒ではなくエルボと推定する（推定したこと・nozzleId を使わないことを残して仮定）", b0.kind === "ELBOW" && b0.isAssumed === true && /種類=ELBOW（記載が無いため推定）/.test(b0.reason) && /nozzleId N1 は、エルボでは使いません/.test(b0.reason) && b0.bendRadiusMm === 150 && BR.elbowGeometry(b0).ok, b0);
+  // 【2 回目の見直し】種類の推定は、ほかの手がかりが無く、曲げ半径か曲がる先の向きが読めるときだけ
+  q = rec([{ name: "板", sourceId: "L3", zStartMm: 0, heightMm: 100, angleDeg: 45, isAssumed: false }, { name: "箱", widthMm: 10, depthMm: 10, heightMm: 10, bendRadiusMm: 5, isAssumed: false }, { name: "管", nozzleId: "N1", heightMm: 100, angleDeg: 0, isAssumed: false }, { name: "曲がり2", xMm: 0, yMm: 0, zStartMm: 0, diameterMm: 60, turnDir: "+Z", isAssumed: false }]);
+  ok("kind が無く、輪郭の番号・幅と奥行がある／角度だけがある → エルボと決めない（これまでどおりの推定。曲げの値を使わなかったことを残す）。曲がる先の向きだけが読める部品は、エルボと推定", q.recipe.bodies[0].kind === "EXTRUDE_LOOP" && q.recipe.bodies[0].sourceId === "L3" && q.recipe.bodies[0].heightMm === 100 && /曲げの値（angleDeg）は、ELBOW だけで使います/.test(q.recipe.bodies[0].reason) && q.recipe.bodies[1].kind === "BOX" && /曲げの値（bendRadiusMm）/.test(q.recipe.bodies[1].reason) && q.recipe.bodies[2].kind === "CYLINDER" && q.recipe.bodies[2].nozzleId === "N1" && q.recipe.bodies[3].kind === "ELBOW" && q.recipe.bodies.every((b) => b.isAssumed === true), q.recipe.bodies.map((b) => [b.kind, b.reason]));
+  q = rec([A({ angleDeg: 0.05 })]);
+  ok("【安全】曲げ角度 0.05 の回答 → 空欄にして知らせる（小さすぎて使えない）", q.recipe.bodies[0].angleDeg === null && q.recipe.bodies[0].isAssumed === true && /曲げ角度 0\.05 は小さすぎて使えません（0\.1 以上）→空欄/.test(q.recipe.bodies[0].reason), q.recipe.bodies[0].reason);
+  q = rec([{ name: "箱", kind: "BOX", xMm: 0, yMm: 0, zStartMm: 0, widthMm: 10, depthMm: 10, heightMm: 10, wallThicknessMm: 3, isAssumed: false }, { name: "箱2", kind: "BOX", xMm: 0, yMm: 0, zStartMm: 0, widthMm: 10, depthMm: 10, heightMm: 10, wallThicknessMm: 0, isAssumed: false }]);
+  ok("箱に肉厚が書いてある → 使わない（中空の箱は作れない）。使わなかったことを残して仮定にする。肉厚 0 の箱は確定のまま", q.recipe.bodies[0].isAssumed === true && /肉厚 \(wallThicknessMm\) 3 は、円筒・エルボだけで使います/.test(q.recipe.bodies[0].reason) && q.recipe.bodies[1].isAssumed === false, q.recipe.bodies.map((b) => [b.isAssumed, b.reason]));
+  {
+    const savedBox = { ...q.recipe.bodies[1], wallThicknessMm: 3, isAssumed: false, confirmedByUser: true };
+    const w = BR.parseV8RecipeText(JSON.stringify({ schema: "v8_recipe", unit: "mm", scale: 1, scaleBasis: "x", originLoopId: "L1", bodies: [savedBox], flanges: [] }), { fromSavedWork: true });
+    ok("作業ファイルの読み直し: 以前に保存した、肉厚つきの確定の箱は、確定のまま（注意書きを足さない）", w.ok && w.recipe.bodies[0].isAssumed === false && !/肉厚/.test(w.recipe.bodies[0].reason), w.ok ? w.recipe.bodies[0] : w);
+  }
   // (L3) sourceId
   q = rec([A({ sourceId: "L3" })]);
   b0 = q.recipe.bodies[0];

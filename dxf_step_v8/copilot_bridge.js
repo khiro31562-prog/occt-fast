@@ -988,7 +988,12 @@ export function parseV8RecipeText(rawText, opts = {}) {
     else if (rawKind === "") {
       // 種類の記載が無い: 参照先から推定できる場合だけ補い、仮定にする
       // 曲げの値（曲げ半径・曲げ角度・曲がる先の向き）があれば、エルボと推定する（円筒と推定して、曲げの値を黙って捨てない）
-      if (!isBlank(b.bendRadiusMm) || !isBlank(b.angleDeg) || !isBlank(b.turnDir)) kind = "ELBOW";
+      //   ただし、ほかの種類の手がかり（輪郭の番号・幅・奥行）が無く、曲げ半径か曲がる先の向きが読めるときだけ。
+      //   角度だけ（回した箱の角度かもしれない）では、エルボと決めない。
+      const bendR = numField(b.bendRadiusMm).value, bendT = axisField(b.turnDir);
+      const looksElbow = !sourceId && isBlank(b.widthMm) && isBlank(b.depthMm)
+        && ((bendR !== null && bendR > 0) || (!isBlank(b.turnDir) && bendT.bad === null));
+      if (looksElbow) kind = "ELBOW";
       else if (sourceId) kind = "EXTRUDE_LOOP";
       else if (nozzleId) kind = "CYLINDER";
       else if (!isBlank(b.widthMm) && !isBlank(b.depthMm)) kind = "BOX";
@@ -1045,6 +1050,9 @@ export function parseV8RecipeText(rawText, opts = {}) {
     const wallF = numField(b.wallThicknessMm);
     if (wallF.bad !== null) filled.push(`肉厚 "${wallF.bad}" は数値として読めません→中実`);
     else if (wallF.value !== null && wallF.value < 0) filled.push(`肉厚 ${wallF.value} は使えません→中実`);
+    // 円筒・エルボでない部品の肉厚は使わない。黙って捨てずに、使わなかったことを残す（作業ファイルの読み直しでは重ねない）
+    const wallUnused = (kind === "BOX" || kind === "EXTRUDE_LOOP") && wallF.value !== null && wallF.value > 0;
+    if (wallUnused && !fromSavedWork) filled.push(`肉厚 (wallThicknessMm) ${wallF.value} は、円筒・エルボだけで使います（この部品では使っていません。中空の箱は作れません）`);
     const heightMm = kind === "ELBOW" ? null : numOr(b.heightMm ?? b.lengthMm ?? b.length, "高さ", null);
     const ax = axisField(b.axisDir);
     // 【V8.17】エルボ（曲がった丸い管）: 向き・曲げ半径・位置が無い・読めないときは、空のままにする（+Z や 0 で補わない）。
@@ -1066,6 +1074,7 @@ export function parseV8RecipeText(rawText, opts = {}) {
       angleDeg = numOr(b.angleDeg, "曲げ角度", null);
       if (angleDeg === null && isBlank(b.angleDeg)) noteBlank("曲げ角度 (angleDeg) の記載なし→空欄");
       else if (angleDeg !== null && !(angleDeg > 0 && angleDeg <= V8_ELBOW_MAX_ANGLE_DEG)) { filled.push(`曲げ角度 ${angleDeg} は使えません（0 より大きく ${V8_ELBOW_MAX_ANGLE_DEG} 以下）→空欄`); angleDeg = null; }
+      else if (angleDeg !== null && angleDeg < V8_ELBOW_MIN_ANGLE_DEG) { filled.push(`曲げ角度 ${angleDeg} は小さすぎて使えません（${V8_ELBOW_MIN_ANGLE_DEG} 以上）→空欄`); angleDeg = null; }
       // 位置・外径の無い回答も、書いてあった値と同じ扱い（注意書きを付けて仮定にする。画面で入れても「確定」のままにしない）
       if ((xMm === null && isBlank(b.xMm)) || (yMm === null && isBlank(b.yMm))) noteBlank("始まりの面の中心 (xMm / yMm) の記載なし→空欄");
       if (zStartMm === null && isBlank(b.zStartMm ?? b.zMm ?? b.startPos)) noteBlank("始まりの中心の高さ (zStartMm) の記載なし→空欄");

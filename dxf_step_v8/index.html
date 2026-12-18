@@ -784,6 +784,7 @@
       findStackedPlanOutlines,
       elbowGeometry,
       V8_ELBOW_MAX_ANGLE_DEG,
+      V8_ELBOW_MIN_ANGLE_DEG,
       pipeWallProblem,
       buildV8PromptPackage,
       parseV8RecipeText,
@@ -3081,7 +3082,7 @@
                 </label>
               </div>` : ""}
               ${b.kind === "ELBOW" ? `<div class="grid2" style="margin-bottom:2px;">
-                <label class="field" title="0 より大きく ${V8_ELBOW_MAX_ANGLE_DEG} 以下。直角に曲がるなら 90">曲げ角度 (°)
+                <label class="field" title="${V8_ELBOW_MIN_ANGLE_DEG} 以上 ${V8_ELBOW_MAX_ANGLE_DEG} 以下。直角に曲がるなら 90">曲げ角度 (°)
                   <input type="number" data-b-ang="${idx}" value="${b.angleDeg ?? ""}" step="any" />
                 </label>
                 <label class="field" title="管の外径です">外径 (mm)
@@ -3096,7 +3097,7 @@
                   <select data-b-td="${idx}">${elbowDirOptions(b.turnDir, b.axisDir)}</select>
                 </label>
               </div>` : ""}
-              ${b.kind === "ELBOW" || (b.kind === "CYLINDER" && Number(b.wallThicknessMm) > 0) ? `<div class="grid2" style="margin-bottom:2px;">
+              ${b.kind === "ELBOW" || b.kind === "CYLINDER" ? `<div class="grid2" style="margin-bottom:2px;">
                 <label class="field" title="中空の管の、壁の厚さです。中まで詰まった形（中実）なら 0。外径の半分より 0.5 mm 以上小さい値">肉厚 (mm)。0 = 中実
                   <input type="number" data-b-wall="${idx}" value="${Number(b.wallThicknessMm) > 0 ? b.wallThicknessMm : 0}" step="any" min="0" />
                 </label>
@@ -3123,7 +3124,7 @@
           if (!live || !fresh || !liveHead || !freshHead || !anchor) { renderRecipeUI(); return; }
           live.className = fresh.className;
           live.dataset.gateIssue = fresh.dataset.gateIssue || "";
-          liveHead.querySelectorAll('span[class^="badge-"]').forEach((s) => s.remove());
+          liveHead.querySelectorAll('span[class^="badge-"]').forEach((s) => { const nx = s.nextSibling; if (nx && nx.nodeType === 3 && nx.textContent.trim() === "") nx.remove(); s.remove(); });
           freshHead.querySelectorAll('span[class^="badge-"]').forEach((s) => { liveHead.insertBefore(s, anchor); liveHead.insertBefore(document.createTextNode(" "), anchor); });
           live.querySelectorAll(":scope > div.note").forEach((n) => n.remove());
           fresh.querySelectorAll(":scope > div.note").forEach((n) => live.appendChild(n));
@@ -3136,7 +3137,7 @@
           const v = parseFloat(el.value);
           if (!Number.isFinite(v) || Math.abs(v) > V8_MAX_ABS_MM) { const bz = r.bodies[+el.dataset.bZ]; el.value = bz.kind === "ELBOW" && bz.zStartMm == null ? "" : String(bz.zStartMm ?? 0); setStatus("Z 開始は数値で入れてください（大きすぎる値も使えません。元の値に戻しました）。"); return; }
           r.bodies[+el.dataset.bZ].zStartMm = v;
-          if (r.bodies[+el.dataset.bZ].kind === "ELBOW") refreshRowInPlace(+el.dataset.bZ); // 終わりの面の位置の表示を直す
+          refreshRowInPlace(+el.dataset.bZ); // 行の説明（置く位置・終わりの面の位置）と、重なりの知らせを直す
           markCadDirty();
         }));
         // 【V8.17】エルボの曲げ半径・曲げ角度
@@ -3155,9 +3156,11 @@
         // 肉厚（エルボと、中空の円筒）。0 = 中実。厚すぎる値は、そのまま受け取って「停止」で知らせる（黙って中実にしない）
         bEl.querySelectorAll("[data-b-wall]").forEach((el) => el.addEventListener("change", () => {
           const b = r.bodies[+el.dataset.bWall];
-          const v = el.value.trim() === "" ? 0 : parseFloat(el.value);
-          if (!(Number.isFinite(v) && v >= 0 && v <= V8_MAX_ABS_MM)) { el.value = String(Number(b.wallThicknessMm) > 0 ? b.wallThicknessMm : 0); setStatus(`肉厚は 0 以上 ${V8_MAX_ABS_MM.toLocaleString()} mm 以下の数値で入れてください（元の値に戻しました）。`); return; }
-          b.wallThicknessMm = v; if (el.value.trim() === "") el.value = "0";
+          // 空欄・数値として読めない入力（「-」「1e」など。欄の値は空になる）を、0（中実）と取り違えない
+          const v = parseFloat(el.value);
+          if (!(Number.isFinite(v) && v >= 0 && v <= V8_MAX_ABS_MM)) { el.value = String(Number(b.wallThicknessMm) > 0 ? b.wallThicknessMm : 0); setStatus(`肉厚は 0 以上 ${V8_MAX_ABS_MM.toLocaleString()} mm 以下の数値で入れてください（中実なら 0。元の値に戻しました）。`); return; }
+          if (v === (Number(b.wallThicknessMm) > 0 ? Number(b.wallThicknessMm) : 0)) return;
+          b.wallThicknessMm = v;
           addCadLog(`[肉厚を変更] ${b.name}: ${v > 0 ? `${v} mm（中空）` : "0（中実）"}`);
           refreshRowInPlace(+el.dataset.bWall); markCadDirty();
         }));
@@ -3184,7 +3187,7 @@
         bEl.querySelectorAll("[data-b-ang]").forEach((el) => el.addEventListener("change", () => {
           const b = r.bodies[+el.dataset.bAng];
           const v = parseFloat(el.value);
-          if (!(Number.isFinite(v) && v > 0 && v <= V8_ELBOW_MAX_ANGLE_DEG)) { el.value = b.angleDeg == null ? "" : String(b.angleDeg); setStatus(`曲げ角度は 0 より大きく ${V8_ELBOW_MAX_ANGLE_DEG} 以下の数値で入れてください（元の値に戻しました）。`); return; }
+          if (!(Number.isFinite(v) && v >= V8_ELBOW_MIN_ANGLE_DEG && v <= V8_ELBOW_MAX_ANGLE_DEG)) { el.value = b.angleDeg == null ? "" : String(b.angleDeg); setStatus(`曲げ角度は ${V8_ELBOW_MIN_ANGLE_DEG} 以上 ${V8_ELBOW_MAX_ANGLE_DEG} 以下の数値で入れてください（元の値に戻しました）。`); return; }
           b.angleDeg = v; refreshRowInPlace(+el.dataset.bAng); markCadDirty();
         }));
         bEl.querySelectorAll("[data-b-h]").forEach((el) => el.addEventListener("change", () => {
@@ -3415,7 +3418,7 @@
         ...r.bodies.filter((b) => b.enabled && b.isAssumed).map((b) => ({ label: b.name, detail: isElevated(b)
           ? `${b.workPlane === "XZ" ? "正面図として奥へ" : "側面図として右へ"} / 置く位置 X ${b.xMm ?? "未入力"}・Y ${b.yMm ?? "未入力"}・Z ${b.zStartMm ?? 0} mm / 押し出す長さ ${b.extrudeMm ?? "未入力"} mm${isGapClosedShape(b.sourceId) ? " / すき間をふさいだ形" : ""}`
           : b.kind === "ELBOW" ? elbowDetail(b)
-          : `Z開始 ${b.zStartMm ?? 0} mm / 高さ・長さ ${b.heightMm ?? "未入力"} mm${b.kind === "CYLINDER" ? ` / 向き ${b.axisDir || "+Z"} / ${posTxt(b)}` : ""}${b.kind === "EXTRUDE_LOOP" && isGapClosedShape(b.sourceId) ? " / すき間をふさいだ形" : ""}`, reason: b.reason || "", apply: () => { b.isAssumed = false; b.confirmedByUser = true; } })),
+          : `Z開始 ${b.zStartMm ?? 0} mm / 高さ・長さ ${b.heightMm ?? "未入力"} mm${b.kind === "CYLINDER" ? ` / 外径 ${cylinderDiaMm(b) ?? "未定"} mm${Number(b.wallThicknessMm) > 0 ? ` / 肉厚 ${b.wallThicknessMm} mm` : ""} / 向き ${b.axisDir || "+Z"} / ${posTxt(b)}` : ""}${b.kind === "EXTRUDE_LOOP" && isGapClosedShape(b.sourceId) ? " / すき間をふさいだ形" : ""}`, reason: b.reason || "", apply: () => { b.isAssumed = false; b.confirmedByUser = true; } })),
         ...r.flanges.filter((f) => f.enabled && f.isAssumed).map((f) => ({ label: `No.${f.tagNo} ${f.name}`, detail: `取付Z ${f.zBaseMm ?? 0} mm / 突出長 ${f.projectionLengthMm} mm / 向き ${f.axisDir || "+Z"} / ${posTxt(f)}`, reason: f.reason || "", apply: () => { f.isAssumed = false; f.confirmedByUser = true; } }))
       ];
       if (targets.length === 0) return;
